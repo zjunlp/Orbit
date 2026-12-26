@@ -1,7 +1,7 @@
-import type { ReportEntry } from "@zjunlp/orbit/contracts";
+import type { ReportEntry, SamplePlan } from "@zjunlp/orbit/contracts";
 import { fmtMetric, type MetricDef } from "@zjunlp/orbit/metrics";
 import { sampleLabel } from "@zjunlp/orbit/naming";
-import { useRef } from "react";
+import { useMemo, useState } from "react";
 import {
   IconAlert,
   IconCheck,
@@ -11,19 +11,50 @@ import {
 } from "../../components/icons.tsx";
 import { Link } from "../../components/ui.tsx";
 import type { BenchJob, MethodSummary } from "../../lib/api.ts";
+import { isActive } from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
+import { useRun } from "../../lib/runs-store.ts";
 import {
   binaryResult,
-  filterRows,
+  filterResults,
+  filterSamples,
   hasIssue,
   type ReviewRow,
   resultPage,
   reviewHref,
+  sampleChoices,
+  samplePageSize,
 } from "./inspection.ts";
 import { JobMatrix } from "./JobMatrix.tsx";
+import { taskSubsetHref } from "./new-job.ts";
 import { RunLinks } from "./TrialCell.tsx";
 
 type TrialRow = ReviewRow & Pick<ReportEntry, "attempt" | "scoring" | "cleanup">;
+
+/** Subscribe only to the visible, unfinished phase. The Trial outcome remains authoritative. */
+function PendingRun({ id, phase }: { id: string; phase: "Solve" | "Verify" }) {
+  const run = useRun(id);
+  const stopping = run && isActive(run.state) && run.stopRequested === "cancel";
+  return (
+    <>
+      <td className="inspection-outcome">
+        <span className="muted">
+          <IconClock size={14} />
+          {stopping ? "Cancel requested" : phase === "Solve" ? "solving" : "verifying"}
+        </span>
+        {run && (
+          <small className="inspection-mobile-phase">
+            {phase} · {run.state} · cleanup {run.cleanup}
+          </small>
+        )}
+      </td>
+      <td>{run ? `${phase} · ${run.state}` : "—"}</td>
+      <td className={run?.cleanup === "failed" ? "inspection-alert" : undefined}>
+        {run ? `${phase} · ${run.cleanup}` : "—"}
+      </td>
+    </>
+  );
+}
 
 function Outcome({ row, job }: { row: ReviewRow; job: BenchJob }) {
   const passed = binaryResult(row, job);
@@ -62,6 +93,17 @@ function Outcome({ row, job }: { row: ReviewRow; job: BenchJob }) {
     </span>
   );
 }
+export function showTrials(changes: Record<string, string | null>) {
+  setQuery(changes);
+  focusTrials();
+}
+
+function focusTrials() {
+  const browser = document.getElementById("trial-browser");
+  browser?.focus({ preventScroll: true });
+  requestAnimationFrame(() => browser?.scrollIntoView());
+}
+
 export function TrialBrowser({
   job,
   rows,
@@ -80,26 +122,24 @@ export function TrialBrowser({
     task = query.get("task");
   const activeFilters =
     task || seed || method || query.get("q") || (query.get("result") ?? "all") !== "all";
-  const shown = filterRows(rows, job, query);
+  const samples = filterSamples(rows, query);
+  const counts = { invalid: 0, unknown: 0, issues: 0, unsolved: 0 };
+  for (const row of samples) {
+    if (row.evaluation === "invalid" || row.evaluation === "unknown") counts[row.evaluation]++;
+    if (hasIssue(row)) counts.issues++;
+    if (binaryResult(row, job) === false) counts.unsolved++;
+  }
+  const shown = filterResults(samples, job, query.get("result"));
   const page = resultPage(shown, query);
-  const selection = new Set(shown.map((r) => r.task));
-  const q = new URLSearchParams({ from: job.id });
-  const subset =
-    selection.size > 0 &&
-    !job.spec.samplePlan &&
-    selection.size < new Set(rows.map((r) => r.task)).size;
-  if (subset) for (const id of selection) q.append("task", id);
-  const ref = useRef<HTMLElement>(null);
+  const selection =
+    activeFilters && !job.spec.samplePlan ? new Set(shown.map((r) => r.task)) : null;
   const patch = (changes: Record<string, string | null>) => setQuery({ page: null, ...changes });
   const reset = () => patch({ q: null, method: null, seed: null, task: null, result: null });
-  const jump = (n: number) => {
-    setQuery({ page: n === 1 ? null : String(n) });
-    ref.current?.scrollIntoView({ block: "start" });
-  };
+  const jump = (n: number) => showTrials({ page: n === 1 ? null : String(n) });
   const href = (row: ReviewRow) => reviewHref(job.id, query, row, page.page);
   const manySamples = !!job.spec.samplePlan || (job.spec.seeds ?? 1) > 1;
   return (
-    <section ref={ref} className="inspection-browser">
+    <section id="trial-browser" tabIndex={-1} className="inspection-browser">
       <div className="inspection-browser-toolbar">
         <div className="inspection-caption">
           Trials{" "}
@@ -113,8 +153,8 @@ export function TrialBrowser({
             <input
               type="search"
               className="input"
-              aria-label="Search tasks"
-              placeholder="Search tasks"
+              aria-label="Search tasks or paste a trial or run ID"
+              placeholder="Task or trial/run ID"
               value={query.get("q") ?? ""}
               onChange={(e) => patch({ q: e.target.value, task: null })}
             />
@@ -126,14 +166,11 @@ export function TrialBrowser({
             onChange={(e) => patch({ result: e.target.value })}
           >
             <option value="all">All results</option>
-            <option value="invalid">
-              Invalid ({rows.filter((r) => r.evaluation === "invalid").length})
-            </option>
-            <option value="issues">Evaluation issues ({rows.filter(hasIssue).length})</option>
+            <option value="invalid">Invalid ({counts.invalid})</option>
+            <option value="unknown">Unknown ({counts.unknown})</option>
+            <option value="issues">Evaluation issues ({counts.issues})</option>
             {job.capabilities?.scoreKind === "binary" && (
-              <option value="unfinished">
-                Unsolved ({rows.filter((r) => binaryResult(r, job) === false).length})
-              </option>
+              <option value="unfinished">Unsolved ({counts.unsolved})</option>
             )}
             <option value="active">Pending or in progress</option>
           </select>
@@ -152,26 +189,28 @@ export function TrialBrowser({
               ))}
             </select>
           )}
-          {manySamples && (
-            <select
-              className="input"
-              aria-label={job.spec.samplePlan ? "Initial state" : "Seed"}
-              value={seed}
-              onChange={(e) => patch({ seed: e.target.value })}
-            >
-              <option value="">{job.spec.samplePlan ? "All samples" : "All seeds"}</option>
-              {job.spec.samplePlan
-                ? job.spec.samplePlan.items.map((s) => (
-                    <option key={s.sampleId} value={s.sampleId}>
-                      {s.taskId} · init {s.initialStateId} · repeat {s.repetition}
-                    </option>
-                  ))
-                : Array.from({ length: job.spec.seeds ?? 1 }, (_, i) => i + 1).map((n) => (
-                    <option key={n} value={n}>
-                      Seed {n}
-                    </option>
-                  ))}
-            </select>
+          {job.spec.samplePlan ? (
+            <SampleFilter
+              items={job.spec.samplePlan.items}
+              selected={seed}
+              onSelect={(seed) => patch({ seed })}
+            />
+          ) : (
+            manySamples && (
+              <select
+                className="input"
+                aria-label="Seed"
+                value={seed}
+                onChange={(e) => patch({ seed: e.target.value })}
+              >
+                <option value="">All seeds</option>
+                {Array.from({ length: job.spec.seeds ?? 1 }, (_, i) => i + 1).map((n) => (
+                  <option key={n} value={n}>
+                    Seed {n}
+                  </option>
+                ))}
+              </select>
+            )
           )}
         </div>
         <div className="seg">
@@ -195,10 +234,10 @@ export function TrialBrowser({
               Clear task: {task}
             </button>
           )}
-          {subset && (
+          {selection && selection.size > 0 && rows.some((r) => !selection.has(r.task)) && (
             <Link
               className="btn sm"
-              href={`/bench/new?${q}`}
+              href={taskSubsetHref(job.id, selection)}
               title="Reuse the job setup with the matching tasks across all configurations and seeds"
             >
               Reuse {selection.size} {selection.size === 1 ? "task" : "tasks"}
@@ -216,8 +255,17 @@ export function TrialBrowser({
         </div>
       ) : matrix ? (
         <>
-          <JobMatrix job={job} summary={summary} metric={metric} trials={page.rows} href={href} />
-          <small>Cells reflect the filters. The mean row covers all trials in this version.</small>
+          <JobMatrix
+            job={job}
+            summary={method ? summary.filter((s) => s.method === method) : summary}
+            metric={metric}
+            trials={page.rows}
+            href={href}
+            onViewAll={focusTrials}
+          />
+          <small>
+            Filters apply to cells. Each mean covers the full configuration in this version.
+          </small>
         </>
       ) : (
         <div className="inspection-grid">
@@ -237,6 +285,12 @@ export function TrialBrowser({
                 const t = row.trial;
                 const o = t?.outcome;
                 const live = query.has("report") ? undefined : t;
+                const runId =
+                  live?.state === "solving"
+                    ? live.solveRunId
+                    : live?.state === "verifying"
+                      ? live.verifyRunId
+                      : null;
                 const attempt =
                   row.attempt ?? (live ? (live.priorAttempts?.length ?? 0) + 1 : undefined);
                 const scoring =
@@ -246,7 +300,9 @@ export function TrialBrowser({
                 return (
                   <tr key={row.id}>
                     <td className="wrap">
-                      <Link href={href(row)}>{row.task}</Link>
+                      <Link href={href(row)} data-return-focus="">
+                        {row.task}
+                      </Link>
                       {(summary.length > 1 || manySamples) && (
                         <small>
                           {row.method}
@@ -255,26 +311,39 @@ export function TrialBrowser({
                       )}
                       {reason && <small title={reason}>{reason}</small>}
                       {!!t?.history.length && t.state !== "done" && (
-                        <small>Rechecking saved output</small>
+                        <small>
+                          {t.history.at(-1)?.automaticRetry
+                            ? "Retrying verification"
+                            : "Rechecking saved output"}
+                        </small>
                       )}
                     </td>
-                    <td className="inspection-outcome">
-                      <Outcome row={row} job={job} />
-                    </td>
-                    <td className={o?.execution === "succeeded" ? "faint" : undefined}>
-                      {o?.execution ?? t?.state ?? "—"}
-                    </td>
-                    <td
-                      className={
-                        cleanup === "failed" || cleanup === "missing"
-                          ? "inspection-alert"
-                          : cleanup === "done"
-                            ? "faint"
-                            : undefined
-                      }
-                    >
-                      {cleanup ?? "—"}
-                    </td>
+                    {!o && runId ? (
+                      <PendingRun
+                        id={runId}
+                        phase={live?.state === "solving" ? "Solve" : "Verify"}
+                      />
+                    ) : (
+                      <>
+                        <td className="inspection-outcome">
+                          <Outcome row={row} job={job} />
+                        </td>
+                        <td className={o?.execution === "succeeded" ? "faint" : undefined}>
+                          {o?.execution ?? t?.state ?? "—"}
+                        </td>
+                        <td
+                          className={
+                            cleanup === "failed" || cleanup === "missing"
+                              ? "inspection-alert"
+                              : cleanup === "done"
+                                ? "faint"
+                                : undefined
+                          }
+                        >
+                          {cleanup ?? "—"}
+                        </td>
+                      </>
+                    )}
                     <td>
                       <RunLinks row={row} query={query} />
                       {attempt && (attempt > 1 || (scoring ?? 1) > 1) && (
@@ -319,5 +388,81 @@ export function TrialBrowser({
         </div>
       )}
     </section>
+  );
+}
+
+function SampleFilter({
+  items,
+  selected,
+  onSelect,
+}: {
+  items: SamplePlan["items"];
+  selected: string;
+  onSelect: (id: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const large = items.length > samplePageSize;
+  const { choices, count, current, pages, start, end } = useMemo(
+    () => sampleChoices(items, selected, large ? search : "", page),
+    [items, selected, large, search, page],
+  );
+  const select = (
+    <select
+      className="input"
+      aria-label="Initial state"
+      value={selected}
+      onChange={(e) => onSelect(e.target.value)}
+    >
+      <option value="">All samples</option>
+      {selected && !choices.some((s) => s.sampleId === selected) && (
+        <option value={selected}>Unavailable sample · {selected}</option>
+      )}
+      {choices.map((s) => (
+        <option key={s.sampleId} value={s.sampleId}>
+          {s.taskId} · init {s.initialStateId} · repeat {s.repetition}
+        </option>
+      ))}
+    </select>
+  );
+  if (!large) return select;
+  return (
+    <div className="inspection-controls inspection-samples">
+      <input
+        className="input"
+        type="search"
+        aria-label="Find initial state"
+        placeholder="Find initial state"
+        value={search}
+        onChange={(e) => {
+          setSearch(e.target.value);
+          setPage(0);
+        }}
+      />
+      {select}
+      <span className="row">
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Previous sample options"
+          disabled={!current}
+          onClick={() => setPage(current - 1)}
+        >
+          ‹
+        </button>
+        <small role="status">
+          {count ? `${start + 1}–${end} of ${count} samples` : "No matching samples"}
+        </small>
+        <button
+          type="button"
+          className="btn sm"
+          aria-label="Next sample options"
+          disabled={current + 1 >= pages}
+          onClick={() => setPage(current + 1)}
+        >
+          ›
+        </button>
+      </span>
+    </div>
   );
 }

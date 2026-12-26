@@ -1,6 +1,6 @@
-// Display names of runs without a name: a fixed rule over the command (no model involved), shared by
-// the CLI and the Web UI. The stored run keeps its name empty and its full command. No imports, so
-// the Web bundle can use it at runtime (`@zjunlp/orbit/naming`).
+// Shared display names and ordering for the CLI and Web. No runtime imports, so the Web bundle can
+// use this module directly (`@zjunlp/orbit/naming`).
+import type { FolderStat } from "./folders.ts";
 
 const COMMAND_NAME_MAX_LENGTH = 60;
 export const RUN_NAME_MAX_LENGTH = 512;
@@ -37,6 +37,21 @@ const SUBCOMMAND_LAUNCHERS: Record<string, string[]> = {
 /** Python options that take a value. */
 const PY_VALUE_OPTS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 const SHELL_SETUP = /^(cd|export|source|\.|set|ulimit|mkdir|echo|true|:|unset|umask)$/;
+
+export function hasAsciiControl(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/** Shell-quote argv for copyable commands. */
+export function shellQuote(args: string[]): string {
+  return args
+    .map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`))
+    .join(" ");
+}
 
 /** Split a shell command string into words (quotes and backslashes; no expansion). */
 export function shellWords(s: string): string[] {
@@ -253,4 +268,43 @@ export function sampleOrder(
   return a.sampleRef || b.sampleRef
     ? (a.sampleRef ?? String(a.seed)).localeCompare(b.sampleRef ?? String(b.seed))
     : (a.seed ?? 0) - (b.seed ?? 0);
+}
+
+export interface FolderNode {
+  path: string;
+  name: string;
+  depth: number;
+  /** Totals over the folder and its subfolders. */
+  runs: number;
+  jobs: number;
+  active: number;
+  sizeBytes: number;
+}
+
+/** Every folder and parent in use, depth-first by name, with totals over subfolders. */
+export function folderTree(stats: FolderStat[]): FolderNode[] {
+  const nodes = new Map<string, FolderNode>();
+  for (const s of stats) {
+    let path = "";
+    for (const [depth, name] of s.path.split("/").entries()) {
+      path = depth ? `${path}/${name}` : name;
+      // Sort separators before every valid name character so study/a stays above study-v2.
+      const key = path.replaceAll("/", "\0");
+      const node = nodes.get(key) ?? {
+        path,
+        name,
+        depth,
+        runs: 0,
+        jobs: 0,
+        active: 0,
+        sizeBytes: 0,
+      };
+      node.runs += s.runs;
+      node.jobs += s.jobs;
+      node.active += s.active;
+      node.sizeBytes += s.sizeBytes;
+      nodes.set(key, node);
+    }
+  }
+  return [...nodes.keys()].sort().map((key) => nodes.get(key) as FolderNode);
 }

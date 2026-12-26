@@ -7,6 +7,8 @@ import { watch } from "../src/executor/container/watch.ts";
 import { UsageHistory } from "../src/executor/history.ts";
 import type { ExecutionHost } from "../src/executor/host.ts";
 import { startUsage } from "../src/executor/sampling.ts";
+import { Redactor } from "../src/lib/redact.ts";
+import { Store } from "../src/store/index.ts";
 
 const dirs: string[] = [];
 function fixture() {
@@ -51,10 +53,20 @@ it("resolves a shared file without creating it and rejects typos, bad periods or
     ['{"historySec":2147484}', "historySec"],
     ['{"runSecs":12}', "runSecs"],
     ['{"inferenceFile":"file"}', "inferenceFile"],
+    ['{"inferenceFile":"/file-\\ud800"}', "inferenceFile"],
+    ['{"inferenceFile":"/file-\\u0000"}', "inferenceFile"],
   ] as const) {
     writeFileSync(shared, raw);
     expect(() => loadSampling(home, true, env)).toThrow(why);
   }
+  const invalid = Buffer.from('{"inferenceFile":"/private-\xff"}', "latin1");
+  writeFileSync(shared, invalid);
+  expect(() => loadSampling(home, true, env)).toThrow("expected valid UTF-8");
+  expect(readFileSync(shared)).toEqual(invalid);
+  writeFileSync(shared, JSON.stringify({ ["private\n".repeat(1000)]: true, other: 3 }));
+  expect(() => loadSampling(home, true, env)).toThrow(
+    new Error(`${shared}: unknown sampling setting`),
+  );
   writeFileSync(
     shared,
     '{"hostSec":2,"gpuSec":9,"historySec":30,"inferenceFile":"/tmp/metrics.json"}',
@@ -138,6 +150,94 @@ it("writes one window of all Runs as one batch and keeps sampling after a failed
   expect(vi.getTimerCount()).toBe(0);
 });
 
+function sampleWrites(scope: DisposableStack) {
+  vi.useFakeTimers();
+  const store = new Store(join(fixture().home, "orbit.db"));
+  scope.defer(() => store.close());
+  const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+  scope.defer(() => warning.mockRestore());
+  const history = new UsageHistory(
+    DEFAULT_SAMPLING,
+    (id, message) => store.addEvent(id, "resource_sample", message),
+    () => ({ host: async () => ({}), gpu: async () => ({}) }),
+    (writes) => store.tx(writes),
+  );
+  scope.defer(() => history.stop());
+  const ids = ["first", "second", "third"];
+  for (const id of ids) history.start(id);
+  const record = () => {
+    for (const id of ids) history.record(id, { atMs: Date.now(), memGiB: 2 });
+  };
+  const tick = () => {
+    record();
+    vi.advanceTimersByTime(DEFAULT_SAMPLING.historySec * 1000);
+  };
+  const rows = () =>
+    store.db
+      .prepare("SELECT run_id FROM events ORDER BY seq")
+      .all()
+      .map((r) => r.run_id);
+  return { db: store.db, warning, history, record, tick, rows };
+}
+
+it("reports a full database once across windows, partial drains and shutdown", () => {
+  using scope = new DisposableStack();
+  const { db, warning, history, tick, record, rows } = sampleWrites(scope);
+  db.exec(`CREATE TABLE overflow (payload BLOB);
+    CREATE TRIGGER no_space BEFORE INSERT ON events
+    BEGIN INSERT INTO overflow VALUES (zeroblob(1000000)); END;`);
+  db.exec(`PRAGMA max_page_count = ${db.prepare("PRAGMA page_count").get()?.page_count}`);
+  tick();
+  tick();
+  record();
+  history.finish("first");
+  history.stop();
+  expect(rows()).toEqual([]);
+  expect(warning).toHaveBeenCalledOnce();
+  expect(warning.mock.calls[0]?.[1]).toMatchObject({ errcode: 13 });
+  expect(vi.getTimerCount()).toBe(0);
+  db.exec("PRAGMA max_page_count=100000; DROP TRIGGER no_space");
+  history.start("first");
+  tick();
+  expect(rows()).toEqual(["first"]);
+});
+
+it("keeps writing other Runs when one sample repeatedly fails", () => {
+  using scope = new DisposableStack();
+  const { db, tick, rows, warning } = sampleWrites(scope);
+  db.exec(`CREATE TRIGGER reject_sample BEFORE INSERT ON events WHEN NEW.run_id = 'second'
+    BEGIN SELECT RAISE(ABORT, 'rejected sample'); END;`);
+  tick();
+  tick();
+  expect(warning).toHaveBeenCalledOnce();
+  expect(rows()).toEqual(["first", "third", "first", "third"]);
+  db.exec("DROP TRIGGER reject_sample");
+  tick();
+  expect(rows().slice(4)).toEqual(["first", "second", "third"]);
+});
+
+it("resets a failed commit warning only after a nonempty window commits", () => {
+  using scope = new DisposableStack();
+  const { db, tick, rows, warning } = sampleWrites(scope);
+  db.exec(`PRAGMA foreign_keys = ON;
+    CREATE TABLE target (id INTEGER PRIMARY KEY);
+    CREATE TABLE deferred (id INTEGER REFERENCES target(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TRIGGER check_commit AFTER INSERT ON events
+    BEGIN INSERT INTO deferred VALUES (1); END;`);
+  tick();
+  vi.advanceTimersByTime(DEFAULT_SAMPLING.historySec * 1000);
+  tick();
+  expect(warning).toHaveBeenCalledOnce();
+  expect(rows()).toEqual([]);
+  db.exec("INSERT INTO target VALUES (1)");
+  tick();
+  expect(rows()).toEqual(["first", "second", "third"]);
+  db.exec("DELETE FROM deferred; DELETE FROM target");
+  tick();
+  expect(warning).toHaveBeenCalledTimes(2);
+  expect(rows()).toEqual(["first", "second", "third"]);
+});
+
 it("honors independent clocks and skips overlapping probes and empty windows", async () => {
   vi.useFakeTimers();
   const slow = Promise.withResolvers<Record<string, number>>();
@@ -166,6 +266,8 @@ it("honors independent clocks and skips overlapping probes and empty windows", a
 it("releases node and Run timers if log reattachment fails before normal cleanup", async () => {
   vi.useFakeTimers();
   const { home } = fixture();
+  const root = join(home, "fixture");
+  writeFileSync(root, "an unrelated file where the stored Run directory was expected");
   const samplers = new Map();
   const host = vi.fn(async () => ({ memUsedGiB: 1 }));
   const ctx = {
@@ -178,9 +280,11 @@ it("releases node and Run timers if log reattachment fails before normal cleanup
     cgroupDirs: new Map([["fixture", "/no-such-fixture-cgroup"]]),
     mustGet: () => ({ services: [] }),
     control: () => ({}),
-    dirs: () => ({ root: home, log: join(home, "missing") }),
+    redactor: () => new Redactor([]),
+    paths: { runs: home },
+    dirs: () => ({ root, log: join(root, "log.txt") }),
   } as unknown as ExecutionHost;
-  await expect(watch(ctx, "fixture", "fixture", true)).rejects.toThrow(/ENOENT/);
+  await expect(watch(ctx, "fixture", "fixture", true)).rejects.toThrow(/accessible directory/);
   expect(samplers.size).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
   expect(host).toHaveBeenCalledTimes(1);

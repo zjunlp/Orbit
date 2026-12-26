@@ -1,5 +1,16 @@
-// Real Docker metadata and an ordinary task-owned CPU Run; no namespace or host permission changes.
-import { mkdtempSync, rmSync } from "node:fs";
+// Real Docker checks confined to a task-owned CPU Run and temporary directories.
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -7,7 +18,13 @@ import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { isTerminal, type Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
-import { imageExists, inspectContainer } from "../src/executor/docker.ts";
+import {
+  containersWithLabel,
+  emptyDirAsRoot,
+  imageExists,
+  inspectContainer,
+} from "../src/executor/docker.ts";
+import { LABEL_HOME } from "../src/executor/layout.ts";
 
 const image = process.env.ORBIT_PERMISSION_IMAGE ?? "python:3.12-slim";
 let root: string;
@@ -94,6 +111,37 @@ describe.runIf(process.env.ORBIT_PERMISSION_E2E === "1")(
         summary: { write_check: 1 },
         invalidLines: 0,
       });
+      if (run.containerId) expect(await inspectContainer(run.containerId)).toBeNull();
+      const id = runId;
+      const dir = daemon.runs.dirs(id).root;
+      const locked = join(dir, "locked");
+      mkdirSync(locked);
+      writeFileSync(join(locked, "artifact"), "sample");
+      chmodSync(locked, 0o500);
+      try {
+        const result = await client.deleteRuns([id]);
+        runId = undefined;
+        expect(result).toEqual({ deleted: [id], leftovers: [] });
+        expect(existsSync(dir)).toBe(false);
+      } finally {
+        if (existsSync(locked)) chmodSync(locked, 0o700);
+      }
     }, 70_000);
+
+    it("never creates a missing cleanup source or follows a link outside a quoted bind path", async () => {
+      const owner = randomUUID();
+      const path = join(root, 'cleanup, "sample":one');
+      expect(await emptyDirAsRoot(path, image, owner)).toBe(false);
+      expect(existsSync(path)).toBe(false);
+      mkdirSync(path);
+      const outside = join(root, "keep");
+      writeFileSync(outside, "unrelated");
+      symlinkSync(outside, join(path, "link"));
+      writeFileSync(join(path, "artifact"), "sample");
+      expect(await emptyDirAsRoot(path, image, owner)).toBe(true);
+      expect(readdirSync(path)).toEqual([]);
+      expect(readFileSync(outside, "utf8")).toBe("unrelated");
+      expect(await containersWithLabel(LABEL_HOME, owner)).toEqual([]);
+    }, 45_000);
   },
 );

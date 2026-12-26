@@ -1,25 +1,25 @@
 // Opt-in real Docker test. No model calls; session data is an explicit fixture.
 import { execFileSync } from "node:child_process";
 import {
+  type DisposableTempDir,
   existsSync,
   mkdirSync,
-  mkdtempSync,
+  mkdtempDisposableSync,
   readFileSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
-import { orbitPaths } from "../src/config/paths.ts";
+import { type OrbitPaths, orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import { AGENT_SETUP_DONE, AGENT_SETUP_FAILED } from "../src/executor/container/agent-setup.ts";
 import * as docker from "../src/executor/docker.ts";
 
-const home = mkdtempSync(join(tmpdir(), "orbit-checkpoint-real-"));
-const paths = orbitPaths({ ORBIT_HOME: home });
+let home: DisposableTempDir;
+let paths: OrbitPaths;
 let daemon: StartedDaemon;
 let client: OrbitClient;
 const image = process.env.ORBIT_CHECKPOINT_IMAGE ?? "python:3.11-slim-bookworm";
@@ -35,6 +35,8 @@ const finish = async (id: string) => {
 
 describe.runIf(process.env.ORBIT_E2E === "1")("real Docker checkpoints", () => {
   beforeAll(async () => {
+    home = mkdtempDisposableSync(join(tmpdir(), "orbit-checkpoint-real-"));
+    paths = orbitPaths({ ORBIT_HOME: home.path });
     daemon = await startDaemon(paths, { port: 0, tickMs: 100 });
     client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
   });
@@ -48,14 +50,15 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real Docker checkpoints", () => {
         }
       }
       for (const r of runs)
-        if (r.checkpoint?.imageId) await docker.removeCheckpoint(`orbit-checkpoint/${r.id}:saved`);
+        if (r.checkpoint?.imageId)
+          await docker.removeCheckpoint(`orbit-checkpoint/${r.id}:saved`, r.checkpoint.imageId);
     }
     await daemon?.stop();
-    rmSync(home, { recursive: true, force: true });
+    home?.remove();
   });
 
   it("restores a killed task's files offline after cleanup and a daemon restart, before any verifier contamination", async () => {
-    const project = join(home, "project");
+    const project = join(home.path, "project");
     mkdirSync(project);
     writeFileSync(join(project, "seed"), "input");
     for (const argv of [
@@ -253,12 +256,114 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real Docker checkpoints", () => {
     });
   }, 60_000);
 
-  it("rejects unsaved image volumes before execution but allows explicit bind replacements", async () => {
-    const volumeImage = `orbit-checkpoint-fixture:${basename(home)}`;
-    execFileSync("docker", ["build", "--label", `orbit.home=${home}`, "-t", volumeImage, "-"], {
-      input: `FROM ${image}\nVOLUME ["/task-state", "/orbit"]\n`,
-      stdio: ["pipe", "pipe", "pipe"],
+  it("leaves a reassigned checkpoint tag alone when deleting a Run", async () => {
+    const fail = async () =>
+      finish(
+        (
+          await client.submit({
+            image,
+            network: false,
+            resources: { cpus: 1, memGB: 1 },
+            checkpoint: {},
+            command: ["sh", "-c", "exit 17"],
+          })
+        ).id,
+      );
+    const first = await fail();
+    const second = await fail();
+    const original = first.checkpoint?.imageId;
+    const other = second.checkpoint?.imageId;
+    if (!original || !other) throw new Error("test checkpoints were not created");
+    const tag = `orbit-checkpoint/${first.id}:saved`;
+    expect(await docker.imageId(tag)).toBe(original);
+    execFileSync("docker", ["tag", other, tag]);
+    try {
+      expect((await client.deleteRuns([first.id])).leftovers).toEqual([tag]);
+      expect(await docker.imageId(tag)).toBe(other);
+    } finally {
+      if ((await docker.imageId(tag)) === other) execFileSync("docker", ["tag", original, tag]);
+      expect(await docker.removeCheckpoint(tag, original)).toBe(true);
+    }
+    expect((await client.deleteRuns([second.id])).leftovers).toEqual([]);
+  }, 90_000);
+
+  it("finishes publishing an in-flight checkpoint before closing SQLite", async () => {
+    const release = Promise.withResolvers<void>();
+    const commit = docker.commitCheckpoint;
+    let imageReady = false;
+    const checkpoint = vi
+      .spyOn(docker, "commitCheckpoint")
+      .mockImplementationOnce(async (...args) => {
+        const id = await commit(...args);
+        imageReady = true;
+        await release.promise;
+        return id;
+      });
+    const stopped = vi.spyOn(daemon.runs, "stop");
+    let closing: Promise<void> | undefined;
+    let closed = false;
+    let id: string;
+    try {
+      const run = await client.submit({
+        image,
+        network: false,
+        resources: { cpus: 1, memGB: 1 },
+        checkpoint: {},
+        command: ["sh", "-c", "echo before-stop > /orbit/output/progress; exit 17"],
+      });
+      id = run.id;
+      await expect.poll(() => imageReady, { timeout: 40_000 }).toBe(true);
+      await client.note(id, "edited while saving the checkpoint");
+      closing = daemon.stop().then(() => {
+        closed = true;
+      });
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalled(), { timeout: 5000 });
+      expect(closed).toBe(false);
+    } finally {
+      release.resolve();
+      checkpoint.mockRestore();
+      stopped.mockRestore();
+      if (closing) {
+        await closing;
+        daemon = await startDaemon(paths, { port: 0, tickMs: 100 });
+        client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
+      }
+    }
+    const finished = await finish(id);
+    expect(finished).toMatchObject({
+      state: "failed",
+      exitCode: 17,
+      lease: { state: "released" },
+      cleanup: "done",
+      note: "edited while saving the checkpoint",
+      checkpoint: { state: "ready" },
     });
+    expect(daemon.runs.events(id).filter((event) => event.kind === "checkpoint")).toHaveLength(1);
+    const restored = await client.resume(id, {
+      command: ["sh", "-c", 'test "$(cat /orbit/output/progress)" = before-stop'],
+    });
+    expect(await finish(restored.id)).toMatchObject({ state: "succeeded", cleanup: "done" });
+  }, 120_000);
+
+  it("rejects unsaved image volumes before execution but allows explicit bind replacements", async () => {
+    const volumeImage = `orbit-checkpoint-fixture:${basename(home.path)}`;
+    execFileSync(
+      "docker",
+      [
+        "build",
+        "--network=none",
+        "--pull=false",
+        "--label",
+        `orbit.home=${home.path}`,
+        "-t",
+        volumeImage,
+        "-",
+      ],
+      {
+        input: `FROM ${image}\nVOLUME ["/task-state", "/orbit"]\n`,
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
     try {
       const spec = {
         image: volumeImage,
@@ -280,7 +385,7 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real Docker checkpoints", () => {
       expect(existsSync(join(daemon.runs.dirs(rejected.id).output, "launched"))).toBe(false);
       const allowed = await client.submit({
         ...spec,
-        mounts: [{ source: home, target: "/task-state", mode: "ro" }],
+        mounts: [{ source: home.path, target: "/task-state", mode: "ro" }],
       });
       expect(await finish(allowed.id)).toMatchObject({ state: "succeeded", cleanup: "done" });
       await client.deleteRuns([rejected.id, allowed.id]);

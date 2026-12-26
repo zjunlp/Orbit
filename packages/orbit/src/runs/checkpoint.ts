@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
+import { checkedDataTree, checkedRecordDirectory, type RunDirs } from "../config/paths.ts";
 import {
   type AgentDefinition,
   fitRunName,
@@ -8,21 +9,95 @@ import {
   type RunCheckpoint,
   type RunSpecInput,
 } from "../contracts/index.ts";
+import { checkpointRemainingMin } from "../contracts/metrics.ts";
 import * as docker from "../executor/docker.ts";
 import { LABEL_HOME } from "../executor/layout.ts";
 import { finishHarness, resumeAgentCommand } from "../harness/index.ts";
 import { builtinRegistry } from "../harness/registry.ts";
+import { createWithId, IdCollision } from "../lib/creation.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
+import { directoryIdentity, holdDirectory } from "../lib/safe-fs.ts";
 import { dirBytes } from "../records/index.ts";
 import { runAgentSession } from "../sessions/index.ts";
 import type { RunContext } from "./context.ts";
 
-type Context = Pick<RunContext, "dirs" | "homeLabel" | "mustGet" | "redactor" | "save">;
+type Context = Pick<
+  RunContext,
+  "dirs" | "homeLabel" | "mustGet" | "paths" | "redactor" | "save" | "store"
+>;
 
 export const checkpointTag = (id: string) => `orbit-checkpoint/${id}:saved`;
 export const checkpointDir = (ctx: Pick<Context, "dirs">, id: string) =>
   join(ctx.dirs(id).root, "checkpoint");
+
+function checkOutputTree(root: string) {
+  const orbit = join(root, "orbit");
+  if (!directoryIdentity(orbit)) throw new UserError("checkpoint files missing: orbit");
+  for (const part of ["agent", "output"]) directoryIdentity(join(orbit, part));
+  const metrics = lstatSync(join(orbit, "metrics.jsonl"), { throwIfNoEntry: false });
+  if (metrics && !metrics.isFile()) throw new UserError("invalid checkpoint metrics");
+}
+
+function saveCheckpoint(ctx: Context, id: string, checkpoint: RunCheckpoint) {
+  const fresh = ctx.mustGet(id);
+  fresh.checkpoint = checkpoint;
+  ctx.save(
+    fresh,
+    "checkpoint",
+    checkpoint.state === "ready"
+      ? `saved ${checkpoint.sizeBytes} bytes; filesystem and session only`
+      : `checkpoint failed: ${checkpoint.reason}`,
+  );
+}
+
+async function copyFiles(
+  scope: DisposableStack,
+  run: Run,
+  dirs: RunDirs,
+  containerId: string,
+  root: string,
+  verifyRoot: () => void,
+): Promise<() => void> {
+  const checks = [verifyRoot];
+  const verify = () => {
+    for (const check of checks) check();
+  };
+  for (const name of run.code ? ["orbit", "workspace"] : ["orbit"]) {
+    const dest = join(root, name);
+    const error = await docker.copyFromContainer(containerId, `/${name}`, dest);
+    if (error) throw new Error(`checkpoint file copy failed: ${error}`);
+    verify();
+    if (!directoryIdentity(dest)) throw new Error(`checkpoint files missing: ${name}`);
+    checks.push(holdDirectory(scope, dest));
+    if (name === "orbit") {
+      for (const part of ["agent", "output"])
+        checks.push(holdDirectory(scope, join(dest, part), true));
+    }
+  }
+  checkOutputTree(root);
+  finishHarness(null, join(root, "orbit", "agent"));
+  rmSync(join(root, "orbit", "phases"), { recursive: true, force: true });
+  const diff = lstatSync(dirs.diff, { throwIfNoEntry: false });
+  if (diff) {
+    if (!diff.isFile()) throw new Error("invalid checkpoint code diff");
+    await cp(dirs.diff, join(root, "code.diff"), { preserveTimestamps: true });
+    verify();
+  }
+  for (const [i, c] of (run.spec.after?.copy ?? []).entries()) {
+    if (i === 0) {
+      mkdirSync(join(root, "after"));
+      checks.push(holdDirectory(scope, join(root, "after")));
+    }
+    await cp(c.source, join(root, "after", String(i)), {
+      recursive: true,
+      verbatimSymlinks: true,
+      preserveTimestamps: true,
+    });
+    verify();
+  }
+  return verify;
+}
 
 export async function capture(
   ctx: Context,
@@ -34,9 +109,15 @@ export async function capture(
   if (!run.spec.checkpoint || run.checkpoint) return;
   const root = checkpointDir(ctx, id);
   const tag = checkpointTag(id);
-  let committed = false;
-  let checkpoint: RunCheckpoint;
+  let committed: string | undefined;
+  let published = false;
   try {
+    using scope = new DisposableStack();
+    const original = holdDirectory(scope, checkedRecordDirectory(ctx.paths, "runs", id));
+    const verifyRun = () => {
+      checkedDataTree(ctx.paths, "runs");
+      original();
+    };
     const status = await docker.inspectContainer(containerId);
     if (!status || status.running) throw new Error("checkpoint requires a stopped container");
     const limit = run.spec.checkpoint.maxSizeGB * 1024 ** 3;
@@ -51,80 +132,85 @@ export async function capture(
       dirs.diff,
       ...(run.spec.after?.copy ?? []).map((c) => c.source),
     ]) {
+      verifyRun();
       estimatedBytes += (await dirBytes(path)) ?? 0;
       if (estimatedBytes > limit) throw new Error("checkpoint files exceed checkpoint size limit");
     }
-    rmSync(root, { recursive: true, force: true });
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    for (const [src, dest] of [
-      ["/orbit", join(root, "orbit")],
-      ...(run.code ? [["/workspace", join(root, "workspace")]] : []),
-    ]) {
-      const error = await docker.copyFromContainer(containerId, src as string, dest as string);
-      if (error) throw new Error(`checkpoint file copy failed: ${error}`);
-    }
-    finishHarness(null, join(root, "orbit", "agent"));
-    rmSync(join(root, "orbit", "phases"), { recursive: true, force: true });
-    if (existsSync(ctx.dirs(id).diff))
-      await cp(ctx.dirs(id).diff, join(root, "code.diff"), { preserveTimestamps: true });
-    for (const [i, c] of (run.spec.after?.copy ?? []).entries()) {
-      const dest = join(root, "after", String(i));
-      mkdirSync(join(root, "after"), { recursive: true });
-      await cp(c.source, dest, {
-        recursive: true,
-        verbatimSymlinks: true,
-        preserveTimestamps: true,
-      });
-    }
-    const filesBytes = await dirBytes(root);
-    if (filesBytes === null || layerBytes + filesBytes > limit)
-      throw new Error("checkpoint files exceed checkpoint size limit");
-    const session = await runAgentSession(join(root, "orbit", "agent"), run.transcript);
-    const clearEnv = [
-      ...new Set([
-        ...run.spec.passEnv,
-        "OPENAI_API_KEY",
-        "ORBIT_RELAY_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-      ]),
-    ];
-    const imageId = await docker.commitCheckpoint(containerId, tag, clearEnv, {
-      "orbit.checkpoint": id,
-      [LABEL_HOME]: ctx.homeLabel,
-    });
-    committed = true;
-    checkpoint = {
-      state: "ready",
-      imageId,
-      sizeBytes: layerBytes + filesBytes,
-      executionMin,
-      session,
-      createdAt: nowIso(),
-      reason: null,
-    };
+    verifyRun();
+    await createWithId(
+      dirs.root,
+      async (_, keep) => {
+        const verifyRoot = holdDirectory(scope, root);
+        const verify = await copyFiles(scope, run, dirs, containerId, root, () => {
+          verifyRun();
+          try {
+            verifyRoot();
+          } catch (cause) {
+            throw new Error("checkpoint directory disappeared or changed during capture", {
+              cause,
+            });
+          }
+        });
+        const filesBytes = await dirBytes(root);
+        verify();
+        if (filesBytes === null)
+          throw new Error("checkpoint directory disappeared before measurement");
+        if (layerBytes + filesBytes > limit)
+          throw new Error("checkpoint files exceed checkpoint size limit");
+        const session = await runAgentSession(join(root, "orbit", "agent"), run.transcript);
+        verify();
+        const clearEnv = [
+          ...new Set([
+            ...run.spec.passEnv,
+            "OPENAI_API_KEY",
+            "ORBIT_RELAY_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+          ]),
+        ];
+        const imageId = await docker.commitCheckpoint(containerId, tag, clearEnv, {
+          "orbit.checkpoint": id,
+          [LABEL_HOME]: ctx.homeLabel,
+        });
+        committed = imageId;
+        verify();
+        checkOutputTree(root);
+        ctx.store.tx(() => {
+          ctx.store.afterCommit(() => {
+            keep();
+            published = true;
+          });
+          saveCheckpoint(ctx, id, {
+            state: "ready",
+            imageId,
+            sizeBytes: layerBytes + filesBytes,
+            executionMin,
+            session,
+            createdAt: nowIso(),
+            reason: null,
+          });
+        });
+      },
+      "checkpoint",
+    );
   } catch (e) {
-    if (committed) await docker.removeCheckpoint(tag);
-    rmSync(root, { recursive: true, force: true });
-    checkpoint = {
+    if (published) throw e;
+    const leftover =
+      committed && !(await docker.removeCheckpoint(tag, committed).catch(() => false));
+    const reason =
+      e instanceof IdCollision
+        ? "checkpoint directory already exists; existing files were left intact"
+        : ctx.redactor(run).apply((e as Error).message);
+    saveCheckpoint(ctx, id, {
       state: "failed",
       imageId: null,
       sizeBytes: null,
       session: null,
       createdAt: nowIso(),
-      reason: ctx.redactor(run).apply((e as Error).message),
-    };
+      reason: leftover ? `${reason}. Could not remove image ${tag}` : reason,
+    });
   }
-  const fresh = ctx.mustGet(id);
-  fresh.checkpoint = checkpoint;
-  ctx.save(
-    fresh,
-    "checkpoint",
-    checkpoint.state === "ready"
-      ? `saved ${checkpoint.sizeBytes} bytes; filesystem and session only`
-      : `checkpoint failed: ${checkpoint.reason}`,
-  );
 }
 
 /** The Agent a run used: from its auth profile's harness, else the command's own program name. */
@@ -147,12 +233,7 @@ export function resumeSpec(
   const checkpoint = run.checkpoint;
   if (checkpoint?.state !== "ready" || !checkpoint.imageId)
     throw new UserError("run has no usable checkpoint");
-  const elapsed =
-    checkpoint.executionMin ??
-    (run.startedAt && run.endedAt
-      ? Math.max(0, Date.parse(run.endedAt) - Date.parse(run.startedAt)) / 60_000
-      : 0);
-  const remaining = run.spec.timeoutMin === undefined ? undefined : run.spec.timeoutMin - elapsed;
+  const remaining = checkpointRemainingMin(run);
   if (remaining !== undefined && remaining <= 0)
     throw new UserError("run exhausted its execution time budget");
   if (!command && !checkpoint.session)
@@ -195,23 +276,42 @@ export function resumeSpec(
 }
 
 /** Copy immutable checkpoint files into a new run before it becomes visible to the scheduler. */
-export async function restore(ctx: Pick<Context, "dirs">, source: Run, run: Run): Promise<void> {
-  const root = checkpointDir(ctx, source.id);
+export async function restore(
+  ctx: Pick<Context, "dirs" | "paths">,
+  source: Run,
+  run: Run,
+): Promise<void> {
+  using scope = new DisposableStack();
+  const root = checkedRecordDirectory(ctx.paths, "runs", source.id, "checkpoint");
+  const verifySource = holdDirectory(scope, root);
   const dirs = ctx.dirs(run.id);
-  const paths = [["orbit", dirs.orbit], ...(source.code ? [["workspace", dirs.workspace]] : [])];
-  for (const [from] of paths)
-    if (!statSync(join(root, from as string), { throwIfNoEntry: false })?.isDirectory())
-      throw new UserError(`checkpoint files missing: ${from}`);
-  for (const [from, dest] of paths) {
-    const src = join(root, from as string);
-    await cp(src, dest as string, {
+  checkOutputTree(root);
+  if (source.code && !directoryIdentity(join(root, "workspace")))
+    throw new UserError("checkpoint files missing: workspace");
+  const verifyTarget = holdDirectory(scope, checkedRecordDirectory(ctx.paths, "runs", run.id));
+  const verify = () => {
+    checkedDataTree(ctx.paths, "runs");
+    verifySource();
+    verifyTarget();
+  };
+  const paths = source.code ? (["orbit", "workspace"] as const) : (["orbit"] as const);
+  for (const part of paths) {
+    const check = holdDirectory(scope, join(root, part));
+    await cp(join(root, part), dirs[part], {
       recursive: true,
       verbatimSymlinks: true,
       preserveTimestamps: true,
     });
+    verify();
+    check();
   }
-  if (existsSync(join(root, "code.diff")))
+  checkOutputTree(dirs.root);
+  const diff = lstatSync(join(root, "code.diff"), { throwIfNoEntry: false });
+  if (diff) {
+    if (!diff.isFile()) throw new UserError("invalid checkpoint code diff");
     await cp(join(root, "code.diff"), dirs.diff, { preserveTimestamps: true });
+    verify();
+  }
   if (source.code) run.code = structuredClone(source.code);
   if (run.spec.after)
     run.spec.after.copy = run.spec.after.copy.map((c, i) => ({
@@ -219,11 +319,16 @@ export async function restore(ctx: Pick<Context, "dirs">, source: Run, run: Run)
       source: join(dirs.root, "after-inputs", String(i)),
     }));
   for (const [i, c] of (run.spec.after?.copy ?? []).entries()) {
-    mkdirSync(join(dirs.root, "after-inputs"), { recursive: true });
+    if (i === 0) {
+      if (!directoryIdentity(join(root, "after")))
+        throw new UserError("checkpoint files missing: after");
+      mkdirSync(join(dirs.root, "after-inputs"));
+    }
     await cp(join(root, "after", String(i)), c.source, {
       recursive: true,
       verbatimSymlinks: true,
       preserveTimestamps: true,
     });
+    verify();
   }
 }

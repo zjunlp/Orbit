@@ -1,5 +1,5 @@
 import { fmtCi, fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import {
   IconAlert,
   IconBot,
@@ -19,18 +19,18 @@ import {
 import { PageHeader } from "../../components/PageHeader.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
-import { api, type BenchJobFilter, type BenchJobList } from "../../lib/api.ts";
+import { api, type BenchJobFilter, type BenchJobSummaryList } from "../../lib/api.ts";
 import { ago, dateTime, jobPath } from "../../lib/format.ts";
 import { overlayOpen, useHotkeys } from "../../lib/hotkeys.ts";
 import { navigate, setQuery, useLocation } from "../../lib/router.ts";
-import { useRuns, useRunsState } from "../../lib/runs-store.ts";
+import { useRunsState } from "../../lib/runs-store.ts";
 import { useScrollRestore } from "../../lib/scroll.ts";
 import { useAsync } from "../../lib/use.ts";
 import { jobLabel, summaryTitle } from "./common.tsx";
 import { MAX_COMPARE_JOBS } from "./conditions.ts";
 import "./evaluations.css";
 
-type Job = BenchJobList["jobs"][number];
+type Job = BenchJobSummaryList["jobs"][number];
 const states = {
   all: "All",
   running: "Running",
@@ -90,13 +90,32 @@ export function BenchJobs() {
   const loc = useLocation();
   const selected = [...new Set((loc.query.get("sel") ?? "").split(",").filter(Boolean))];
   const query = loc.query.get("q") ?? "";
+  const term = query.trim();
   const status = loc.query.get("state") ?? "all";
   const before = loc.query.get("before") || "";
-  const key = JSON.stringify([query, status, before]);
+  const key = JSON.stringify([term, status, before]);
   const search = useRef<HTMLInputElement>(null);
+  const typed = useRef("");
+  const submitSearch = useRef<(() => void) | null>(null);
   const list = useRef<HTMLTableSectionElement>(null);
   const jobs = useAsync(
     async (signal) => {
+      // Only typing waits. The URL and resetKey already reflect the current input.
+      if (term && typed.current === term) {
+        typed.current = "";
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            submitSearch.current = null;
+            resolve();
+          };
+          const timer = setTimeout(finish, 220);
+          submitSearch.current = finish;
+          signal.addEventListener("abort", finish, { once: true });
+        });
+        signal.throwIfAborted();
+      }
       let cursor: BenchJobFilter["before"];
       if (before) {
         try {
@@ -105,10 +124,10 @@ export function BenchJobs() {
           throw new Error("Invalid page link. Return to the latest evaluations.");
         }
       }
-      const page = await api.benchJobsPage(
+      const page = await api.benchJobSummaries(
         {
           limit: 50,
-          search: query,
+          search: term,
           state: status === "all" ? undefined : (status as BenchJobFilter["state"]),
           before: cursor,
         },
@@ -132,9 +151,26 @@ export function BenchJobs() {
   );
   const registered = benchmarks.data?.benchmarks.length;
   const scrollKey = `evaluations:${key}`;
-  const scroll = useScrollRestore<HTMLDivElement>(scrollKey, Boolean(jobs.data?.jobs.length));
+  const hasRows = Boolean(jobs.data?.jobs.length);
+  const scroll = useScrollRestore<HTMLDivElement>(scrollKey, hasRows, scrollKey);
   const start = evaluationStart(registered, benchmarks.error);
   const noJobs = jobs.data?.jobs.length === 0 && !query && status === "all" && !before;
+  // Setup and the first evaluation can be completed in a terminal while this page stays open.
+  const reloadRegistrations = benchmarks.reload;
+  const waitingForFirst = useRef(false);
+  useEffect(() => {
+    if (noJobs) waitingForFirst.current = true;
+    if (hasRows && waitingForFirst.current) {
+      waitingForFirst.current = false;
+      reloadRegistrations();
+    }
+  }, [noJobs, hasRows, reloadRegistrations]);
+  const needsSetup = noJobs && registered === 0 && !benchmarks.loading && !benchmarks.error;
+  useEffect(() => {
+    if (!needsSetup) return;
+    window.addEventListener("focus", reloadRegistrations);
+    return () => window.removeEventListener("focus", reloadRegistrations);
+  }, [needsSetup, reloadRegistrations]);
   const canCompare = selected.length > 0 && selected.length <= MAX_COMPARE_JOBS;
   const toggle = (id: string) => {
     const next = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
@@ -152,7 +188,7 @@ export function BenchJobs() {
       (status === "all" || stage(j) === status) &&
       `${jobLabel(j)} ${j.id} ${j.spec.benchmark} ${j.spec.methods.map((m) => m.name).join(" ")}`
         .toLowerCase()
-        .includes(query.toLowerCase()),
+        .includes(term.toLowerCase()),
   );
   const hidden = jobs.data
     ? selected.filter((id) => !filtered.some((job) => job.id === id)).length
@@ -203,7 +239,7 @@ export function BenchJobs() {
   );
   const error = jobs.error || benchmarks.error;
   return (
-    <div className="page" ref={scroll} data-scroll-key={scrollKey}>
+    <div className="page" ref={scroll} data-scroll-key={hasRows ? scrollKey : undefined}>
       <div className="page-pad ev-home">
         <PageHeader title="Evaluations">
           <Link className="btn ghost ev-history" href="/configurations">
@@ -221,6 +257,11 @@ export function BenchJobs() {
                   key={value}
                   type="button"
                   aria-pressed={status === value}
+                  title={
+                    value === "verifying"
+                      ? "Includes cancelled evaluations with pending results"
+                      : undefined
+                  }
                   onClick={() => filter(value)}
                 >
                   {label}
@@ -250,7 +291,14 @@ export function BenchJobs() {
                 placeholder="Search evaluations"
                 value={query}
                 maxLength={500}
-                onChange={(e) => setQuery({ q: e.target.value || null, before: null })}
+                onChange={(e) => {
+                  const next = e.target.value.trim();
+                  if (next !== term) typed.current = next;
+                  setQuery({ q: e.target.value || null, ...(next !== term && { before: null }) });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) submitSearch.current?.();
+                }}
               />
               {!query && <kbd>/</kbd>}
             </div>
@@ -346,7 +394,7 @@ export function BenchJobs() {
               <button
                 type="button"
                 className="btn sm"
-                disabled={jobs.loading || !jobs.data?.next}
+                disabled={!jobs.data?.next}
                 onClick={() => {
                   if (jobs.data?.next)
                     setQuery({ before: JSON.stringify(jobs.data.next) }, { replace: false });
@@ -404,11 +452,16 @@ export function BenchJobs() {
 }
 
 function Signals({ invalid }: { invalid?: Job }) {
-  const runs = useRuns();
   const snapshot = useRunsState();
-  const waiting = runs.filter((r) => r.state === "queued" && !r.remote).length;
+  let manual = 0;
+  let waiting = 0;
+  for (const run of snapshot.runs.values()) {
+    if (run.state !== "queued" || run.remote || run.stopRequested) continue;
+    if (run.placement?.mode === "manual") manual++;
+    else waiting++;
+  }
   const count = invalid ? totals(invalid).invalid : 0;
-  const showQueue = waiting > 0 && !snapshot.error;
+  const showQueue = (manual > 0 || waiting > 0) && !snapshot.error;
   if (!invalid && !showQueue) return null;
   return (
     <div className="ev-signals">
@@ -424,10 +477,13 @@ function Signals({ invalid }: { invalid?: Job }) {
       {showQueue && (
         <Link href="/resources">
           <IconClock size={15} />
-          <span>
-            {waiting} {waiting === 1 ? "run" : "runs"} waiting for resources
-            {snapshot.connected ? "" : " · last seen"}
-          </span>
+          {[
+            manual && `${manual} ${manual === 1 ? "run needs" : "runs need"} manual assignment`,
+            waiting && `${waiting} ${waiting === 1 ? "run" : "runs"} waiting for resources`,
+            !snapshot.connected && "last seen",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
           <IconChevron size={13} />
         </Link>
       )}
@@ -499,7 +555,9 @@ function JobRow({
           ) : (
             <IconCheck size={14} />
           )}{" "}
-          {states[state]}
+          {state === "verifying" && job.state === "cancelled"
+            ? "Cancelled · pending"
+            : states[state]}
         </span>
       </td>
       <td className="ev-progress">
@@ -526,7 +584,7 @@ function JobRow({
           </Link>
         )}
         {unknown > 0 && (
-          <Link className="ev-unknown" href={`${path}?result=issues`}>
+          <Link className="ev-unknown" href={`${path}?result=unknown`}>
             {unknown} unknown
           </Link>
         )}

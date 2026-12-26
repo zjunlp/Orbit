@@ -126,6 +126,10 @@ orbit bench calibrate libero --sample 2
 | `result.expect` / `result.expectBeforeInvalid` | 核对结果里的任务或初态等计划值。每条检查可加 `type: string` 或 `type: number`，要求 JSON 字段类型一致。`expectBeforeInvalid` 开启后先核对计划值，再归因上游故障 |
 | `result.invalid` | `{path, when: truthy\|present, failure, issue}`：命中即无效并记封闭的失败类型（如上游 episode 报错 → `env_step`） |
 
+`tasks.command` 按镜像和命令配置缓存任务列表。使用标签时，Orbit 先查询本地镜像 ID，
+再用这个 ID 查缓存和启动列举容器。查不到 ID 时直接执行列举命令，跳过缓存。
+这个检查不会查询远端标签。需要跨机器复现时，请固定镜像 digest。
+
 模板写 `{{task.id}}`、`{{task.tags.X}}`、`{{seed}}`、`{{option.X}}`、`{{method.entrypoint}}`、`{{method.config.X}}`；
 `{{json:…}}` 输出 JSON 编码值，argv 中单独一项 `{{argv:method.config.command}}` 展开为列表。`mounts` 与服务 `binds`
 的 source 是清单目录内的相对路径。verify Run 只复制结果文件，score 要求复制件与 solve 输出一致。分数计算是上游的
@@ -192,7 +196,7 @@ Run 描述就是 `orbit run` 的 RunSpec 字段（`image` 或 `dockerfile`、`re
   采集到 solve 输出（`output/collected/<容器路径>`）。挂载点在宿主目录内的，先建好目录，避免 Docker 以 root 创建。
 - `verify` 可能对同一个 solve 再调用一次（`orbit bench rescore`，例如修好评分脚本后）：只依赖 `solve.output`
   与 checkout，staging 里需要的东西每次重新准备，不要假设 solve 时写入的 staging 还在。
-- benchmark checkout 只读：不要在里面写结果；Python 设 `PYTHONDONTWRITEBYTECODE=1`。
+- 保持 benchmark checkout 只读。daemon 调用适配器时会设置 `PYTHONDONTWRITEBYTECODE=1`。单独运行 Python 适配器时自行设置该变量，或使用 `python -B`，避免在源码里写入字节码缓存。
 - 分数可信才算 `invalid: false`：评审 / scorer 内部出错、模型不可用导致的 0 分要标 `invalid` 并写 issue；
   "被测 Agent 没有产出"是该次执行的结果，应是有效的 0 分。取消、超时、未启动由 Orbit 判定，不用处理。
 - 原生 runner 自己起容器时用 `backend: "process"`，容器经过 PATH 中的 `docker`（Orbit shim）才会被标记、限 GPU 与清理。

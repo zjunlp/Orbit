@@ -1,0 +1,25 @@
+.row-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: var(--fs-sm);
+  border-bottom: 1px solid var(--border);
+}
+.row-pager .input {
+  width: auto;
+  min-width: 0;
+  height: 28px;
+  padding: 2px 6px;
+}
+.row-pager .page-jump {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+}
+.row-pager .page-jump input {
+  width: 10ch;
+}

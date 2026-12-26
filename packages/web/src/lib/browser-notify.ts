@@ -56,12 +56,18 @@ export function notifyTransition(prev: Run | undefined, run: Run, all: Iterable<
     );
     return;
   }
-  const members = [...all].filter((r) => r.spec.group === group);
-  if (members.some((r) => r.id !== run.id && isActive(r.state))) return;
-  const ok = members.filter((r) => (r.id === run.id ? run : r).state === "succeeded").length;
+  let count = 0;
+  let ok = 0;
+  for (const r of all) {
+    if (r.spec.group !== group) continue;
+    const state = r.id === run.id ? run.state : r.state;
+    if (isActive(state)) return;
+    count++;
+    if (state === "succeeded") ok++;
+  }
   show(
     `Group ${group} finished`,
-    `${ok} of ${members.length} succeeded`,
+    `${ok} of ${count} succeeded`,
     `/compare?group=${encodeURIComponent(group)}`,
     `group:${group}`,
   );

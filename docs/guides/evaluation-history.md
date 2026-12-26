@@ -61,6 +61,15 @@ orbit bench jobs --limit 50 --page --before '{"createdAt":"2026-12-01T00:00:00Z"
 类型客户端的 `benchJobsPage(filter)` 保留游标，`benchJobs(limit)` 继续返回一页数组。
 状态可选 `running`、`verifying`、`done`、`cancelled`；省略则不过滤。
 
+列表只需展示进度和成绩时，使用 `GET /api/v1/bench/jobs?view=summary` 或
+`benchJobsPage(filter, "summary")`。摘要保留评测标识、时间、状态、文件夹、配置名、指标和统计，
+省去完整样本计划、任务提示及执行配置。筛选和游标与完整页相同。
+`orbit bench jobs` 的文本表格使用摘要，`--page` 和 `--json` 仍返回完整记录。
+
+复用方法配置时，使用 `GET /api/v1/bench/jobs?view=methods` 或
+`benchJobsPage(filter, "methods")`。每条记录只包含评测 ID、名称（如有）、基准名和完整的
+`spec.methods`。方法可能包含自定义参数和登录档案名，分享前请检查。此视图沿用同一组筛选和游标。
+
 分页按创建时间和 ID 定位，不依赖边界记录仍然存在。列表仍是实时查询，不是冻结快照；
 查看期间评分和状态可能继续更新，新增的最新评测可从 **Latest evaluations** 查看。
 新版本 Web 连接旧 daemon 时会说明只提供近期记录；CLI 的历史选项会明确要求更新或重启 daemon。

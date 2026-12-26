@@ -4,17 +4,30 @@ An evaluation is reproducible when you know which benchmark content, dataset ver
 methods and Agent CLI release it ran with. Orbit records these at submission; this guide shows
 how to pin Agent releases and export everything as one file that reruns the evaluation.
 
+Check the installed CLI first. Look for `versions` and `install` in `orbit agent --help`,
+and `export-config` and `rerun` in `orbit bench --help`. If any are missing, use a build
+that includes them and restart the matching daemon after active work and cleanup finish.
+
 ## Agent releases
 
+Check available releases. The second command contacts the package registry.
+
 ```bash
-orbit agent versions codex               # default CLI, installed releases, how to pin
-orbit agent versions codex --upstream    # also recent releases from the package registry
-orbit agent install codex@0.177.0        # installs on the daemon's machine as a process Run
-orbit agent install claude-code@2.1.351 --registry https://registry.npmmirror.com
-orbit agent uninstall codex@0.177.0
+orbit agent versions codex
+orbit agent versions codex --upstream
 ```
 
-Pin a release per method with `@version` (or `version=`), or `agentVersion` in JSON methods:
+The comparison below needs both Codex releases. Install any missing ones on the daemon
+host. Each install starts a process Run. Add `--registry URL` to use an npm mirror.
+
+```bash
+orbit agent install codex@0.177.0 &&
+orbit agent install codex@0.170.0
+```
+
+Replace `tb4`, the task and the `work` profile with values from your setup. Pin each method
+with `@version` or `version=`, or use `agentVersion` in JSON. This command starts a real
+evaluation and can incur model charges.
 
 ```bash
 orbit bench run tb4 -t heat-pump-warranty -m new=codex@0.177.0,auth=work -m old=codex@0.170.0,auth=work
@@ -45,14 +58,22 @@ keeps that identity. A changed executable after submission blocks launch. A vers
 is part of the definition, but the installed program's bytes are unknown at submission. Without a pin, Orbit records the default CLI's `--version` at
 submission (`CLI` in the job's Setup view). Installer Agents without a pin record no release.
 
+When a release is no longer needed for runs or replays, remove it with
+`orbit agent uninstall codex@0.177.0`. The CLI does not ask for confirmation.
+
 ## Export an experiment config
 
+Replace `JOB1` and `JOB2` with your job IDs and choose a new filename. An existing output
+file will be overwritten.
+
 ```bash
-orbit bench export-config 20261217-171908-zx64              # YAML to stdout
-orbit bench export-config JOB1 JOB2 -o study.yaml           # several jobs, summary on stderr
-orbit bench export-config --folder rsi/round3 -o round3.json
-orbit bench export-config JOB --format text                 # summary only
+orbit bench export-config JOB1 JOB2 -o study.yaml
 ```
+
+Omit `-o` to print YAML, use a `.json` filename for JSON or choose `--format text`
+for a summary. To select a folder, replace the job IDs with `--folder rsi/round3`.
+With `-o`, the CLI prints the job and warning counts. For YAML and JSON it also prints a
+copyable `rerun --check` command for that file. The full warnings stay in the file.
 
 In Web, open an evaluation, choose **Setup**, then **Download experiment config** (JSON).
 The Python SDK has `EvaluationClient.experiment_config(*jobs)`.
@@ -73,17 +94,28 @@ Each job in the file lists:
 | `rerun` | A submission with the same tasks, methods, sample plan and settings, explicit release pins, observed Codex and Claude Code versions, registration and resource settings digest, and any benchmark content digest |
 | `warnings` | What could not be pinned (unknown release, unreadable content, uncommitted benchmark source) |
 
-`setup` lists commands that prepare another node: `orbit pull` for each dataset,
-`orbit agent install` for each host release, `orbit bench prepare` for supported families, then
-`orbit bench rerun`. Credentials never appear; auth profiles are referenced by name.
+`setup` lists the commands to prepare another node. The `orbit pull` commands keep the recorded
+dataset versions, resolved repository commits and Hugging Face file filters. For a direct file,
+the command uses the saved SHA-256 if available. Add `--plan` to a pull command to preview it
+without downloading. Follow the remaining commands to install Agent releases, prepare supported
+benchmarks and check the rerun. Credentials stay out of the export. Auth profiles appear by name.
 
 ## Rerun
 
+First check the selected jobs on the daemon. This step creates no evaluations.
+
 ```bash
-orbit bench rerun study.yaml --check          # validate on the daemon; creates nothing
-orbit bench rerun study.yaml                  # one new job per exported job
-orbit bench rerun study.yaml --job JOB1 -f reruns/round3
-orbit bench rerun study.yaml --strict         # also require the exact method identities
+orbit bench rerun study.yaml -f reruns/round3 --check
+```
+
+By default, all exported jobs are selected. To narrow the selection, add `--job JOB1` to
+both commands. Apply `--strict` to both for exact identities. Only `--check` prevents submission.
+
+After reviewing the check, run the following **once**. It creates one new evaluation per
+selected job and can incur model charges. Save the [recovery token](#resume-an-interrupted-batch).
+
+```bash
+orbit bench rerun study.yaml -f reruns/round3
 ```
 
 New jobs freeze their linked datasets at submission. Changing a dataset registration later cannot
@@ -101,6 +133,9 @@ before the first submission. The daemon checks the actual settings for each job 
 Create auth profiles with the same names when moving to another node.
 
 ### Resume an interrupted batch
+
+Confirm that `orbit bench rerun --help` lists `--resume`. If it is missing, inspect
+`orbit bench jobs` before considering a new batch.
 
 A new batch checks all selected jobs and request lookup support before the first submission.
 Every explicit `--job` must match an exported job. Each submission is independent.

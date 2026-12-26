@@ -4,7 +4,12 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AuthProfile, DoctorReport, NotifyTarget } from "@zjunlp/orbit/contracts";
+import type {
+  AuthProfile,
+  DoctorReport,
+  NotifyTarget,
+  StorageStatus,
+} from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
@@ -36,7 +41,23 @@ const targetName = "synthetic-notification-target";
 let fail = true;
 let failLists = true;
 let failStorage = true;
-const disk = { path: `/synthetic/work space/${"experiment-".repeat(24)}`, freeGB: 0, totalGB: 10 };
+let doctorReads = 0;
+let resourcesReads = 0;
+let storageReads = 0;
+let storageReport: StorageStatus | undefined;
+let holdStorage = false;
+const storageGate = Promise.withResolvers<void>();
+const disk: NonNullable<StorageStatus["disk"]> = {
+  path: `/synthetic/work space/${"experiment-".repeat(24)}`,
+  freeGB: 0,
+  totalGB: 10,
+};
+const homeDetail = (message: string) =>
+  `Orbit state disk (ORBIT_HOME: /synthetic/${"directory".repeat(24)}/home (A): 1): ${message}`;
+const lowSpace = homeDetail(
+  "0 MiB free. Orbit requires at least 256 MiB free for database updates. Free space on this disk and retry.",
+);
+let admissionReason: string | null = lowSpace;
 const profiles: AuthProfile[] = [
   {
     name: profileName,
@@ -87,14 +108,44 @@ await page.route("**/api/v1/**", async (route) => {
   if (path === "/api/v1/stream")
     return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
   if (path === "/api/v1/health") return route.fulfill({ json: { ok: true } });
-  if (path === "/api/v1/resources")
+  if (path === "/api/v1/storage") {
+    storageReads++;
+    if (!storageReport) return route.fulfill({ status: 404, json: { error: "Older daemon" } });
+    if (holdStorage) await storageGate.promise;
+    return failStorage
+      ? route.fulfill({ status: 503, json: { error: "Storage report unavailable" } })
+      : route.fulfill({ json: storageReport });
+  }
+  if (path === "/api/v1/resources") {
+    resourcesReads++;
     return failStorage
       ? route.fulfill({ status: 503, json: { error: "Synthetic storage failure" } })
       : route.fulfill({ json: { disk } });
-  if (path === "/api/v1/doctor")
+  }
+  if (path === "/api/v1/ledger")
+    return route.fulfill({
+      json: {
+        nodes: [],
+        leases: [],
+        queued: [],
+        resources: {
+          node: "synthetic",
+          gpus: [],
+          gpuError: null,
+          probedAt: new Date().toISOString(),
+          cpu: { count: 16, load1: 1, busy: 1 },
+          memory: { totalGB: 64, availableGB: 32 },
+          disk,
+          admission: { starting: 0, maxStarting: 1, reason: admissionReason },
+        },
+      },
+    });
+  if (path === "/api/v1/doctor") {
+    doctorReads++;
     return fail
       ? route.fulfill({ status: 503, json: { error: "Synthetic unavailable doctor" } })
       : route.fulfill({ json: report });
+  }
   if (path === `/api/v1/auth/${profileName}/test` && request.method() === "POST")
     return route.fulfill({
       json: {
@@ -133,22 +184,27 @@ try {
   await storage.getByRole("alert").filter({ hasText: "Synthetic storage failure" }).waitFor();
   assert.equal(await storage.getByText("Active data directory").count(), 0);
   failStorage = false;
-  await storage.getByRole("button", { name: "Retry storage" }).click();
+  await storage.getByRole("button", { name: "Retry data disk" }).click();
   const activePath = storage.getByText(disk.path, { exact: true });
   await activePath.waitFor();
-  assert.equal(await storage.locator("strong").textContent(), "0 GB");
+  assert.equal(await storage.locator(".num strong").textContent(), "0 GB");
   await storage.locator("summary").click();
   await storage.getByText("ORBIT_DATA", { exact: true }).waitFor();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await storage.getByRole("button", { name: "Copy orbit config", exact: true }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "orbit config");
   await storage.getByRole("button", { name: "Copy data directory" }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), disk.path);
   failStorage = true;
-  await storage.getByRole("button", { name: "Refresh storage" }).click();
-  await storage.getByRole("alert").filter({ hasText: "Showing the last loaded storage" }).waitFor();
+  await storage.getByRole("button", { name: "Refresh data disk" }).click();
+  await storage
+    .getByRole("alert")
+    .filter({ hasText: "Showing the last loaded data disk" })
+    .waitFor();
   assert(await activePath.isVisible());
   failStorage = false;
   disk.freeGB = 7.5;
-  await storage.getByRole("button", { name: "Retry storage" }).click();
+  await storage.getByRole("button", { name: "Retry data disk" }).click();
   await storage.getByText("7.5 GB", { exact: true }).waitFor();
   checks.push(
     "Local storage reports a full disk, copies the exact data path and retains it through a failed refresh independently of system checks",
@@ -274,6 +330,99 @@ try {
   checks.push(
     "Recovery removes obsolete findings, and an empty report is not presented as healthy",
   );
+  const beforeHomeCheck = doctorReads;
+  disk.freeGB = 900;
+  disk.totalGB = 0;
+  await storage.getByRole("button", { name: "Refresh data disk" }).click();
+  await storage.getByText("Unavailable", { exact: true }).waitFor();
+  assert.equal(await storage.locator(".num strong").count(), 0);
+  disk.totalGB = 1000;
+  await storage.getByRole("button", { name: "Refresh data disk" }).click();
+  await storage.getByText("900 GB", { exact: true }).waitFor();
+  const home = { name: "orbit home", ok: false, warn: false, detail: lowSpace };
+  report = {
+    ok: false,
+    checks: [home, { name: "orbit data", ok: true, warn: false, detail: "900 GB free" }],
+  };
+  await panel.getByRole("button", { name: "Refresh system checks" }).click();
+  await panel.getByText(lowSpace, { exact: true }).waitFor();
+  assert(
+    await storage.getByText(lowSpace, { exact: true }).isVisible(),
+    "A full state disk must be visible next to the separate healthy data disk",
+  );
+  assert.equal(doctorReads, beforeHomeCheck + 1, "Local storage shares the system check report");
+  const stateDisk = storage.getByRole("region", { name: "State disk", exact: true });
+  await stateDisk.getByText("Failed", { exact: true }).waitFor();
+  await stateDisk.getByRole("button", { name: "Copy state disk check" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), lowSpace);
+  await page.setViewportSize({ width: 320, height: 900 });
+  for (const section of [panel, stateDisk, storage])
+    assert(await section.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await stateDisk.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "state-disk-320.png") });
+  for (const problem of [
+    "no free inodes for database files. Free space on this disk and retry.",
+    "cannot check available space (EACCES). Check access to this directory and retry.",
+  ]) {
+    home.detail = homeDetail(problem);
+    await stateDisk.getByRole("button", { name: "Refresh state disk" }).click();
+    await stateDisk.getByText(home.detail, { exact: true }).waitFor();
+    assert(await panel.getByText(home.detail, { exact: true }).isVisible());
+    assert(await storage.getByText("900 GB", { exact: true }).isVisible());
+  }
+  fail = true;
+  await stateDisk.getByRole("button", { name: "Refresh state disk" }).click();
+  await stateDisk.getByRole("alert").filter({ hasText: "Showing the last loaded" }).waitFor();
+  assert(await stateDisk.getByText(home.detail, { exact: true }).isVisible());
+  assert(await stateDisk.locator("time").isVisible());
+  assert(await stateDisk.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  fail = false;
+  home.ok = true;
+  report.ok = true;
+  home.detail = homeDetail("900 MiB free for the database");
+  await stateDisk.getByRole("button", { name: "Retry state disk" }).click();
+  await stateDisk.getByText("Passed", { exact: true }).waitFor();
+  await panel.getByText("No reported problems", { exact: true }).waitFor();
+  assert.equal(await stateDisk.getByRole("alert").count(), 0);
+  assert.equal(await page.getByText(/EACCES/).count(), 0);
+  fail = true;
+  await panel.getByRole("button", { name: "Refresh system checks" }).click();
+  await stateDisk.getByRole("alert").waitFor();
+  assert.equal(await stateDisk.getByText("Passed", { exact: true }).count(), 0);
+  assert(await stateDisk.getByText(home.detail, { exact: true }).isVisible());
+  fail = false;
+  report.checks = [];
+  await panel.getByRole("button", { name: "Retry system checks" }).click();
+  await stateDisk.getByText("The daemon did not report a state disk check.").waitFor();
+  assert.equal(await stateDisk.getByText("Passed", { exact: true }).count(), 0);
+  assert.equal(doctorReads, beforeHomeCheck + 7);
+  const capacity = storage.getByRole("region", { name: "Data disk", exact: true });
+  const blocked = "4.9/1000 GB free. New local Runs wait until at least 5 GB is free.";
+  disk.freeGB = 4.9;
+  report = {
+    ok: false,
+    checks: [home, { name: "orbit data", ok: false, warn: false, detail: blocked }],
+  };
+  await capacity.getByRole("button", { name: "Refresh data disk" }).click();
+  await capacity.getByText("4.9 GB", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Refresh system checks" }).click();
+  await capacity.getByText(blocked, { exact: true }).waitFor();
+  assert(await capacity.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  disk.freeGB = 5;
+  report = {
+    ok: true,
+    checks: [home, { name: "orbit data", ok: true, warn: true, detail: "5/1000 GB free" }],
+  };
+  await capacity.getByRole("button", { name: "Recheck storage" }).click();
+  await capacity.getByText("5 GB", { exact: true }).waitFor();
+  await capacity.getByText(blocked, { exact: true }).waitFor({ state: "hidden" });
+  checks.push(
+    "Local storage shows a blocked data disk independently of the state disk and rechecks both capacity and admission",
+  );
+  checks.push(
+    "State and data disks stay distinct through low space, inode exhaustion, access errors, stale reads, recovery and older reports",
+  );
+  await page.setViewportSize({ width: 1024, height: 900 });
   failLists = true;
   await auth.getByRole("button", { name: "Refresh auth profiles", exact: true }).click();
   await notify.getByRole("button", { name: "Refresh notification targets", exact: true }).click();
@@ -334,6 +483,202 @@ try {
   checks.push(
     "Successful empty refresh removes obsolete configurations and errors without implying a failed read is empty",
   );
+  await page.setViewportSize({ width: 320, height: 900 });
+  const fullReads = resourcesReads;
+  const previousDoctorReads = doctorReads;
+  const previousStorageReads = storageReads;
+  const required = `/synthetic/${"physical-".repeat(22)}/data`;
+  storageReport = {
+    home: `/synthetic/${"directory".repeat(24)}/home (A): 1`,
+    data: disk.path,
+    dataSource: "env",
+    boundData: required,
+    stateCheck: { ...home, ok: false, detail: lowSpace },
+    dataCheck: { name: "orbit data", ok: true, warn: true, detail: "Low on space" },
+    disk,
+  };
+  failStorage = true;
+  await page.goto(`http://127.0.0.1:${address.port}/settings`);
+  await panel.getByText("5/1000 GB free", { exact: true }).waitFor();
+  await storage.getByRole("alert").filter({ hasText: "Storage report unavailable" }).waitFor();
+  assert.equal(resourcesReads, fullReads);
+  const retry = storage.getByRole("button", { name: "Retry storage" });
+  const recheck = storage.getByRole("button", { name: "Recheck storage" });
+  failStorage = false;
+  await retry.click();
+  await stateDisk.getByText(/at least 256 MiB free/).waitFor();
+  assert.equal((await stateDisk.innerText()).split(storageReport.home).length, 2);
+  await stateDisk.getByRole("button", { name: "Copy state disk check" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), lowSpace);
+  await stateDisk.getByText("Failed", { exact: true }).waitFor();
+  await capacity.getByText("Warning", { exact: true }).waitFor();
+  await capacity.getByText(/ORBIT_DATA environment variable/).waitFor();
+  await capacity.getByText("Data directory locked").waitFor();
+  await storage.locator("summary").click();
+  await storage.getByRole("button", { name: "Copy orbit config --json" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "orbit config --json");
+  await capacity.getByText(/mount the data at the same path/).waitFor();
+  await capacity.getByRole("button", { name: "Copy required data directory" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), required);
+  await stateDisk.getByRole("button", { name: "Copy Orbit home" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), storageReport.home);
+  for (const section of [stateDisk, capacity, storage])
+    assert(await section.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await storage.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "bound-storage-320.png") });
+  storageReport.dataSource = "config";
+  storageReport.disk = null;
+  storageReport.stateCheck = home;
+  storageReport.dataCheck = {
+    name: "orbit data",
+    ok: false,
+    warn: false,
+    detail: "Restore the original data disk.",
+  };
+  holdStorage = true;
+  await recheck.focus();
+  await page.keyboard.press("Enter");
+  await storage.getByText("Checking storage…").waitFor();
+  assert(await recheck.isDisabled());
+  assert(await activePath.isVisible());
+  holdStorage = false;
+  storageGate.resolve();
+  await capacity.getByText("Unavailable", { exact: true }).waitFor();
+  await capacity.getByText(/Saved setting in config.json/).waitFor();
+  await capacity.getByText("Restore the original data disk.").waitFor();
+  await stateDisk.getByText("Passed", { exact: true }).waitFor();
+  assert.equal(await capacity.locator(".num strong").count(), 0);
+  assert.equal(await capacity.getByText("Active data directory").count(), 0);
+  failStorage = true;
+  await recheck.click();
+  await storage
+    .getByRole("alert")
+    .filter({ hasText: /Showing the last loaded storage/ })
+    .waitFor();
+  assert(await storage.locator("time").isVisible());
+  assert.equal(await stateDisk.getByText("Passed", { exact: true }).count(), 0);
+  assert(await activePath.isVisible());
+  storageReport.dataSource = "default";
+  storageReport.dataCheck = {
+    name: "orbit data",
+    ok: true,
+    warn: false,
+    detail: "Capacity restored",
+  };
+  storageReport.boundData = null;
+  storageReport.disk = disk;
+  failStorage = false;
+  await retry.click();
+  await capacity.getByText(/Default location under Orbit home/).waitFor();
+  assert.equal(await capacity.getByText("Data directory locked").count(), 0);
+  assert.equal(await storage.getByRole("alert").count(), 0);
+  storageReport.dataSource = "legacy";
+  storageReport.boundData = storageReport.data;
+  await recheck.click();
+  await capacity.getByText(/Existing flat layout in Orbit home/).waitFor();
+  assert.equal(await capacity.getByText("Required physical directory").count(), 0);
+  assert.equal(storageReads, previousStorageReads + 6);
+  assert.equal(resourcesReads, fullReads);
+  assert.equal(doctorReads, previousDoctorReads + 1);
+  checks.push(
+    "Storage refresh and retry use only /storage. A missing disk preserves the known paths and independent state check. Bound directories fit at 320px and copy exactly.",
+  );
+  disk.freeGB = 900;
+  disk.freeInodes = 0;
+  storageReport.dataCheck = {
+    name: "orbit data",
+    ok: false,
+    warn: false,
+    detail: `${disk.path}  900/1000 GB free. No free inodes for new files. Check file counts on this disk and retry.`,
+  };
+  await recheck.click();
+  await capacity.getByText("Failed", { exact: true }).waitFor();
+  await capacity.getByText("900 GB", { exact: true }).waitFor();
+  assert.equal(await capacity.getByText(/no free inodes/i).count(), 1);
+  storageReport.dataCheck = {
+    name: "orbit data",
+    ok: true,
+    warn: true,
+    detail: `${disk.path}  capacity unavailable`,
+  };
+  storageReport.disk = { ...disk, freeInodes: 1, totalGB: 0 };
+  await recheck.click();
+  await capacity.getByText("Warning", { exact: true }).waitFor();
+  await capacity.getByText("Unavailable", { exact: true }).waitFor();
+  assert.doesNotMatch(await capacity.innerText(), /900 GB|inodes|NaN|Infinity/);
+  assert.equal(resourcesReads, fullReads);
+  assert.equal(doctorReads, previousDoctorReads + 1);
+  const both = storage.getByRole("button", { name: "Recheck both" });
+  assert.equal(await both.count(), 0);
+  storageReport.disk = { ...disk, freeInodes: 1 };
+  storageReport.dataCheck = {
+    name: "orbit data",
+    ok: false,
+    warn: false,
+    detail: `${disk.path} is not a writable directory. Check permissions and the data disk mount, then retry.`,
+  };
+  await recheck.click();
+  await capacity.getByText(/Data path is not a writable directory/).waitFor();
+  assert.equal(await capacity.getByText("Active data directory").count(), 0);
+  await storage.getByText(/different disk results/).waitFor();
+  assert.equal(doctorReads, previousDoctorReads + 1);
+  assert(await storage.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  report = { ok: false, checks: [home, storageReport.dataCheck] };
+  const beforeBoth = storageReads;
+  await both.focus();
+  await page.keyboard.press("Enter");
+  await panel.getByText(/not a writable directory/).waitFor();
+  await both.waitFor({ state: "hidden" });
+  assert.equal(doctorReads, previousDoctorReads + 2);
+  assert.equal(storageReads, beforeBoth + 1);
+  assert.equal(resourcesReads, fullReads);
+  checks.push(
+    "Conflicting disk results offer an explicit joint recheck. Refreshing storage alone still skips host probes.",
+  );
+  await page.goto(`http://127.0.0.1:${address.port}/resources`);
+  const local = page.getByRole("article", { name: "synthetic", exact: true });
+  const diskStat = page.locator("#capacity .stat").filter({ hasText: "Data disk" });
+  const refresh = page.getByRole("button", { name: "Refresh resources" });
+  for (const element of [local, diskStat]) {
+    await element.getByText(/no free inodes/i).waitFor();
+    assert.match(await element.innerText(), /cannot create/i);
+    assert(await element.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  }
+  assert.equal(await diskStat.locator(".bar").count(), 0);
+  disk.freeInodes = 1;
+  disk.totalGB = -1;
+  await refresh.click();
+  for (const element of [local, diskStat]) {
+    await element.getByText("Unavailable", { exact: true }).waitFor();
+    assert.doesNotMatch(await element.innerText(), /900|inodes|NaN|Infinity/);
+  }
+  assert.equal(await diskStat.locator(".bar").count(), 0);
+  disk.totalGB = 1000;
+  await refresh.click();
+  await diskStat.getByText("900 GB", { exact: true }).waitFor();
+  await local.getByText("900 / 1000 GB", { exact: true }).waitFor();
+  assert.equal(await diskStat.locator(".bar").count(), 1);
+  assert.equal(await page.getByText(/no free inodes/i).count(), 0);
+  checks.push(
+    "A full inode table blocks file creation despite free bytes. Unknown capacity hides stale figures and recovers on refresh.",
+  );
+  delete disk.freeInodes;
+  disk.freeGB = 4.9;
+  await page.goto(`http://127.0.0.1:${address.port}/resources?node=synthetic`);
+  const startup = page.getByRole("region", { name: "Startup capacity" });
+  await startup.getByText(lowSpace, { exact: true }).waitFor();
+  assert(await startup.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await page.getByText("Data disk", { exact: true }).waitFor();
+  await page.getByText("4.9 GB", { exact: true }).first().waitFor();
+  await startup.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, "startup-320.png") });
+  admissionReason = null;
+  await page.getByRole("button", { name: "Refresh resources" }).click();
+  await startup.getByText("Startup slots available").waitFor();
+  assert.equal(await startup.getByText(lowSpace, { exact: true }).count(), 0);
+  checks.push(
+    "Startup shows the node admission reason and clears it after recovery on a narrow screen",
+  );
   assert.equal(
     writes,
     1,
@@ -357,6 +702,7 @@ try {
   console.error(`System checks browser failed: ${output}`);
   throw error;
 } finally {
+  storageGate.resolve();
   authGate.resolve();
   await browser.close();
   await server.close();

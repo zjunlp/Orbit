@@ -1,4 +1,4 @@
-// Real Run admission transaction and SQLite restart. Adapter replies and preflight are synthetic.
+// Real Run admission and SQLite restart. Adapter replies, dispatch and container cleanup are doubles.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,12 +24,13 @@ import { pinInput } from "../src/lib/input-pins.ts";
 import * as cleanupRuns from "../src/runs/cleanup.ts";
 import { holdsInference } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
+import { prepareRunOutput } from "../src/runs/submission.ts";
 import { Store } from "../src/store/index.ts";
 
-const cleanup: (() => void)[] = [];
-afterEach(() => {
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const close of cleanup.splice(0).reverse()) close();
+  for (const close of cleanup.splice(0).reverse()) await close();
 });
 
 const spec = { image: "synthetic/not-executed", command: ["true"] };
@@ -63,6 +64,7 @@ async function fixture() {
   const registry = new BenchmarkRegistry(paths.benchmarks);
   registry.put({ name: job.spec.benchmark, adapter: "manifest", path: home });
   const solve = vi.spyOn(AdapterClient.prototype, "solve").mockResolvedValue({ spec, issues: [] });
+  vi.spyOn(docker, "removeContainer").mockResolvedValue(true);
   const verify = vi
     .spyOn(AdapterClient.prototype, "verify")
     .mockResolvedValue({ spec, issues: [] });
@@ -70,13 +72,14 @@ async function fixture() {
   async function boot() {
     const store = new Store(paths.db);
     const runs = new RunService({ store, paths, probe: vi.fn() });
-    await runs.stop();
+    vi.spyOn(runs, "tick").mockResolvedValue();
     const preflight = vi
       .spyOn(runs as unknown as { preflight(spec: RunSpec): Promise<DoctorCheck[]> }, "preflight")
       .mockResolvedValue([]);
     const bench = new BenchService({ store, paths, runs, registry, self: [process.execPath] });
-    cleanup.push(() => {
+    cleanup.push(async () => {
       bench.stop();
+      await runs.stop();
       store.close();
     });
     return { store, runs, bench, preflight };
@@ -90,7 +93,7 @@ async function fixture() {
     solve,
     verify,
     restart: async () => {
-      cleanup.pop()?.();
+      await cleanup.pop()?.();
       const next = await boot();
       await next.bench.enforceCalibrationBudgets();
       return next;
@@ -108,6 +111,125 @@ function succeed(run: Run) {
     endedAt: at,
   };
 }
+
+it("recovers and cancels a legacy solve behind 100,000 newer active Runs", async () => {
+  const f = await fixture();
+  const solve = await f.runs.submit({
+    ...spec,
+    group: "bench-job",
+    tags: { job: job.id, trial: trial.id, phase: "solve" },
+  });
+  // A different job can share the same user-visible group. Neither its position nor its
+  // trial tag should make it eligible for this cancellation.
+  const newer = {
+    ...solve,
+    createdAt: "2100-01-01T00:00:00.000Z",
+    spec: { ...spec, group: "bench-job", tags: { job: "other", trial: trial.id, phase: "solve" } },
+  };
+  f.store.db
+    .prepare(
+      `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 100000)
+     INSERT INTO runs(id, state, grp, created_at, doc)
+     SELECT 'new-'||n, 'queued', 'bench-job', ?, json_set(?, '$.id', 'new-'||n) FROM seq`,
+    )
+    .run(newer.createdAt, JSON.stringify(newer));
+  const recovered = await f.restart();
+  const cancel = vi.spyOn(recovered.runs, "cancel");
+  await recovered.bench.cancel(job.id);
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(solve.id);
+  await expect.poll(() => recovered.store.getTrial(trial.id)?.solveRunId).toBe(solve.id);
+  expect(recovered.store.getRun(solve.id)?.state).toBe("cancelled");
+  expect(recovered.store.getRun("new-1")?.state).toBe("queued");
+  expect(f.solve).not.toHaveBeenCalled();
+}, 20_000);
+
+it("cancels legacy verifiers without decoding the entire completed Trial history", async () => {
+  const f = await fixture();
+  const submit = (owner: string) =>
+    f.runs.submit({
+      ...spec,
+      group: "bench-job",
+      tags: { job: job.id, trial: owner, phase: "verify" },
+    });
+  const archived = await submit("finished");
+  const legacy = await submit("finished");
+  const manual = await submit("rescore");
+  const outcome = {
+    execution: "succeeded",
+    evaluation: "valid" as const,
+    score: 1,
+    maxScore: 1,
+    issues: [],
+    cleanup: "done" as const,
+    review: null,
+  };
+  const done = { ...trial, state: "done" as const, outcome, endedAt: at };
+  const scoring = { verifyRunId: archived.id, outcome, endedAt: at };
+  f.store.tx(() => {
+    for (let i = 0; i < 256; i++) f.store.putTrial({ ...done, id: `history-${i}` });
+    f.store.putTrial({ ...done, id: "finished", history: [{ ...scoring, automaticRetry: true }] });
+    f.store.putTrial({ ...done, id: "rescore", history: [{ ...scoring, verifyRunId: null }] });
+  });
+  const reads = vi.spyOn(f.store, "trials");
+  const cancel = vi.spyOn(f.runs, "cancel");
+  const cancelling = f.bench.cancel(job.id);
+  // Report publication may read all Trials after the stop requests are issued.
+  const readsBeforeStop = reads.mock.calls.length;
+  await cancelling;
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(legacy.id);
+  expect(f.store.getRun(legacy.id)?.state).toBe("cancelled");
+  expect(f.store.getRun(archived.id)).toMatchObject({ state: "queued", stopRequested: null });
+  expect(f.store.getRun(manual.id)).toMatchObject({ state: "queued", stopRequested: null });
+  expect(readsBeforeStop).toBe(0);
+});
+
+it("keeps every attempt and verifier across timeline pages with identical submission times", async () => {
+  const f = await fixture();
+  const solve = succeed(
+    await f.runs.submit({ ...spec, group: "bench-job", tags: { job: job.id, phase: "solve" } }),
+  );
+  f.store.tx(() => {
+    f.store.putRun(solve);
+    for (let n = 0; n < 513; n++)
+      f.store.putRun({
+        ...solve,
+        id: `v-${n}`,
+        spec: { ...solve.spec, tags: { job: job.id, phase: "verify" } },
+      });
+  });
+  const scoring = {
+    execution: "succeeded",
+    evaluation: "valid",
+    score: 1,
+    maxScore: 1,
+    issues: [],
+    cleanup: "done",
+  };
+  f.store.putTrial(
+    Trial.parse({
+      ...trial,
+      solveRunId: solve.id,
+      verifyRunId: "v-512",
+      state: "done",
+      endedAt: at,
+      outcome: scoring,
+      priorAttempts: [{ solveRunId: null, verifyRunId: "v-0", history: [], outcome: scoring }],
+      history: Array.from({ length: 511 }, (_, i) => ({
+        verifyRunId: `v-${i + 1}`,
+        endedAt: at,
+        outcome: scoring,
+      })),
+    }),
+  );
+  f.store.addEvent("v-256", "leased", "fixture");
+  const list = vi.spyOn(f.runs, "storeList");
+  const timeline = f.bench.timeline(job.id);
+  expect(list).not.toHaveBeenCalled();
+  expect(timeline.runs).toHaveLength(514);
+  expect(new Set(timeline.runs.map((r) => r.runId)).size).toBe(514);
+  expect(timeline.runs.every((r) => r.trials[0] === trial.id)).toBe(true);
+  expect(timeline.runs.find((r) => r.runId === "v-256")?.at.leased).toBeTruthy();
+});
 
 it("keeps reports, links, events and artifacts on Job rollback, then reports cleanup failures", async () => {
   const f = await fixture();
@@ -142,6 +264,7 @@ it("keeps reports, links, events and artifacts on Job rollback, then reports cle
   f.store.putJob(done);
   f.store.putTrial(finished);
   f.store.addReport(buildReport(done, [finished], "finished", 1, at, (id) => f.runs.get(id)));
+  prepareRunOutput(f.runs.dirs(solve.id));
   const answer = join(f.runs.dirs(solve.id).output, "answer");
   const staging = join(f.paths.bench, done.id);
   mkdirSync(staging, { recursive: true, mode: 0o700 });
@@ -165,13 +288,13 @@ it("keeps reports, links, events and artifacts on Job rollback, then reports cle
   expect(existsSync(staging)).toBe(true);
   expect(existsSync(answer)).toBe(true);
   const remove = cleanupRuns.removeDir;
-  vi.spyOn(cleanupRuns, "removeDir").mockImplementation(async (ctx, run) => {
-    if (run.id === solve.id) throw new Error("file busy");
-    return remove(ctx, run);
+  vi.spyOn(cleanupRuns, "removeDir").mockImplementation(async (...args) => {
+    if (args[1].id === solve.id) throw new Error("file busy");
+    return remove(...args);
   });
   const result = await recovered.bench.deleteJob(done.id);
   const tag = `orbit-checkpoint/${solve.id}:saved`;
-  expect(removeImage).toHaveBeenCalledExactlyOnceWith(tag);
+  expect(removeImage).toHaveBeenCalledExactlyOnceWith(tag, "saved");
   expect(result.leftovers).toEqual([tag, recovered.runs.dirs(solve.id).root]);
   expect(existsSync(answer)).toBe(true);
   expect(existsSync(staging)).toBe(false);
@@ -332,6 +455,17 @@ it("rolls back the Run, event and Trial link if the linkage write fails before c
   expect(f.runs.events(id)).toEqual([]);
   expect(changed).not.toHaveBeenCalled();
   expect(existsSync(f.runs.dirs(id).root)).toBe(false);
+});
+
+it("submits into the Job's current folder after a move during preflight", async () => {
+  const f = await fixture();
+  f.preflight.mockImplementationOnce(async () => {
+    f.bench.move([job.id], "archive");
+    return [];
+  });
+  f.bench.start();
+  await expect.poll(() => f.store.getTrial(trial.id)?.state).toBe("solving");
+  expect(f.runs.storeList({})[0]?.folder).toBe("archive");
 });
 
 it("does not admit a Run when a cancellation commits during async preflight", async () => {

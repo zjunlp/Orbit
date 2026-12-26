@@ -41,11 +41,15 @@
 
 ### 1. 安装 Orbit
 
-准备一台 Linux 机器，安装 Git，确认当前用户无需 `sudo` 即可使用 Docker。任选一种方式安装。
+这个 [CPU 示例](https://zjunlp.github.io/Orbit/#report)需要 Linux、Git、Python 3、无需 `sudo` 即可使用的 Docker
+和 `python:3.12-slim` 镜像。若缺少镜像，运行 `docker pull python:3.12-slim` 或离线导入。无需 GPU 或模型账号。
 
 > [!NOTE]
-> **从 0.2.x 升级**时，请先等现有任务完成，再运行 `orbit daemon --stop` 并升级。
-> 运行新的 Harbor 任务前，请先[迁移旧登记](docs/guides/benchmark-resources.md#harbor-task-registrations)。历史报告仍可读取。
+> **已有 Orbit？** 请按原安装方式[升级](https://zjunlp.github.io/Orbit/guide/#install-upgrade)。
+> 等任务完成且资源清理完毕，运行 `orbit daemon --stop`，等旧进程退出后再升级。
+> 从 0.2.x 升级时，运行新的 Harbor 任务前请先[迁移旧登记](docs/guides/benchmark-resources.md#harbor-task-registrations)。历史报告仍可读取。
+
+任选一种安装方式，均包含 CLI、后台服务、Web 界面和 Python SDK 源码。
 
 | 安装方式 | 命令 | 运行时要求 |
 | --- | --- | --- |
@@ -53,46 +57,50 @@
 | pip | `python -m pip install zjunlp-orbit` | Python 3.10+ |
 | uv | `uv tool install zjunlp-orbit` | uv 和 Python 3.10+ |
 
-npm 和 PyPI 安装包都包含 CLI、后台服务（daemon）、本地 Web 界面和 Python SDK 源码。
-[通过 pip 或 uv 安装](packages/python/README.md)会自动提供 Node 运行时。使用 pip 时建议创建虚拟环境。
+[pip 和 uv](packages/python/README.md) 会自动提供 Node 运行时。使用 pip 时建议创建虚拟环境。
 
-首次使用前，运行 `orbit config` 核对**本地数据目录**。Orbit 默认把数据库、配置和凭据保存在 `~/.orbit`。
-从当前源码全新安装时，运行记录和大文件默认放在 `~/.orbit/data`。已有安装沿用原路径。
-如果想把大文件放到另一块磁盘，请在运行 `orbit doctor` 前阅读[本地存储与备份](docs/guides/local-data.md)。
+启动后台服务前，运行 `command -v orbit && orbit config`，核对当前终端选用的 CLI、`home` 和 `data`。
+三种安装方式在相同路径下共用历史记录。[卸载 CLI](docs/guides/local-data.md#switch-installers-or-uninstall)
+会保留本地记录和凭据。
+
+**使用独立数据盘时**，请在首次启动前[保存专用目录](https://zjunlp.github.io/Orbit/guide/#install-data)，
+或在每次启动后台服务前将 `ORBIT_DATA` 设为该目录的绝对路径。环境变量优先于已保存的设置。
+已有评测记录时，请保留原路径和挂载。更改路径[不会搬迁已有文件](docs/guides/local-data.md)。
 
 <a id="usage"></a>
 
-### 2. 校准一个示例基准
+### 2. 校准示例基准
 
-这个 [CPU 示例](https://zjunlp.github.io/Orbit/#report)需要 Python 3 和 `python:3.12-slim` Docker 镜像。
-它使用两个内置对照，无需模型账号或 GPU。
-
-```bash
-orbit doctor
-```
-
-在纯 CPU 机器上，如果 v0.3.0 仅因缺少 `nvidia-smi` 报 `FAIL`，可以继续。请先解决其他失败项。
-在 Orbit 服务和数据目录之外选一个新目录，并使用未登记过的基准名。
+使用未登记过的基准名，在 Orbit 存储目录之外选择[新目录](https://zjunlp.github.io/Orbit/guide/#faq-directory)。
+CLI 会自动启动本地后台服务。
 
 ```bash
-orbit bench init demo "$HOME/orbit-demo"
+orbit bench init demo "$HOME/orbit-demo" &&
+orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only &&
+orbit bench coverage demo &&
+orbit bench calibrate demo --sample 1
 ```
 
-`init` 会生成一道加法题和评分器。检查生成的 `benchmark.json` 后，运行终端打印的那组用 `&&` 连接的命令。
-它们依次检查定义、在本机登记、列出任务覆盖范围，最后运行 `orbit bench calibrate demo --sample 1`。
+整段命令只需运行一次。它会生成一道加法题和评分器、登记基准、显示任务覆盖范围并校准。
+登记时会检查生成的配置，无需再执行 `init` 打印的命令。任一步失败，后续命令都会停下。
 
-看到 **demo: calibrated** 表示校准通过。空答案应得零分，参考答案应得满分。
-这一步还会检查重复运行的结果是否一致、资源是否清理完毕，以及能否用保存的证据复现分数。
+看到 **demo: calibrated** 表示校准通过。空答案得零分，参考答案得满分。
+校准还会检查重复运行的结果、资源清理和重新评分。
 
 ### 3. 查看评测结果
 
-将 `JOB_ID` 换成校准时输出的作业 ID。
+把第一行的 `JOB_ID` 换成 `demo: calibrated (job JOB_ID)` 括号中的作业 ID。
+如果没记下来，可以[查找已有作业](https://zjunlp.github.io/Orbit/guide/#faq-report)。
+开头的 `Calibration request` 是请求 ID，可用于[找回中断的提交](docs/guides/evaluation-recovery.md)。
+如果 `bench show` 没有显示校准结论，用 `orbit bench show JOB_ID --json` 核对。
+本例通过时，`calibration.phase` 为 `done`，`calibration.calibrated` 为 `true`。
 
 ```bash
-orbit bench show JOB_ID
-orbit bench report JOB_ID
-orbit bench report JOB_ID --revision 1
-orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json
+orbit_job='JOB_ID' &&
+orbit bench show "$orbit_job" &&
+orbit bench report "$orbit_job" &&
+orbit bench report "$orbit_job" --revision 1 &&
+orbit evidence query "$orbit_job" --report 1 --outcome fail --include verification --json &&
 orbit web --open
 ```
 
@@ -102,8 +110,30 @@ orbit web --open
 
 Orbit 先对每个任务的有效结果求均值，再对各任务求均值。如果基准定义了自己的汇总规则，报告会单独列出该分数。
 
-`orbit web --open` 打开的是**本机**的评测界面。终端打印的登录链接含访问凭据，请勿分享。
+`orbit web --open` 会尝试在安装 Orbit 的机器上打开浏览器。若没有弹出窗口，请在该机手动打开终端打印的登录链接。
+链接含访问凭据，请勿分享。[通过 SSH 访问](https://zjunlp.github.io/Orbit/guide/#workspace-open)时，需转发链接中的端口。
 参见[评测历史](docs/guides/evaluation-history.md)和[轨迹导出](docs/guides/trajectory-export.md)。
+
+<details>
+<summary>排查安装、启动或排队问题</summary>
+
+- **版本或路径**　运行 `orbit --version && orbit config` 查看 CLI 版本和下次启动时使用的目录。
+  `home` 默认为 `~/.orbit`，保存数据库、配置和凭据。v0.3.0 发布版默认也把运行记录和大文件放在这里。
+  从当前源码全新安装时，这些文件默认放在 `~/.orbit/data`。
+- **启动出错**　运行 `orbit doctor` 启动后台服务并检查环境。纯 CPU 机器上，
+  如果 v0.3.0 仅因缺少 `nvidia-smi` 报错，可以继续。
+- **[运行排队](https://zjunlp.github.io/Orbit/guide/#resources-queue)**　运行 `orbit resources` 查看可用资源。
+  如果数据盘可用空间**不足 5 GB**，请腾出空间，排队的任务会继续调度，无需重新提交。
+- **Python 或镜像出错**　分别检查镜像 ID 和当前终端的 Python 版本。
+  npm 安装或使用 v0.3.0 发布版时，启动后台服务的环境需要能找到 `python3`。
+  从当前源码构建的 pip 或 uv 安装包还可使用自身虚拟环境中的 Python。
+
+```bash
+docker image ls --quiet python:3.12-slim
+python3 --version
+```
+
+</details>
 
 <a id="benchmarks"></a>
 
@@ -125,17 +155,25 @@ Orbit 先对每个任务的有效结果求均值，再对各任务求均值。�
 
 ### 用 Codex 运行 Harbor 任务
 
-Orbit 将每次尝试调度为一个进程 Run，由官方 [Harbor](https://github.com/harbor-framework/harbor) Trial 执行任务和验证。
-在 daemon 所在机器上准备 Harbor 任务目录和已安装 Harbor 的 Python 环境。
-将下面的两个绝对路径换成实际路径，并选用一个未登记过的名称。
+官方 [Harbor](https://github.com/harbor-framework/harbor) Trial 在提交评测的 daemon 所在机器上执行任务和验证，每次尝试占用一个进程 Run。
+请在该机器上用运行 daemon 的账号操作。将引号内的两个路径分别换成已安装 Harbor 的 Python 解释器和可信任务目录的绝对路径。
+下面先按实际运行时的 Python 隔离模式检查能否导入 `Trial`。
+
+先运行 `orbit bench ls`。**`bench add` 会替换同名登记。** 如果 `harbor-demo` 已被占用，请在后续示例中统一改用新名称。
+从当前源码构建的 CLI 支持在 `--adapter` 前加 `--create-only`，遇到重名时会拒绝登记。
+v0.3.0 发布版的 `bench add` 没有这个选项。
 
 ```bash
-orbit bench add harbor-demo /absolute/path/to/tasks --adapter harbor -c harborPython=/opt/harbor-venv/bin/python
-orbit bench coverage harbor-demo --method codex
+harbor_python='/opt/harbor-venv/bin/python'
+"$harbor_python" -I -B -c 'from harbor.trial.trial import Trial' &&
+orbit bench add harbor-demo '/absolute/path/to/tasks' \
+  --adapter harbor -c "harborPython=$harbor_python" &&
+orbit bench coverage harbor-demo --method codex &&
 orbit bench tasks harbor-demo --method codex
 ```
 
-将 `TASK_ID` 换成支持 Codex 的任务 ID，并准备好 Codex CLI、模型访问权限和任务依赖。
+若导入失败，请核对解释器路径，确认已在该环境安装 Harbor。
+将 `TASK_ID` 换成支持 Codex 的完整任务 ID，保留引号，并准备好 Codex CLI、模型访问权限和任务依赖。
 先运行 `orbit auth list`。已有合适的认证配置时，跳过登录，把配置名填在 `auth=` 后。
 需要单独登录时，请使用新名称，`auth add` 会替换同名配置。
 
@@ -146,7 +184,7 @@ orbit auth add codex --harness codex --kind login
 登录后，以下命令会提交一次评测，可能产生模型调用费用。
 
 ```bash
-orbit bench run harbor-demo -t TASK_ID -m candidate=codex,auth=codex --seeds 1
+orbit bench run harbor-demo -t 'TASK_ID' -m candidate=codex,auth=codex --seeds 1
 ```
 
 用 `orbit bench wait JOB_ID` 等待执行和清理完成，再按上文查看报告。
@@ -183,8 +221,8 @@ Codex 和 Claude Code 支持将原生会话转换为 ATIF。要让宿主 Agent *
 
 ## 资源调度
 
-用 `orbit resources` 查看可用资源，`orbit bench usage JOB_ID` 查看解题阶段的实测用量，
-`orbit bench timeline JOB_ID` 查看排队、启动、执行和清理分别花了多久。
+用 `orbit resources` 查看可用资源。CPU 示例用 `orbit bench timeline JOB_ID` 查看排队、启动、执行和清理耗时。
+评测 Agent 后，用 `orbit bench usage AGENT_JOB_ID` 查看解题阶段的实测用量。该命令不统计 `empty` 和 `oracle` 对照。
 
 Orbit 记录 [CPU 与内存](docs/guides/cpu-scheduling.md)占用，支持 GPU 独占或[按显存预留共享](docs/guides/gpu-memory-sharing.md)。
 显存预留用于调度，无法强制限制进程的显存用量。
@@ -213,10 +251,10 @@ orbit run --image python:3.12-slim --cpus 1 --mem 1 -n hello -w -- python -c 'pr
 ```
 
 批量运行 GPU 实验时，将镜像换成包含训练依赖的镜像。主机还需 NVIDIA 驱动和 NVIDIA Container Toolkit 或 CDI。
+Orbit 会为这批实验自动生成组名，`-w` 只等待本次提交的三个 Run。
 
 ```bash
-orbit sweep --image my-project:tag --gpus 1 --mem 32 -g sweep -p seed=1,2,3 -- python train.py --seed {seed}
-orbit wait -g sweep
+orbit sweep --image my-project:tag --gpus 1 --mem 32 -w -p seed=1,2,3 -- python train.py --seed {seed}
 ```
 
 </details>
@@ -229,7 +267,9 @@ orbit wait -g sweep
 任何框架都可以直接调用评测 SDK。框架选择候选、划分数据并指定重复次数，基准定义评分和汇总规则，
 Orbit 在资源清理完成后交付报告与证据。你也可以保存一个框架改进后的候选，作为另一个框架的初始 Harness。
 
-安装 Orbit 后，在框架使用的 **Python 3.11+** 环境中运行以下命令，安装随包提供的评测 SDK。
+在框架使用的 **Python 3.11+** 环境中用 pip 安装随包提供的评测 SDK。安装和运行示例时都要能找到
+`orbit` 命令。若 CLI 使用[单独的虚拟环境](https://zjunlp.github.io/Orbit/guide/#sdk-install)，
+请保持该环境激活，安装 SDK 和运行示例时都用框架的 Python 解释器。
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
@@ -266,18 +306,17 @@ with EvaluationClient(work_root=".") as client:
 ## 从源码构建
 
 在 `main` 分支的仓库根目录，使用 [.node-version](.node-version) 和 [package.json](package.json) 指定的 Node.js 和 pnpm 版本。
-如果要切换已有安装，先等当前任务完成，再用 `orbit daemon --stop` 停止旧版服务。
+如果要切换已有安装，先等当前任务和资源清理完成，再运行 `orbit daemon --stop`，等旧进程退出后再切换。
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm pack:release
 orbit_version=$(node -p 'require("./packages/orbit/package.json").version')
 npm install -g "./dist/zjunlp-orbit-${orbit_version}.tgz"
-orbit doctor
-orbit sdk-path
 ```
 
-`orbit sdk-path` 会打印随包提供的评测 SDK 目录。参与开发时，在 Python 3.11 虚拟环境中运行
+安装后可以直接[运行 CPU 示例](#quickstart)，或用 `orbit sdk-path` 查看随包提供的 SDK 目录。
+参与开发时，在 Python 3.11 虚拟环境中运行
 `python3 -m pip install -r examples/sdk/requirements-ci.txt` 安装测试依赖，再运行 `pnpm verify`。
 
 <a id="documentation"></a>

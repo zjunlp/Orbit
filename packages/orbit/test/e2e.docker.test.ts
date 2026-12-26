@@ -1,13 +1,22 @@
 // Real Docker end-to-end check. Opt in with ORBIT_E2E=1 (needs docker and python:3.12-slim;
-// ORBIT_E2E_GPUS=1 also requests a GPU). Only touches containers labelled with this test's run ids.
+// ORBIT_E2E_GPUS=1 also requests a GPU). Containers and build outputs have fixture-specific labels.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  type DisposableTempDir,
+  mkdirSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
-import { orbitPaths } from "../src/config/paths.ts";
+import { type OrbitPaths, orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import * as docker from "../src/executor/docker.ts";
 import { UsageSampler } from "../src/executor/usage.ts";
@@ -15,14 +24,34 @@ import { probeNode } from "../src/resources/probe.ts";
 
 const enabled = process.env.ORBIT_E2E === "1";
 const gpus = process.env.ORBIT_E2E_GPUS === "1" ? 1 : 0;
-const home = mkdtempSync(join(tmpdir(), "orbit-e2e-"));
-const proj = join(home, "proj");
-const paths = orbitPaths({ ORBIT_HOME: home });
+const owner = randomUUID();
+const label = `orbit.test.build=${owner}`;
+const recipe = `FROM python:3.12-slim\nLABEL ${label}\nCOPY version /built\n`;
+
+function removeBuilds() {
+  const image = (...args: string[]) =>
+    execFileSync("docker", ["image", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
+  const owned = () => image("ls", "-qa", "--no-trunc", "--filter", `label=${label}`);
+  for (const id of new Set(owned().split("\n").filter(Boolean))) {
+    expect(image("inspect", "--format", '{{index .Config.Labels "orbit.test.build"}}', id)).toBe(
+      owner,
+    );
+    image("rm", id);
+  }
+  expect(owned()).toBe("");
+}
+
+let home: DisposableTempDir;
+let proj: string;
+let paths: OrbitPaths;
 let daemon: StartedDaemon;
 let client: OrbitClient;
 
 describe.runIf(enabled)("docker end-to-end", () => {
   beforeAll(async () => {
+    home = mkdtempDisposableSync(join(tmpdir(), "orbit-e2e-"));
+    paths = orbitPaths({ ORBIT_HOME: home.path });
+    proj = join(home.path, "proj");
     mkdirSync(proj);
     writeFileSync(
       join(proj, "t.py"),
@@ -36,7 +65,8 @@ describe.runIf(enabled)("docker end-to-end", () => {
       ].join("\n"),
     );
     const git = (...a: string[]) => execFileSync("git", ["-C", proj, ...a], { stdio: "pipe" });
-    writeFileSync(join(proj, "Dockerfile"), "FROM python:3.12-slim\nRUN echo v1 > /built\n");
+    writeFileSync(join(proj, "Dockerfile"), recipe);
+    writeFileSync(join(proj, "version"), "v1\n");
     git("init", "-q");
     git("add", ".");
     git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init");
@@ -66,7 +96,7 @@ describe.runIf(enabled)("docker end-to-end", () => {
         { timeout: 10_000 },
       );
     await daemon?.stop();
-    rmSync(home, { recursive: true, force: true });
+    home?.remove();
   });
 
   const spec = (code: number) => ({
@@ -95,6 +125,34 @@ describe.runIf(enabled)("docker end-to-end", () => {
     expect(readFileSync(join(paths.runs, r.id, "orbit/output/out.txt"), "utf8")).toBe("ok");
   }, 120_000);
 
+  it("runs from a linked project subdirectory even when the directory is empty", async () => {
+    const subdir = "working directory";
+    const alias = join(home.path, "project link");
+    mkdirSync(join(proj, subdir));
+    symlinkSync(join(proj, subdir), alias);
+    const request = {
+      ...spec(0),
+      project: alias,
+      network: false,
+      command: [
+        "python",
+        "-c",
+        "from pathlib import Path; print(Path.cwd()); assert Path('../t.py').is_file()",
+      ],
+    };
+    expect((await client.check(request)).checks).toContainEqual(
+      expect.objectContaining({ name: "project", ok: true }),
+    );
+    const run = await finish((await client.submit(request)).id);
+    expect(run).toMatchObject({
+      state: "succeeded",
+      cleanup: "done",
+      lease: { state: "released" },
+      code: { subdir },
+    });
+    expect((await client.logs(run.id, 0)).text).toContain(`/workspace/${subdir}`);
+  }, 120_000);
+
   it("keeps evidence for failures", async () => {
     const r = await finish((await client.submit(spec(3))).id);
     expect(r).toMatchObject({ state: "failed", exitCode: 3, cleanup: "done" });
@@ -102,30 +160,61 @@ describe.runIf(enabled)("docker end-to-end", () => {
   }, 120_000);
 
   it("builds from the snapshot's Dockerfile and records the image id", async () => {
+    onTestFinished(removeBuilds, 90_000);
+    const version = join(proj, "version");
+    const stamp = new Date("2020-01-01T00:00:00Z");
+    utimesSync(version, stamp, stamp);
     const blocker = await client.submit({
       ...spec(0),
       command: ["sleep", "300"],
       resources: { cpus: 4, memGB: 1 },
     });
-    const run = await client.submit({
+    const build = {
       ...spec(0),
       image: undefined,
       dockerfile: "Dockerfile",
       command: ["cat", "/built"],
-    });
+      network: false,
+    };
+    const [run, twin] = await Promise.all([client.submit(build), client.submit(build)]);
     expect(run.state).toBe("queued");
+    expect(twin.state).toBe("queued");
+    expect(run.code?.dockerfile).toBe("Dockerfile");
     // Edited after submission: the run must still build what was snapshotted.
-    writeFileSync(join(proj, "Dockerfile"), "FROM python:3.12-slim\nRUN echo v2 > /built\n");
+    writeFileSync(join(proj, "Dockerfile"), recipe.replace("COPY version", "COPY t.py"));
     await client.cancel(blocker.id);
-    const r = await finish(run.id);
-    writeFileSync(join(proj, "Dockerfile"), "FROM python:3.12-slim\nRUN echo v1 > /built\n");
+    const [r, other] = await Promise.all([finish(run.id), finish(twin.id)]);
+    writeFileSync(join(proj, "Dockerfile"), recipe);
     expect(r.state, r.reason ?? "").toBe("succeeded");
     expect(readFileSync(join(paths.runs, r.id, "log.txt"), "utf8")).toMatch(/^v1$/m);
     expect(r.image).toMatch(/^orbit-local\/proj:/);
     expect(r.imageId).toMatch(/^sha256:[0-9a-f]{64}$/);
-    const events = (await client.events(r.id)).map((e) => e.message);
-    expect(events.some((m) => m.includes("building from the code snapshot"))).toBe(true);
+    expect(other).toMatchObject({
+      state: "succeeded",
+      image: r.image,
+      imageId: r.imageId,
+      cleanup: "done",
+      lease: { state: "released" },
+    });
+    const preparation = [...(await client.events(r.id)), ...(await client.events(twin.id))];
+    expect(preparation.filter((e) => e.kind === "build")).toHaveLength(1);
+    expect(preparation.some((e) => e.message.includes("building from the code snapshot"))).toBe(
+      true,
+    );
     await finish(blocker.id);
+    const reuse = await finish((await client.submit(build)).id);
+    expect(reuse).toMatchObject({ state: "succeeded", image: r.image, imageId: r.imageId });
+    expect((await client.events(reuse.id)).some((e) => e.message === `reusing ${r.image}`)).toBe(
+      true,
+    );
+    writeFileSync(version, "v2\n");
+    utimesSync(version, stamp, stamp);
+    const changed = await finish((await client.submit(build)).id);
+    expect(changed.state, changed.reason ?? "").toBe("succeeded");
+    expect(changed.image).not.toBe(r.image);
+    expect(changed.imageId).not.toBe(r.imageId);
+    expect(readFileSync(join(paths.runs, changed.id, "log.txt"), "utf8")).toMatch(/^v2$/m);
+    writeFileSync(version, "v1\n");
   }, 300_000);
 
   it.each([0, 7])(

@@ -259,13 +259,29 @@ try {
   await page.waitForFunction(() =>
     document.body.textContent?.includes("Loading exact task-file contents"),
   );
-  await page.getByLabel("Registered environment", { exact: true }).selectOption("beta");
+  const environment = page.getByLabel("Registered environment", { exact: true });
+  await environment.selectOption("beta");
   assert(held);
   await held.fulfill({ json: input("gate") }).catch(() => {});
   hold = false;
   assert.equal(await page.getByLabel("Task source", { exact: true }).inputValue(), "manual");
   assert.equal(await page.getByText("Frozen gate partition", { exact: true }).count(), 0);
-  checks.push("Changing benchmark discards a delayed source-file response");
+  await environment.selectOption("alpha");
+  const gate = page.getByText("Frozen gate partition", { exact: true });
+  await gate.waitFor();
+  await page
+    .getByRole("button", { name: "Remove task file and use manual selection", exact: true })
+    .click();
+  await open("?from=held");
+  await gate.waitFor();
+  checks.push("Ignore delayed files across benchmarks and restore the partition on reopen");
+
+  await open(`?from=source&task=${source.spec.tasks[0]}`);
+  await environment.selectOption("beta");
+  await page.reload();
+  await page.getByText("1 selected", { exact: true }).waitFor();
+  assert.equal(await environment.inputValue(), "alpha");
+  checks.push("Reloading a task subset keeps it on its source benchmark");
 
   await open();
   await page

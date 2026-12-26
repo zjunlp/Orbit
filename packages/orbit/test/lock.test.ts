@@ -1,5 +1,15 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -42,9 +52,43 @@ it.each([2147483647, process.pid])(
   },
 );
 
+it("keeps a live owner's second name during publication", () => {
+  const path = file();
+  const release = acquireProcessLock(path);
+  const candidate = `${path}.${JSON.parse(readFileSync(path, "utf8")).nonce}`;
+  linkSync(path, candidate);
+  expect(() => acquireProcessLock(path)).toThrow(/running process/);
+  expect(statSync(candidate).ino).toBe(statSync(path).ino);
+  release();
+});
+
+it.each(["extra link", "different file", "unknown nonce", "shared permissions"])(
+  "preserves uncertain stale lock candidates (%s)",
+  (kind) => {
+    const path = file();
+    const nonce = kind === "unknown nonce" ? "other" : randomUUID();
+    const candidate = `${path}.${nonce}`;
+    const stale = JSON.stringify({ pid: 2147483647, start: "gone", nonce });
+    writeFileSync(path, stale, { mode: 0o600 });
+    if (kind === "shared permissions") chmodSync(path, 0o644);
+    if (kind === "different file") {
+      linkSync(path, `${path}.other`);
+      writeFileSync(candidate, "independent");
+    } else linkSync(path, candidate);
+    if (kind === "extra link") linkSync(path, `${path}.other`);
+    const before = statSync(candidate);
+    const release = acquireProcessLock(path);
+    expect(statSync(candidate).ino).toBe(before.ino);
+    release();
+  },
+);
+
 it("admits only one process when several reclaim the same stale lock", async () => {
   const path = file();
-  writeFileSync(path, JSON.stringify({ pid: 2147483647, start: "gone", nonce: "stale" }));
+  const nonce = randomUUID();
+  const candidate = `${path}.${nonce}`;
+  writeFileSync(path, JSON.stringify({ pid: 2147483647, start: "gone", nonce }), { mode: 0o600 });
+  linkSync(path, candidate);
   const script = `
     import { acquireProcessLock } from ${JSON.stringify(new URL("../src/lib/lock.ts", import.meta.url).href)};
     try {
@@ -77,4 +121,5 @@ it("admits only one process when several reclaim the same stale lock", async () 
     await Promise.all(closed);
   }
   expect(existsSync(path)).toBe(false);
+  expect(existsSync(candidate)).toBe(false);
 });

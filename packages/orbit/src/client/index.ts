@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { type DaemonInfo, readDaemonInfo } from "../config/daemon-info.ts";
-import type { OrbitPaths } from "../config/paths.ts";
+import type { DaemonPaths } from "../config/paths.ts";
 import {
   type AdaptiveWindow,
   AgentCatalog,
@@ -22,6 +22,7 @@ import {
   BenchCompatibility,
   type BenchConsolidateInput,
   BenchConsolidateResult,
+  type BenchDeleteJobInput,
   type BenchInitRequest,
   BenchInitResult,
   BenchJob,
@@ -29,13 +30,18 @@ import {
   BenchJobDetail,
   BenchJobFilter,
   BenchJobList,
+  BenchJobMethodsList,
+  BenchJobPoll,
+  BenchJobRecord,
   type BenchJobSubmissionInput,
+  BenchJobSummaryList,
   type BenchLabels,
   Benchmark,
   type BenchmarkInput,
   BenchmarkList,
   BenchRegistrationCheck,
   BenchReport,
+  BenchReportVersion,
   type BenchRescoreInput,
   BenchRescoreResult,
   type BenchSplitRequest,
@@ -87,9 +93,11 @@ import {
   ReconcileReport,
   Run,
   RunDeletion,
+  type RunEventQuery,
   RunEvents,
   type RunFilter,
   RunList,
+  type RunNoteUpdate,
   type RunPlacement,
   type RunResumeInput,
   RunSessions,
@@ -102,12 +110,14 @@ import {
   type ScheduleTraceRequest,
   type SchedulingDecision,
   type SchedulingPolicy,
+  StorageStatus,
   TaskFileInput,
   type TrajectoryExportInput,
   TrajectoryExportResult,
   WorkerSession,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
+import { activeProcessLock } from "../lib/lock.ts";
 
 const Ok = z.object({ ok: z.boolean() });
 const ObservedSubmission = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) });
@@ -149,11 +159,16 @@ export class ApiError extends Error {
   }
 }
 
+export function submissionRejected(status: number | undefined): boolean {
+  return status !== undefined && status >= 400 && status < 500 && status !== 408;
+}
+
 export class OrbitClient {
   readonly info: DaemonInfo;
 
   constructor(info: DaemonInfo) {
     this.info = info;
+    this.benchJobsPage = this.benchJobsPage.bind(this);
   }
 
   private async call<T extends z.ZodType>(
@@ -163,6 +178,7 @@ export class OrbitClient {
   ): Promise<z.infer<T>> {
     const res = await fetch(`${this.info.url}${API_PREFIX}${path}`, {
       method: init.method ?? "GET",
+      redirect: "error",
       headers: {
         authorization: `Bearer ${this.info.token}`,
         ...(init.body === undefined ? {} : { "content-type": "application/json" }),
@@ -172,15 +188,26 @@ export class OrbitClient {
         ? AbortSignal.any([init.signal, AbortSignal.timeout(init.timeoutMs ?? 60_000)])
         : AbortSignal.timeout(init.timeoutMs ?? 60_000),
     });
+    // Older daemons serve the SPA with status 200 for unknown GET endpoints.
+    if (res.ok && !init.method && /^text\/html\b/i.test(res.headers.get("content-type") ?? "")) {
+      const html = await res.text();
+      if (!/<title>\s*Orbit\s*<\/title>/i.test(html) || !/<div\s+id=["']root["']/i.test(html))
+        throw new ApiError(502, "The daemon returned an unexpected HTML page.");
+      throw new ApiError(
+        404,
+        "This daemon does not support the requested API. Update or restart Orbit.",
+      );
+    }
     const body: unknown = await res.json().catch(() => ({}));
     if (!res.ok)
       throw new ApiError(res.status, (body as { error?: string }).error ?? res.statusText);
     return schema.parse(body);
   }
 
-  health = () => this.call(Health, "/health");
+  health = (timeoutMs?: number) => this.call(Health, "/health", { timeoutMs });
   loginCode = () => this.call(LoginCode, "/login-code", { method: "POST" });
   resources = () => this.call(NodeResources, "/resources");
+  storage = (timeoutMs?: number) => this.call(StorageStatus, "/storage", { timeoutMs });
   doctor = () => this.call(DoctorReport, "/doctor");
   reconcile = () => this.call(ReconcileReport, "/reconcile", { method: "POST" });
   ledger = () => this.call(Ledger, "/ledger");
@@ -250,14 +277,22 @@ export class OrbitClient {
   cancel = (id: string) => this.call(Run, `/runs/${enc(id)}/cancel`, { method: "POST" });
   resume = (id: string, body: RunResumeInput = {}) =>
     this.call(Run, `/runs/${enc(id)}/resume`, { method: "POST", body, timeoutMs: 600_000 });
-  note = (id: string, note: string) =>
-    this.call(Run, `/runs/${enc(id)}/note`, { method: "PUT", body: { note } });
+  note = (id: string, note: string, expected?: string) => {
+    const body: RunNoteUpdate = expected === undefined ? { note } : { expected, replacement: note };
+    return this.call(Run, `/runs/${enc(id)}/note`, { method: "PUT", body });
+  };
   wait = (id: string, timeoutSec = 60) =>
     this.call(Run, `/runs/${enc(id)}/wait?timeout=${timeoutSec}`, {
       timeoutMs: (timeoutSec + 30) * 1000,
     });
   events = (id: string, after = 0) =>
     this.call(RunEvents, `/runs/${enc(id)}/events?after=${after}`).then((r) => r.events);
+  eventPage = (id: string, query: RunEventQuery) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) params.set(key, String(value));
+    return this.call(RunEvents, `/runs/${enc(id)}/events?${params}`);
+  };
   logs = (id: string, offset: number, limit = 256 * 1024, revision?: string) =>
     this.call(
       LogChunk,
@@ -452,8 +487,12 @@ export class OrbitClient {
     this.call(BenchRescoreResult, `/bench/jobs/${enc(id)}/rescore`, { method: "POST", body });
   benchUsage = (ids: string[]) =>
     this.call(BenchUsage, `/bench/usage?jobs=${ids.map(enc).join(",")}`);
-  benchDeleteJob = (id: string) =>
-    this.call(RunDeletion, `/bench/jobs/${enc(id)}`, { method: "DELETE", timeoutMs: 600_000 });
+  benchDeleteJob = (id: string, expected?: BenchDeleteJobInput) =>
+    this.call(RunDeletion, `/bench/jobs/${enc(id)}${expected ? "/delete" : ""}`, {
+      method: expected ? "POST" : "DELETE",
+      body: expected,
+      timeoutMs: 600_000,
+    });
   benchCatalogStatic = () => this.call(BenchCatalog, "/bench/catalog?static=1");
   benchCatalog = (refresh: string[] = []) =>
     this.call(
@@ -482,19 +521,28 @@ export class OrbitClient {
     this.call(MethodList, `/methods${metric ? `?metric=${enc(metric)}` : ""}`);
   benchLabel = (name: string, labels: BenchLabels) =>
     this.call(Benchmark, `/benchmarks/${enc(name)}/labels`, { method: "PATCH", body: labels });
-  benchJobsPage = (filter: BenchJobFilter = {}) => {
+  benchJobsPage(filter?: BenchJobFilter, view?: "full"): Promise<BenchJobList>;
+  benchJobsPage(filter: BenchJobFilter, view: "methods"): Promise<BenchJobMethodsList>;
+  benchJobsPage(filter: BenchJobFilter, view: "summary" | "full"): Promise<BenchJobSummaryList>;
+  benchJobsPage(filter: BenchJobFilter = {}, view: "summary" | "methods" | "full" = "full") {
     const value = BenchJobFilter.parse(filter);
     const query = new URLSearchParams();
     if (value.limit !== undefined) query.set("limit", String(value.limit));
     if (value.search) query.set("search", value.search);
     if (value.state) query.set("state", value.state);
     if (value.before) query.set("before", JSON.stringify(value.before));
-    return this.call(BenchJobList, `/bench/jobs${query.size ? `?${query}` : ""}`).then((page) => {
+    if (view !== "full") query.set("view", view);
+    const schema = {
+      summary: BenchJobSummaryList,
+      methods: BenchJobMethodsList,
+      full: BenchJobList,
+    }[view];
+    return this.call(schema, `/bench/jobs${query.size ? `?${query}` : ""}`).then((page) => {
       if ((value.search || value.state || value.before) && page.next === undefined)
         throw new Error("This daemon cannot query evaluation history; update or restart Orbit.");
       return page;
     });
-  };
+  }
   benchExperimentConfig = (jobs: string[]) =>
     this.call(
       ExperimentConfig,
@@ -502,7 +550,22 @@ export class OrbitClient {
     );
   benchJobs = (limit = 200) => this.benchJobsPage({ limit }).then((r) => r.jobs);
   /** Includes automatic verifier retries in history and earlier runner solves in priorAttempts. */
-  benchJob = (id: string) => this.call(BenchJobDetail, `/bench/jobs/${enc(id)}`);
+  benchJob = (id: string, display?: "table") =>
+    this.call(
+      BenchJobDetail,
+      `/bench/jobs/${enc(id)}${display === "table" ? "?display=table" : ""}`,
+    );
+  /** Older daemons ignore the view and return full details without checking cleanup. */
+  benchJobPoll = (id: string, display?: "table") =>
+    this.call(
+      z.union([BenchJobPoll, BenchJobDetail]),
+      `/bench/jobs/${enc(id)}?view=wait${display === "table" ? "&display=table" : ""}`,
+    );
+  benchJobOnly = async (id: string) => {
+    const { job } = await this.call(BenchJobRecord, `/bench/jobs/${enc(id)}?view=job`);
+    if (job.id !== id) throw new Error("The daemon returned a different evaluation.");
+    return job;
+  };
   benchScheduleTrace = (input: ScheduleTraceRequest) =>
     this.call(ScheduleTrace, "/bench/schedule-trace", {
       method: "POST",
@@ -510,6 +573,11 @@ export class OrbitClient {
       timeoutMs: 180_000,
     });
   benchTimeline = (id: string) => this.call(BenchTimeline, `/bench/jobs/${enc(id)}/timeline`);
+  benchReportVersions = (id: string) =>
+    this.call(
+      z.object({ reports: z.array(BenchReportVersion) }),
+      `/bench/jobs/${enc(id)}/reports?view=versions`,
+    ).then((r) => r.reports);
   benchReports = (id: string, revision?: number | "latest") =>
     this.call(
       z.object({ reports: z.array(BenchReport) }),
@@ -623,13 +691,14 @@ export function canCompareSchedulingChoices(
 }
 
 /** Return a client for a live daemon, or null when none is reachable. */
-export async function tryConnect(paths: OrbitPaths): Promise<OrbitClient | null> {
+export async function tryConnect(paths: DaemonPaths): Promise<OrbitClient | null> {
   const info = readDaemonInfo(paths);
   if (!info) return null;
+  const owner = activeProcessLock(paths.daemonLock);
+  if (!owner || owner.pid !== info.pid || (info.start && info.start !== owner.start)) return null;
   const client = new OrbitClient(info);
   try {
-    await client.health();
-    return client;
+    return (await client.health(2000)).pid === info.pid ? client : null;
   } catch {
     return null;
   }

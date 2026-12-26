@@ -1,7 +1,4 @@
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { Readable } from "node:stream";
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
@@ -11,9 +8,12 @@ import {
   EnvironmentKind,
   isTerminal,
   LogRevision,
+  needsLogRedaction,
   type Run,
+  RunEventQuery,
   RunFilter,
   type RunList,
+  RunNoteUpdate,
   type RunSessions,
   TRAJECTORY_MEDIA_PATH,
   TRAJECTORY_VERSION_PATH,
@@ -21,16 +21,19 @@ import {
 import {
   decodePath,
   listArtifacts,
+  logFile,
   outputFile,
   readDiff,
   readLog,
   readMetrics,
 } from "../../records/index.ts";
-import { RunSubmissionConflict } from "../../runs/errors.ts";
+import { RunNoteConflict, RunSubmissionConflict } from "../../runs/errors.ts";
 import { loadTranscript, projectTranscript } from "../../sessions/index.ts";
 import type { AppDeps } from "../app.ts";
 import { EvidenceFileError, evidenceSources, outputOnWorker } from "../evidence-sources.ts";
 import { must, num, remoteRecords, signed } from "../http.ts";
+
+const MAX_STREAM_BACKLOG = 4 * 1024 * 1024;
 
 export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   const sources = evidenceSources(deps);
@@ -111,8 +114,15 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     c.json(await runs.resume(c.req.param("id"), await c.req.json()), 201),
   );
   api.put("/runs/:id/note", async (c) => {
-    const { note } = z.object({ note: z.string().max(100_000) }).parse(await c.req.json());
-    return c.json(runs.setNote(c.req.param("id"), note));
+    const id = c.req.param("id");
+    const update = RunNoteUpdate.parse(await c.req.json());
+    if ("note" in update) return c.json(runs.setNote(id, update.note));
+    try {
+      return c.json(runs.setNote(id, update.replacement, update.expected));
+    } catch (error) {
+      if (error instanceof RunNoteConflict) return c.json({ error: error.message }, 409);
+      throw error;
+    }
   });
 
   /** Long-poll until the run is terminal or `timeout` seconds pass; returns the current run. */
@@ -121,12 +131,12 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     const timeoutMs = Math.min(num(c.req.query("timeout"), 30), 120) * 1000;
     const run = must(runs.get(id));
     if (isTerminal(run.state) && run.cleanup !== "pending") return c.json(run);
-    const done = await new Promise<Run>((resolve) => {
+    const done = await new Promise<Run | undefined>((resolve) => {
       const signal = c.req.raw.signal;
       const own = waiters.get(id) ?? new Set<(run: Run) => void>();
-      const t = setTimeout(() => finish(runs.get(id) ?? run), timeoutMs);
+      const t = setTimeout(() => finish(), timeoutMs);
       const onAbort = () => finish(run);
-      const finish = (r: Run) => {
+      const finish = (r?: Run) => {
         clearTimeout(t);
         signal.removeEventListener("abort", onAbort);
         own.delete(finish);
@@ -138,13 +148,25 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) onAbort();
     });
-    return c.json(done);
+    // A failed timeout read belongs to this request, outside the timer callback.
+    return c.json(done ?? runs.get(id) ?? run);
   });
 
   api.get("/runs/:id/events", (c) => {
     const id = c.req.param("id");
     must(runs.get(id));
-    return c.json({ events: runs.events(id, num(c.req.query("after"), 0)) });
+    const after = num(c.req.query("after"), 0);
+    const { limit, offset, through, view } = c.req.query();
+    if (limit === undefined && offset === undefined && through === undefined && view === undefined)
+      return c.json({ events: runs.events(id, after) });
+    const query = RunEventQuery.parse({
+      after,
+      limit: num(limit, 0),
+      offset: num(offset, 0),
+      through: through === undefined ? undefined : num(through, 0),
+      view,
+    });
+    return c.json(runs.eventPage(id, query));
   });
 
   api.get("/runs/:id/logs", async (c) => {
@@ -152,17 +174,16 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     // A negative offset reads that many bytes before the end of the log.
     const offset = signed(c.req.query("offset"), 0);
     const limit = num(c.req.query("limit"), 256 * 1024);
-    // Process runs write straight to the log; it is redacted in place only when they end.
     const terminal = isTerminal(run.state);
     const expectedRevision = LogRevision.optional().parse(c.req.query("revision"));
     for (let attempt = 0; attempt < 3; attempt++) {
       const generation = runs.logGeneration(run.id);
       const chunk = await readLog(
-        runs.dirs(run.id).log,
+        runs.recordDirs(run.id, "root").log,
         offset,
         limit,
         terminal && (run.remote ? run.recordSync === "complete" : run.cleanup !== "pending"),
-        run.spec.backend === "process" && !terminal ? runs.redactor(run) : undefined,
+        needsLogRedaction(run) ? runs.redactor(run) : undefined,
         { expectedRevision, generation },
       );
       if (generation === runs.logGeneration(run.id)) return c.json(chunk);
@@ -173,20 +194,17 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   /** The whole combined log as plain text (for download). */
   api.get("/runs/:id/log.txt", async (c) => {
     const run = must(runs.get(c.req.param("id")));
-    const file = runs.dirs(run.id).log;
-    const st = await stat(file).catch(() => null);
-    if (!st) return c.text("");
+    const redactor = needsLogRedaction(run) ? runs.redactor(run) : undefined;
+    const file = await logFile(runs.recordDirs(run.id, "root").log, c.req.raw.signal, redactor);
+    if (!file) return c.text("");
     c.header("content-type", "text/plain; charset=utf-8");
     if (c.req.query("download")) c.header("content-disposition", attachment(`${run.id}.log`));
-    // As for /logs: a running process run's log is not redacted on disk yet.
-    if (run.spec.backend === "process" && !isTerminal(run.state))
-      return c.body(
-        Readable.toWeb(
-          createReadStream(file).pipe(runs.redactor(run).stream({ final: false })),
-        ) as ReadableStream,
-      );
-    c.header("content-length", String(st.size));
-    return c.body(Readable.toWeb(createReadStream(file)) as ReadableStream);
+    if (!redactor) c.header("content-length", String(file.size));
+    if (c.req.method === "HEAD") {
+      await file.body.cancel();
+      return c.body(null);
+    }
+    return c.body(file.body);
   });
 
   // Irreversible: the CLI and the Web UI ask for a typed confirmation before calling it.
@@ -200,7 +218,7 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   api.get("/runs/:id/metrics", async (c) => {
     const run = must(runs.get(c.req.param("id")));
     return c.json(
-      await readMetrics(runs.dirs(run.id).metrics, {
+      await readMetrics(runs.recordDirs(run.id, "orbit").metrics, {
         live: !isTerminal(run.state) || run.cleanup === "pending" || run.recordSync === "pending",
         signal: c.req.raw.signal,
       }),
@@ -213,40 +231,44 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     const { path } = ArtifactQuery.parse({ path: c.req.query("path") });
     if (outputOnWorker(run))
       return c.json(must(await remoteRecords(() => cluster.artifacts(run, path))));
-    return c.json(await listArtifacts(runs.dirs(run.id).output, path));
+    return c.json(await listArtifacts(runs.recordDirs(run.id).output, path));
   });
 
   api.get("/runs/:id/files/*", async (c) => {
     const run = must(runs.get(c.req.param("id")));
     const rel = decodePath(c.req.path, "/files/");
-    // Run outputs are untrusted content on the daemon's origin: no script, no type sniffing.
+    let body: ReadableStream<Uint8Array> | null;
+    let length: string | undefined;
+    if (outputOnWorker(run)) {
+      const res = await remoteRecords(() => cluster.file(run, rel));
+      if (!res || res.status === 404) {
+        await res?.body?.cancel();
+        return c.json({ error: "not found" }, 404);
+      }
+      body = res.body;
+      length = res.headers.get("content-length") ?? undefined;
+    } else {
+      const file = await outputFile(runs.recordDirs(run.id).output, rel, c.req.raw.signal);
+      if (!file) return c.json({ error: "not found" }, 404);
+      body = file.body;
+      length = String(file.size);
+    }
+    // Apply download headers only to verified files, so clients never save JSON errors as artifacts.
     c.header("content-security-policy", ARTIFACT_CSP);
     c.header("x-content-type-options", "nosniff");
     c.header("content-type", contentType(rel));
     if (c.req.query("download")) c.header("content-disposition", attachment(rel));
-    if (outputOnWorker(run)) {
-      const res = await remoteRecords(() => cluster.file(run, rel));
-      if (!res || res.status === 404) return c.json({ error: "not found" }, 404);
-      c.header("content-length", res.headers.get("content-length") ?? undefined);
-      if (c.req.method === "HEAD") {
-        await res.body?.cancel();
-        return c.body(null);
-      }
-      return c.body(res.body as ReadableStream);
-    }
-    const f = await outputFile(runs.dirs(run.id).output, rel, c.req.raw.signal);
-    if (!f) return c.json({ error: "not found" }, 404);
-    c.header("content-length", String(f.size));
-    if (c.req.method === "HEAD") {
-      await f.body.cancel();
+    c.header("content-length", length);
+    if (c.req.method === "HEAD" || !body) {
+      await body?.cancel();
       return c.body(null);
     }
-    return c.body(f.body);
+    return c.body(body);
   });
 
   api.get("/runs/:id/diff", async (c) => {
     const run = must(runs.get(c.req.param("id")));
-    return c.json(await readDiff(runs.dirs(run.id).diff));
+    return c.json(await readDiff(runs.recordDirs(run.id, "root").diff));
   });
 
   const trajectory = async (run: Run, rebuild = false, source?: AtifSource) => {
@@ -304,7 +326,7 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
       return c.body(res.body as ReadableStream);
     }
     const file = await outputFile(
-      runs.dirs(run.id).root,
+      runs.recordDirs(run.id, "orbit").root,
       join("orbit", "trajectory", rel),
       c.req.raw.signal,
     );
@@ -333,13 +355,14 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
     });
     const agent = atif ? projectTranscript(atif) : null;
     // The same redactor is used for stored trajectories and host submitter previews.
-    const redact = (t: typeof submitter) =>
-      t
-        ? {
-            ...t,
-            messages: t.messages.map((m) => ({ ...m, text: runs.redactor(run).apply(m.text) })),
-          }
-        : null;
+    const redact = (t: typeof submitter) => {
+      if (!t?.messages.length) return t;
+      const redactor = runs.redactor(run);
+      return {
+        ...t,
+        messages: t.messages.map((m) => ({ ...m, text: redactor.apply(m.text) })),
+      };
+    };
     c.header("cache-control", "no-store");
     return c.json<RunSessions>({
       submitter: redact(submitter),
@@ -354,8 +377,23 @@ export function registerRunsRoutes(api: Hono, deps: AppDeps): void {
   /** Server-sent events: `run` with the full Run on every change. */
   api.get("/stream", (c) =>
     streamSSE(c, async (stream) => {
+      let queued = 0;
       const send = (event: string, data: string) => {
-        void stream.writeSSE({ event, data }).catch(() => stream.abort());
+        if (stream.aborted) return;
+        // Bound both large snapshots and many small writes. The workbench reloads on reconnect.
+        const size = Math.max(1024, Buffer.byteLength(data));
+        if (queued && queued + size > MAX_STREAM_BACKLOG) {
+          subscribers.delete(send);
+          stream.abort();
+          return;
+        }
+        queued += size;
+        void stream
+          .writeSSE({ event, data })
+          .catch(() => stream.abort())
+          .finally(() => {
+            queued -= size;
+          });
       };
       const signal = c.req.raw.signal;
       const onAbort = () => stream.abort();

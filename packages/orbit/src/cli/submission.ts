@@ -2,7 +2,7 @@ import { open, rm } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Command } from "commander";
-import { ApiError, type OrbitClient } from "../client/index.ts";
+import { ApiError, type OrbitClient, submissionRejected } from "../client/index.ts";
 import {
   Folder,
   RunSpec,
@@ -11,6 +11,7 @@ import {
   RunSubmissionRequestId,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
+import { outputFile } from "./options.ts";
 import { preflight, waitAll } from "./run.ts";
 import { readBounded } from "./task-file.ts";
 
@@ -37,7 +38,7 @@ export async function readRunSpec(file: string, input: AsyncIterable<Buffer> = p
 export async function downloadArtifact(c: OrbitClient, id: string, path: string, dest?: string) {
   const response = await c.file(id, path);
   if (!response.body) throw new Error("artifact response has no body");
-  if (!dest) return pipeline(Readable.fromWeb(response.body), process.stdout);
+  if (dest === undefined) return pipeline(Readable.fromWeb(response.body), process.stdout);
   let created = false;
   try {
     const file = await open(dest, "wx", 0o600);
@@ -78,13 +79,12 @@ export function registerSubmission(program: Command, client: () => Promise<Orbit
       ) => {
         let submitting = false;
         try {
-          const spec = await readRunSpec(file);
-          const requestId =
-            o.requestId === undefined ? undefined : RunSubmissionRequestId.parse(o.requestId);
+          if (o.plan && (o.check || o.wait))
+            throw new Error("--plan cannot be combined with --check or --wait");
+          const requestId = RunSubmissionRequestId.optional().parse(o.requestId);
           const folder = Folder.parse(o.folder ?? "");
+          const spec = await readRunSpec(file);
           if (o.plan) {
-            if (o.check || o.wait)
-              throw new Error("--plan cannot be combined with --check or --wait");
             console.log(
               JSON.stringify(
                 RunSubmissionPlan.parse({
@@ -123,9 +123,7 @@ export function registerSubmission(program: Command, client: () => Promise<Orbit
         } catch (error) {
           if (!o.json) throw error;
           const status = error instanceof ApiError ? error.status : undefined;
-          const rejected =
-            !submitting ||
-            (status !== undefined && status >= 400 && status < 500 && status !== 408);
+          const rejected = !submitting || submissionRejected(status);
           console.log(
             JSON.stringify(
               RunSubmissionFailure.parse({
@@ -161,7 +159,7 @@ export function registerSubmission(program: Command, client: () => Promise<Orbit
     .description("read an output file through the API (binary stdout, or a new local file)")
     .argument("<id>")
     .argument("<path>", "path from orbit artifacts")
-    .option("-o, --output <file>", "save to a new file; refuses to overwrite")
+    .option("-o, --output <file>", "save to a new file; refuses to overwrite", outputFile)
     .action(async (id: string, path: string, o: { output?: string }) => {
       await downloadArtifact(await client(), id, path, o.output);
     });

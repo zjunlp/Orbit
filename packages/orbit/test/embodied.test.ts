@@ -401,7 +401,7 @@ function revisionPair(states?: string[]) {
     const lines = methodLines(
       jobs.map(({ job, trials }) => ({ ...job, summary: summarize(["p"], trials, job.metrics) })),
       (id) => jobs.find(({ job }) => job.id === id)?.trials ?? [],
-      (id) =>
+      ({ id }) =>
         frozen
           ? jobs
               .filter(({ job }) => job.id === id)

@@ -103,7 +103,7 @@ function renderTiming(adaptive: AdaptiveConcurrency) {
     scheduling: { adaptive },
   };
   mockResponse({ timeline: { runs: [row] }, receivedAt: "2026-12-13T00:02:00Z" });
-  return renderToStaticMarkup(<JobTiming id="j" active={false} />);
+  return renderToStaticMarkup(<JobTiming id="j" active={false} generation={1} />);
 }
 
 it("shows the last controller actions alongside the limits observed at dispatch", () => {

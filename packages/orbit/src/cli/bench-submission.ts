@@ -1,27 +1,52 @@
 import type { Command } from "commander";
-import { ApiError, type OrbitClient } from "../client/index.ts";
+import { ApiError, type OrbitClient, submissionRejected } from "../client/index.ts";
 import {
+  type BenchJob,
   type BenchJobDetail,
+  type BenchJobPoll,
   BenchJobSubmission,
+  type BenchJobSubmissionInput,
   BenchSubmissionRequestId,
   BenchWaitFailure,
+  benchWaitIssue,
   CHECK_AGENT_VERSION,
   CHECK_BENCHMARK_CONTENT,
   CHECK_EXPECTED_IDENTITIES,
   CHECK_SCHEDULING_STRUCTURE,
   Folder,
-  isTerminal,
+  type Health,
   MethodAgent,
+  ProfileName,
+  RunCompletion,
   RunSubmissionFailure,
+  sampleLabel,
   trialRunIds,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
-import {
-  requireAgentVersionChecks,
-  requireIdentityChecks,
-  requireStructureChecks,
-} from "./bench-jobs.ts";
-import { readBounded } from "./task-file.ts";
+import { formatEvaluation, formatWaitSummary } from "./bench-format.ts";
+import { checkInput, parseInput } from "./options.ts";
+import { parseJson, readBounded } from "./task-file.ts";
+
+/** Refuse a version-pinned method on a daemon that would run its default CLI instead. */
+export function requireAgentVersionChecks(health: Health): void {
+  if (!health.checks?.includes(CHECK_AGENT_VERSION))
+    throw new Error(
+      `the daemon (orbit ${health.version}) does not honour agentVersion; upgrade it and retry. Nothing was submitted`,
+    );
+}
+
+/** Refuse a pinned submission to a daemon that would not check the pin (older daemons drop it). */
+export function requireStructureChecks(health: Health): void {
+  if (!health.checks?.includes(CHECK_SCHEDULING_STRUCTURE))
+    throw new Error("daemon does not support scheduling structure. Nothing was submitted");
+}
+
+export function requireIdentityChecks(health: Health): void {
+  if (!health.checks?.includes(CHECK_EXPECTED_IDENTITIES))
+    throw new Error(
+      `the daemon (orbit ${health.version}) does not check --expect-identity; upgrade it and retry. Nothing was submitted`,
+    );
+}
 
 const MAX_SUBMISSION_BYTES = 1024 * 1024;
 
@@ -42,10 +67,10 @@ export async function readBenchSubmission(
     }
     bytes = Buffer.concat(chunks);
   }
-  const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  const normalized = BenchJobSubmission.parse(raw);
+  const raw = parseJson("bench submit", bytes);
+  const normalized = parseInput(BenchJobSubmission, raw, "bench submit");
   for (const key of Object.keys(raw as object)) {
-    if (!Object.hasOwn(normalized, key)) throw new Error(`Unknown submission field: ${key}`);
+    if (!Object.hasOwn(normalized, key)) throw new Error("bench submit: unknown submission field");
   }
   return normalized;
 }
@@ -55,6 +80,7 @@ export async function waitForBench(
   client: OrbitClient,
   id: string,
   pause: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, 1000)),
+  display?: "table",
 ): Promise<BenchJobDetail> {
   async function read<T>(operation: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
@@ -71,43 +97,55 @@ export async function waitForBench(
       }
     }
   }
-  for (;;) {
-    const detail = await read(() => client.benchJob(id));
-    if (detail.job.state !== "running") {
-      const ids = [...new Set(detail.trials.flatMap(trialRunIds))];
-      const runs = await Promise.all(ids.map((runId) => read(() => client.get(runId))));
-      const failed = runs.filter((run) => run.cleanup === "failed");
-      if (failed.length)
-        throw new Error(
-          `Benchmark job ${id} cleanup failed for Run(s): ${failed.map((run) => run.id).join(", ")}; resources may still be held`,
-        );
-      if (
-        detail.trials.every(
-          (trial) => trial.state === "done" && trial.outcome?.cleanup !== "pending",
-        ) &&
-        runs.every(
-          (run) =>
-            isTerminal(run.state) &&
-            run.cleanup === "done" &&
-            (!run.lease || run.lease.state === "released"),
-        )
-      )
-        return detail;
+  async function legacyPoll(detail: BenchJobDetail): Promise<BenchJobPoll> {
+    if (detail.job.id !== id) throw new Error("The daemon returned a different evaluation.");
+    if (detail.job.state === "running") return { status: "pending", jobId: id };
+    const ids = [...new Set(detail.trials.flatMap(trialRunIds))];
+    const runs: RunCompletion[] = [];
+    const limit = 8;
+    for (let i = 0; i < ids.length; i += limit) {
+      const batch = await Promise.all(
+        ids.slice(i, i + limit).map(async (runId) => {
+          const run = await read(() => client.get(runId));
+          if (run.id !== runId) throw new Error("The daemon returned a different Run.");
+          return RunCompletion.parse(run);
+        }),
+      );
+      runs.push(...batch);
     }
+    return benchWaitIssue(id, detail.trials, runs) ?? { status: "ready", detail };
+  }
+  for (;;) {
+    const result = await read(() => client.benchJobPoll(id, display));
+    const poll = "status" in result ? result : await legacyPoll(result);
+    const received = poll.status === "ready" ? poll.detail.job.id : poll.jobId;
+    if (received !== id) throw new Error("The daemon returned a different evaluation.");
+    if (poll.status === "ready") return poll.detail;
+    if (poll.status === "cleanup_failed")
+      throw new Error(
+        `Benchmark job ${id} cleanup failed for Run(s): ${poll.runs.join(", ")}. Resources may still be held.\nInspect cleanup and the lease with orbit show ${poll.runs[0]}`,
+      );
     await pause();
   }
 }
 
-function printCompleted(detail: BenchJobDetail, json: boolean) {
+async function waitAndPrint(client: OrbitClient, id: string, json: boolean) {
+  const detail = await waitForBench(client, id, undefined, json ? undefined : "table");
   console.log(json ? JSON.stringify(detail, null, 2) : `${detail.job.id}  ${detail.job.state}`);
-  const succeeded =
-    detail.job.state === "done" &&
-    detail.trials.every(
+  const done = detail.job.state === "done";
+  const issue =
+    done &&
+    detail.trials.find(
       (trial) =>
-        trial.outcome?.evaluation === "valid" &&
-        ["succeeded", "skipped"].includes(trial.outcome.execution),
+        trial.outcome?.evaluation !== "valid" ||
+        !["succeeded", "skipped"].includes(trial.outcome.execution),
     );
-  if (!succeeded) process.exitCode = 1;
+  if (!done || issue) process.exitCode = 1;
+  else if (!json && process.stderr.isTTY) console.error(formatWaitSummary(detail));
+  if (issue && !json)
+    console.error(
+      `Trial ${issue.task}/${issue.method}#${sampleLabel(issue)} · execution ${issue.outcome?.execution ?? "-"} · evaluation ${formatEvaluation(issue.outcome)}\nInspect with orbit bench show ${detail.job.id}`,
+    );
 }
 
 type SubmissionStage = "preparing" | "submitting" | { jobId: string; requestId?: string };
@@ -117,12 +155,11 @@ function printFailure(error: unknown, stage: SubmissionStage, json: boolean) {
   if (!json) {
     if (typeof stage === "object") {
       const request = stage.requestId ? `Request ${stage.requestId}. ` : "";
-      throw new Error(
-        `${message}\n${request}Resume waiting with orbit bench wait ${stage.jobId}.`,
-        {
-          cause: error,
-        },
-      );
+      const next =
+        error instanceof ApiError && error.status === 404
+          ? "Check retained job IDs with orbit bench jobs"
+          : `Resume waiting with orbit bench wait ${stage.jobId}`;
+      throw new Error(`${message}\n${request}${next}`, { cause: error });
     }
     throw error;
   }
@@ -136,9 +173,7 @@ function printFailure(error: unknown, stage: SubmissionStage, json: boolean) {
       ),
     );
   } else {
-    const rejected =
-      stage === "preparing" ||
-      (status !== undefined && status >= 400 && status < 500 && status !== 408);
+    const rejected = stage === "preparing" || submissionRejected(status);
     console.log(
       JSON.stringify(
         RunSubmissionFailure.parse({
@@ -150,6 +185,37 @@ function printFailure(error: unknown, stage: SubmissionStage, json: boolean) {
   process.exitCode = 1;
 }
 
+export async function submitBenchJob(
+  client: OrbitClient,
+  body: BenchJobSubmissionInput,
+  { folder, json }: { folder?: string; json?: boolean },
+) {
+  try {
+    return await client.benchSubmit(body, folder);
+  } catch (error) {
+    if (json || (error instanceof ApiError && submissionRejected(error.status))) throw error;
+    const lookup = body.requestId ? `orbit bench submission ${body.requestId}` : "orbit bench jobs";
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\nCheck whether the evaluation was created.\n  ${lookup}`, {
+      cause: error,
+    });
+  }
+}
+
+export async function waitForSubmitted(
+  client: OrbitClient,
+  job: BenchJob,
+  requestId: string | undefined,
+  json: boolean,
+) {
+  console.error(`submitted ${job.id}; waiting for evaluation and cleanup`);
+  try {
+    await waitAndPrint(client, job.id, json);
+  } catch (error) {
+    printFailure(error, { jobId: job.id, requestId: job.submission?.requestId ?? requestId }, json);
+  }
+}
+
 export function registerBenchSubmission(bench: Command, client: () => Promise<OrbitClient>) {
   bench
     .command("info <benchmark>")
@@ -157,7 +223,8 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
     .option("--method <agent>", "include per-task method restrictions in the catalog")
     .option("--json", "print JSON")
     .action(async (name: string, options: { method?: string }) => {
-      const agent = MethodAgent.optional().parse(options.method);
+      checkInput(ProfileName, name, "benchmark");
+      const agent = parseInput(MethodAgent.optional(), options.method, "--method");
       console.log(JSON.stringify(await (await client()).benchInfo(name, agent), null, 2));
     });
   bench
@@ -183,14 +250,20 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
       ) => {
         let stage: SubmissionStage = "preparing";
         try {
+          if (options.check && (options.plan || options.wait))
+            throw new Error("--check cannot be combined with --plan or --wait");
+          if (options.plan && options.wait)
+            throw new Error("--plan cannot be combined with --wait");
+          const cliId = parseInput(
+            BenchSubmissionRequestId.optional(),
+            options.requestId,
+            "--request-id",
+          );
+          const folder = parseInput(Folder, options.folder ?? "", "--folder");
           const { requestId: embeddedId, ...body } = await readBenchSubmission(file);
-          const requestId =
-            options.requestId === undefined
-              ? embeddedId
-              : BenchSubmissionRequestId.parse(options.requestId);
+          const requestId = cliId ?? embeddedId;
           if (embeddedId && requestId !== embeddedId)
             throw new Error("--request-id conflicts with the JSON requestId");
-          const folder = Folder.parse(options.folder ?? "");
           // HTTP fingerprints its received body before defaults. Always send this normalized body,
           // so omitted and explicit defaults have identical CLI plans and actual submission digests.
           const pinned = !!Object.keys(body.expectedIdentities ?? {}).length;
@@ -201,16 +274,13 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
             ...(versioned ? [CHECK_AGENT_VERSION] : []),
             ...(body.workload?.structure ? [CHECK_SCHEDULING_STRUCTURE] : []),
           ];
-          const plan = {
-            body,
-            folder,
-            payloadDigest: contentDigest({ body, folder }),
-            ...(enforcedChecks.length && { enforcedChecks }),
-          };
-          if (options.check && (options.plan || options.wait))
-            throw new Error("--check cannot be combined with --plan or --wait");
           if (options.plan) {
-            if (options.wait) throw new Error("--plan cannot be combined with --wait");
+            const plan = {
+              body,
+              folder,
+              payloadDigest: contentDigest({ body, folder }),
+              ...(enforcedChecks.length && { enforcedChecks }),
+            };
             console.log(JSON.stringify(plan, null, 2));
             return;
           }
@@ -219,7 +289,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
             const health = await c.health();
             if (pinned) requireIdentityChecks(health);
             if (body.workload?.structure) requireStructureChecks(health);
-            requireAgentVersionChecks(health, body.methods);
+            if (versioned) requireAgentVersionChecks(health);
             if (
               body.expectedBenchmarkContentDigest &&
               !health.checks?.includes(CHECK_BENCHMARK_CONTENT)
@@ -238,14 +308,13 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
             return;
           }
           stage = "submitting";
-          const job = await c.benchSubmit({ ...body, ...(requestId ? { requestId } : {}) }, folder);
-          if (options.wait) {
-            stage = { jobId: job.id, requestId: job.submission?.requestId ?? requestId };
-            console.error(`submitted ${job.id}; waiting for evaluation and cleanup`);
-            printCompleted(await waitForBench(c, job.id), Boolean(options.json));
-          } else {
-            console.log(options.json ? JSON.stringify(job, null, 2) : `${job.id}  ${job.state}`);
-          }
+          const job = await submitBenchJob(
+            c,
+            { ...body, ...(requestId ? { requestId } : {}) },
+            { folder, json: options.json },
+          );
+          if (options.wait) return waitForSubmitted(c, job, requestId, Boolean(options.json));
+          console.log(options.json ? JSON.stringify(job, null, 2) : `${job.id}  ${job.state}`);
         } catch (error) {
           printFailure(error, stage, Boolean(options.json));
         }
@@ -258,7 +327,7 @@ export function registerBenchSubmission(bench: Command, client: () => Promise<Or
     .option("--json", "print the complete evaluation detail, including unsuccessful trials")
     .action(async (id: string, options: { json?: boolean }) => {
       try {
-        printCompleted(await waitForBench(await client(), id), Boolean(options.json));
+        await waitAndPrint(await client(), id, Boolean(options.json));
       } catch (error) {
         printFailure(error, { jobId: id }, Boolean(options.json));
       }

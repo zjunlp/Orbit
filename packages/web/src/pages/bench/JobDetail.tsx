@@ -1,56 +1,86 @@
-import { resolveMetrics } from "@zjunlp/orbit/metrics";
-import { useMemo, useState } from "react";
+import {
+  jobDeletionScope,
+  matchesJobDeletion,
+  resolveMetrics,
+  trialRunIds,
+} from "@zjunlp/orbit/metrics";
+import { useCallback, useMemo, useState } from "react";
 import { useMetric } from "../../components/BenchMetrics.tsx";
+import { reportDeletion } from "../../components/CleanupNotice.tsx";
 import { ExportMenu } from "../../components/ExportMenu.tsx";
 import { MoreMenu } from "../../components/MoreMenu.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { ConfirmDialog, Empty, Link, Loading, toast } from "../../components/ui.tsx";
-import { api } from "../../lib/api.ts";
+import { api, type CalibrationReport, HttpError } from "../../lib/api.ts";
 import { dateTime, duration } from "../../lib/format.ts";
 import { navigate, setQuery, useLocation } from "../../lib/router.ts";
-import { useAsync } from "../../lib/use.ts";
+import { removeRuns } from "../../lib/runs-store.ts";
+import { useScrollRestore } from "../../lib/scroll.ts";
 import { ConsolidateDialog } from "./ConsolidateDialog.tsx";
 import { JobState, jobLabel } from "./common.tsx";
+import { useEvaluationDetail } from "./evaluation-detail.ts";
+import { reviewHref } from "./inspection.ts";
 import { JobSetup, JobTiming } from "./JobEvidence.tsx";
 import { JobResults } from "./JobResults.tsx";
 import { ResourceUsage } from "./ResourceUsage.tsx";
 import { useReports } from "./reports.tsx";
+import { useRescore } from "./rescore.tsx";
 import "./workflow.css";
 import "./inspection.css";
 
+function CalibrationState({ report, active }: { report: CalibrationReport; active: number }) {
+  const label = report.mode === "policy" ? "Policy integration" : "Sample calibration";
+  if (report.phase !== "done")
+    return (
+      <span>
+        {label} {!active && report.budget?.executionEndedAt ? "waiting for cleanup" : report.phase}
+      </span>
+    );
+  if (report.calibrated) return <strong>{label} passed</strong>;
+  return <strong className="inspection-alert">{label} not passed</strong>;
+}
+
 export function BenchJobDetail({ id }: { id: string }) {
-  const [deleting, setDeleting] = useState(false);
+  const [deleting, setDeleting] = useState<ReturnType<typeof jobDeletionScope> | null>(null);
   const [merging, setMerging] = useState(false);
-  const { query } = useLocation();
+  const [cancellation, setCancellation] = useState<"pending" | "accepted" | null>(null);
+  const { path, query } = useLocation();
   const tab = query.get("section") ?? "trials";
-  const d = useAsync(
-    async (signal) => ({
-      ...(await api.benchJob(id, signal)),
-      receivedAt: new Date().toISOString(),
-    }),
-    [id],
-    { resetKey: id, poll: true, pollMs: 5000 },
-  );
+  const d = useEvaluationDetail(id, query.has("report"));
   const job = d.data?.job;
-  const trials = d.data?.trials ?? [];
-  const active = trials.filter((t) => t.state !== "done").length;
-  const finished = trials.length - active;
-  const generation = job?.reportDue
-    ? -1
-    : trials.reduce(
-        (count, t) => count + (t.priorAttempts?.length ?? 0) + t.history.length,
-        finished,
-      );
+  const trials = d.data?.trials;
+  const changed = useMemo(() => {
+    if (!deleting || !trials) return false;
+    return !matchesJobDeletion(deleting, new Set(trials.flatMap(trialRunIds)), trials.length);
+  }, [deleting, trials]);
+  const active = d.data?.progress.active ?? 0;
+  const finished = d.data?.progress.counts.done ?? 0;
+  const generation = d.data?.progress.generation ?? 0;
   const saved = useReports(id, query, !!job && job.state !== "running", generation);
+  const rescore = useRescore(id, d.reload);
   const { report, requested, versions } = saved;
   const live = requested === null;
-  const displayed = live && job?.state !== "running" ? versions[0] : report;
+  const [timingReady, setTimingReady] = useState(false);
+  const timingTable = useCallback((table: HTMLTableElement | null) => setTimingReady(!!table), []);
+  const timing = tab === "timing";
+  const ready = !!job && (live || !!report) && (timing ? timingReady : tab === "trials");
+  const timingScope = `timing:${id}:${requested ?? "live"}`;
+  const scrollKey = timing ? `${timingScope}:${query.get("runPage") ?? 1}` : reviewHref(id, query);
+  const scroll = useScrollRestore<HTMLDivElement>(
+    scrollKey,
+    ready,
+    timing ? timingScope : query.get("view") === "matrix" ? "matrix" : "list",
+  );
+  const calibration = live ? d.data?.calibration : undefined;
+  const failedChecks =
+    calibration?.phase === "done" ? calibration.checks.filter((c) => c.result === "failed") : [];
+  const displayed = live && !active && job?.state !== "running" ? versions[0] : report;
   const metrics = useMemo(() => resolveMetrics(job?.metrics ?? []), [job]);
   const [selectedMetric, setMetric] = useMetric(metrics);
   const metric = report ? metrics.find((m) => m.name === report.metric) : selectedMetric;
   const crumbs = [{ label: "Evaluations", href: "/bench" }, { label: job?.spec.benchmark ?? id }];
-  if (!job || !d.data)
+  if (!job || !trials || !d.data)
     return (
       <>
         <TopBar crumbs={crumbs} />
@@ -65,32 +95,21 @@ export function BenchJobDetail({ id }: { id: string }) {
     );
   const evidence = job.capabilities?.rescore === "evidence";
   const cancel = async () => {
+    if (cancellation) return;
+    setCancellation("pending");
     try {
-      await api.benchCancel(job.id);
-      toast("Job cancelled");
-      d.reload();
+      const response = await api.benchCancel(job.id);
+      setCancellation("accepted");
+      toast(response.state === "cancelled" ? "Cancellation requested" : "Job already ended");
     } catch (e) {
-      toast((e as Error).message);
+      setCancellation(null);
+      toast(`Could not confirm cancellation: ${(e as Error).message}`);
+    } finally {
+      d.reload();
     }
   };
-  const rescore = async () => {
-    const n = trials.filter((t) => t.state === "done").length;
-    if (
-      !confirm(
-        `${evidence ? "Recheck saved evidence for" : "Rescore"} ${n} finished trial(s)? Each gets a new verify run from saved solve output. The Agent is not rerun; earlier results remain in history.`,
-      )
-    )
-      return;
-    try {
-      const r = await api.benchRescore(job.id);
-      toast(
-        `Verifying ${r.trials.length} trial(s)${r.skipped.length ? `; ${r.skipped.length} skipped` : ""}`,
-      );
-      d.reload();
-    } catch (e) {
-      toast((e as Error).message);
-    }
-  };
+  const locked =
+    active > 0 || cancellation === "pending" || rescore.pending || d.loading || !!d.error;
   const end = job.endedAt ? Date.parse(job.endedAt) : Date.now();
 
   return (
@@ -110,7 +129,7 @@ export function BenchJobDetail({ id }: { id: string }) {
           onClose={() => setMerging(false)}
           onMerged={() => {
             d.reload();
-            saved.state.reload();
+            saved.reload();
           }}
         />
       )}
@@ -119,23 +138,34 @@ export function BenchJobDetail({ id }: { id: string }) {
           title={`Delete bench job ${jobLabel(job)}`}
           expected={job.id}
           action="Delete this job"
-          onClose={() => setDeleting(false)}
+          blocked={
+            changed
+              ? "The trials or runs changed. Close this dialog and review the job again."
+              : locked || job.state === "running"
+                ? "Wait for the job to finish and refresh its details before deleting."
+                : undefined
+          }
+          onClose={() => setDeleting(null)}
           onConfirm={async () => {
-            const r = await api.benchDeleteJob(job.id);
-            toast(
-              `Deleted job and ${r.deleted.length} run(s)${r.leftovers.length ? `; ${r.leftovers.length} remaining cleanup item(s)` : ""}`,
-            );
-            navigate("/bench");
+            const r = await api.benchDeleteJob(job.id, deleting).catch((error) => {
+              if (error instanceof HttpError && error.status === 409) d.reload();
+              throw error;
+            });
+            removeRuns(r.deleted);
+            reportDeletion(r, job.id);
+            if (location.pathname === path) navigate("/bench");
           }}
         >
           <p>
-            This deletes the job <b>{jobLabel(job)}</b>, its {trials.length} trials and all of their
-            solve and verify runs: logs, outputs, reports, Agent sessions and scores.
+            This deletes <b>{jobLabel(job)}</b>, {deleting.expectedTrials}{" "}
+            {deleting.expectedTrials === 1 ? "trial" : "trials"} and {deleting.expectedRuns.length}{" "}
+            {deleting.expectedRuns.length === 1 ? "run" : "runs"}, including previous attempts,
+            logs, outputs, reports, Agent sessions and scores.
           </p>
         </ConfirmDialog>
       )}
 
-      <div className="page">
+      <div className="page" ref={scroll} data-scroll-key={ready ? scrollKey : undefined}>
         <div className="page-pad evaluation-detail">
           <header className="inspection-head">
             <div>
@@ -146,6 +176,7 @@ export function BenchJobDetail({ id }: { id: string }) {
                 {live ? (
                   <>
                     <JobState state={job.state} />{" "}
+                    {calibration && <CalibrationState report={calibration} active={active} />}
                     {job.spec.methods.length === 1
                       ? job.spec.methods[0]?.name
                       : `${job.spec.methods.length} configurations`}{" "}
@@ -176,7 +207,7 @@ export function BenchJobDetail({ id }: { id: string }) {
                 <select
                   aria-label="Report version"
                   className="input"
-                  value={requested ?? ""}
+                  value={saved.invalid ? "invalid" : (requested ?? "")}
                   onChange={(e) =>
                     setQuery(
                       { report: e.target.value, metric: null, page: null },
@@ -185,7 +216,11 @@ export function BenchJobDetail({ id }: { id: string }) {
                   }
                 >
                   <option value="">Current results</option>
-                  {!live && !report && <option value={requested}>Report r{requested}</option>}
+                  {saved.invalid ? (
+                    <option value="invalid">Invalid report version</option>
+                  ) : !live && !saved.listed ? (
+                    <option value={requested}>Report r{requested}</option>
+                  ) : null}
                   {versions.map((r) => (
                     <option key={r.revision} value={r.revision}>
                       Report r{r.revision} · {r.reason}
@@ -211,14 +246,17 @@ export function BenchJobDetail({ id }: { id: string }) {
                 />
               )}
               <MoreMenu>
-                <Link className="btn sm" href={`/bench/compare?jobs=${encodeURIComponent(job.id)}`}>
+                <Link
+                  className="btn sm"
+                  href={`/bench/compare?${new URLSearchParams({ jobs: job.id, metric: (metric ?? selectedMetric).name })}`}
+                >
                   Compare current results
                 </Link>
                 <button
                   type="button"
                   className="btn sm"
                   onClick={() => {
-                    saved.state.reload();
+                    saved.reload();
                     d.reload();
                   }}
                 >
@@ -226,7 +264,12 @@ export function BenchJobDetail({ id }: { id: string }) {
                 </button>
                 {live &&
                   (job.state === "running" ? (
-                    <button type="button" className="btn sm danger" onClick={cancel}>
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={!!cancellation}
+                      onClick={cancel}
+                    >
                       Cancel job
                     </button>
                   ) : (
@@ -235,8 +278,8 @@ export function BenchJobDetail({ id }: { id: string }) {
                         <button
                           type="button"
                           className="btn sm"
-                          disabled={active > 0}
-                          onClick={rescore}
+                          disabled={locked}
+                          onClick={() => void rescore.submit(evidence, finished)}
                         >
                           {evidence ? "Recheck evidence" : "Rescore"}
                         </button>
@@ -244,7 +287,7 @@ export function BenchJobDetail({ id }: { id: string }) {
                       <button
                         type="button"
                         className="btn sm"
-                        disabled={active > 0}
+                        disabled={locked}
                         onClick={() => setMerging(true)}
                       >
                         Merge retries
@@ -252,8 +295,8 @@ export function BenchJobDetail({ id }: { id: string }) {
                       <button
                         type="button"
                         className="btn sm danger"
-                        disabled={active > 0}
-                        onClick={() => setDeleting(true)}
+                        disabled={locked}
+                        onClick={() => setDeleting(jobDeletionScope(trials))}
                       >
                         Delete job
                       </button>
@@ -263,7 +306,28 @@ export function BenchJobDetail({ id }: { id: string }) {
             </div>
           </header>
           {d.error && <ReadStatus state={d} label="evaluation" />}
+          {live && cancellation && job.state === "running" && !d.error && (
+            <div className="callout" role="status">
+              {cancellation === "pending" ? "Requesting cancellation…" : "Refreshing job status…"}
+            </div>
+          )}
+          {live && rescore.notice}
           {saved.notice}
+          {failedChecks.length > 0 && (
+            <section className="warnbox col" aria-label="Failed checks">
+              {failedChecks.map((check) => (
+                <div key={check.name}>
+                  <strong>Failed · {check.name}</strong> · {check.detail}{" "}
+                  {check.trials.slice(0, 4).map((id) => (
+                    <Link key={id} className="chip link" href={reviewHref(job.id, query, { id })}>
+                      Trial {id.split(".").pop()}
+                    </Link>
+                  ))}
+                  {check.trials.length > 4 && <span> +{check.trials.length - 4}</span>}
+                </div>
+              ))}
+            </section>
+          )}
           {!!job.policyWarnings?.length && (
             <ul className="warnbox" aria-label="Checkpoint scope">
               {job.policyWarnings.map((warning) => (
@@ -292,12 +356,19 @@ export function BenchJobDetail({ id }: { id: string }) {
               </nav>
               {tab === "setup" ? (
                 <JobSetup key={id} job={job} report={report} />
-              ) : tab === "timing" ? (
-                <JobTiming key={id} id={id} active={active > 0} />
+              ) : timing ? (
+                <JobTiming
+                  key={id}
+                  id={id}
+                  active={active > 0}
+                  generation={generation}
+                  tableRef={timingTable}
+                />
               ) : metric ? (
                 <JobResults
                   job={job}
                   trials={trials}
+                  progress={d.data.progress}
                   summary={d.data.summary}
                   report={report}
                   metric={metric}
@@ -310,7 +381,7 @@ export function BenchJobDetail({ id }: { id: string }) {
                   to review its original values.
                 </div>
               )}
-              {(tab === "timing" || (live && tab === "trials")) && (
+              {(timing || (live && tab === "trials")) && (
                 <ResourceUsage key={`usage:${id}`} id={id} finished={finished} />
               )}
             </>

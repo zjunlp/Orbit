@@ -1,18 +1,17 @@
 """HarnessGrad evaluation provider: submit candidates to Orbit-owned benchmarks."""
+from contextlib import ExitStack
 from copy import deepcopy
 import hashlib
 import json
 import re
 from pathlib import Path
-import shutil
-import tempfile
 
 from orbit_evals import (
     ChainSchedule, EvaluationClient, EvaluationConflict, evaluation_metric, evaluation_request,
-    snapshot, source_digest,
+    source_digest,
 )
 
-from .._binding import HarnessBinding, selected_agent
+from .._binding import HarnessBinding, client_options, selected_agent, stage_snapshot
 from .._scheduling import StructurePlan
 from .._scoring import score_range
 from .feedback import TRACE_PATH, measurement
@@ -49,8 +48,7 @@ class HarnessGradProvider:
         self.options = dict(options)
         if scale != 'native':
             self.options['score_scale'] = scale
-        self.client = EvaluationClient(work_root=options['work_root'],
-            orbit=options.get('orbit', ['orbit']), folder=options.get('folder', ''))
+        self.client = EvaluationClient(**client_options(options))
         self.catalogs = {}
 
     def catalog(self, dataset):
@@ -93,13 +91,9 @@ class HarnessGradProvider:
                 raise ValueError('candidate dependencies are not prepared: configure requirements_digest for the existing benchmark image or explicit runtime mounts')
         if runtime.get('python') and self.options.get('python_version') != runtime['python']:
             raise ValueError('candidate Python version must match an explicitly prepared python_version')
-        Path(context['artifacts_dir']).mkdir(parents=True, exist_ok=True)
-        frozen = Path(tempfile.mkdtemp(prefix='orbit-source-', dir=context['artifacts_dir'])) / 'candidate'
-        snapshot(source, frozen)
         for name in ('_orbit_harnessgrad.py', '_orbit_harnessgrad_config.json'):
-            if (frozen / name).exists():
+            if (source / name).exists():
                 raise ValueError('candidate uses a reserved Orbit shim filename: ' + name)
-        shutil.copyfile(Path(__file__).with_name('candidate.py'), frozen / '_orbit_harnessgrad.py')
         settings = candidate['configuration']
         frozen_env = dict(settings['env'])
         credentials = dict(settings['credential_env'])
@@ -118,12 +112,19 @@ class HarnessGradProvider:
             if name in frozen_env:
                 raise ValueError('pass_env conflicts with effective candidate configuration: ' + name)
             credentials[name] = name
-        (frozen / '_orbit_harnessgrad_config.json').write_text(json.dumps({
+        config = json.dumps({
             'schema': 'orbit.harnessgrad-configuration/1', 'env': frozen_env,
-            'credential_env': credentials}, sort_keys=True, allow_nan=False) + '\n')
+            'credential_env': credentials}, sort_keys=True, allow_nan=False) + '\n'
         env = {key: value for key, value in frozen_env.items() if value is not None}
         pass_env = sorted(set(credentials.values()))
-        return {'source': str(frozen), 'digest': source_digest(frozen), 'feedback': TRACE_PATH,
+        Path(context['artifacts_dir']).mkdir(parents=True, exist_ok=True)
+        with ExitStack() as cleanup:
+            frozen = stage_snapshot(cleanup, source, context['artifacts_dir'], 'orbit-source-', 'candidate',
+                extra_files={'_orbit_harnessgrad.py': Path(__file__).with_name('candidate.py').read_bytes(),
+                             '_orbit_harnessgrad_config.json': config.encode()})
+            digest = source_digest(frozen)
+            cleanup.pop_all()
+        return {'source': str(frozen), 'digest': digest, 'feedback': TRACE_PATH,
             'command': [self.options.get('python', 'python3'), '/orbit-candidate/_orbit_harnessgrad.py'],
             'env': env, 'passEnv': pass_env, 'mounts': self.options.get('mounts', [])}
 
@@ -155,8 +156,9 @@ class HarnessGradProvider:
         intent = self._intent(candidate, task_ids, trials, context, workload=workload)
         benchmark = self.options['benchmark']
         if self.binding.harness is None:
-            method = {'name': 'candidate', 'agent': 'external', 'candidate': self._candidate(candidate, context)}
+            method = {'name': 'candidate', 'agent': 'external'}
             body = evaluation_request(benchmark, method, task_ids, catalog=native, repetitions=trials)
+            body['methods'][0]['candidate'] = self._candidate(candidate, context)
         else:
             body = self.binding.request(self.client, benchmark, native, task_ids,
                                         candidate['digest'], source=candidate['source'], repetitions=trials)

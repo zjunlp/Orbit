@@ -254,7 +254,13 @@ it.each(["cancelled", "failed"] as const)(
     f.finishVerify(f.store.getTrial(first.id)?.verifyRunId ?? null);
     await expect.poll(() => f.store.getTrial(first.id)?.state).toBe("done");
     expect(f.store.trials(f.job.id).slice(1)).toEqual(before.slice(1));
-    expect(f.store.getTrial(first.id)?.history).toHaveLength(1);
+    const rescored = f.store.getTrial(first.id);
+    expect(rescored?.history).toHaveLength(1);
+    expect(f.bench.move([solve.id], "archive").runs).toEqual([
+      solve.id,
+      rescored?.verifyRunId,
+      pending,
+    ]);
   },
 );
 
@@ -327,6 +333,12 @@ it.each(["final", "progress", "other attempt"] as const)(
 it("adopts a persisted batch Run after a crash before trial links were written", async () => {
   const f = fixture();
   f.store.putRun(f.solve);
+  f.store.putRun({
+    ...f.solve,
+    id: "other-attempt",
+    spec: { ...f.solve.spec, params: { batchDigest: "other" } },
+  });
+  const pages = vi.spyOn(f.runs, "storeList");
   const adapter = vi.spyOn(AdapterClient.prototype, "solve");
   f.bench.start();
   await expect
@@ -335,6 +347,22 @@ it("adopts a persisted batch Run after a crash before trial links were written",
   expect(f.store.trialsByRun(f.solve.id, "solve")).toHaveLength(3);
   expect(f.submit).not.toHaveBeenCalled();
   expect(adapter).not.toHaveBeenCalled();
+  expect(pages).not.toHaveBeenCalled();
+});
+
+it("refuses duplicate fixed batch claims even when one already ended", async () => {
+  const f = fixture();
+  f.store.putRun({ ...f.solve, id: "earlier", state: "succeeded", cleanup: "done", endedAt: f.at });
+  f.store.putRun(f.solve);
+  f.bench.start();
+  await expect.poll(() => f.store.trials(f.job.id).every((t) => t.state === "done")).toBe(true);
+  for (const trial of f.store.trials(f.job.id)) {
+    expect(trial.solveRunId).toBeNull();
+    expect(trial.outcome?.issues.join(" ")).toContain(
+      "multiple runs claim one fixed batch attempt",
+    );
+  }
+  expect(f.submit).not.toHaveBeenCalled();
 });
 
 it("stops an unlinked batch Run of a job cancelled before a restart", async () => {
@@ -438,6 +466,45 @@ it.each([false, true])(
     f.bench.stop();
   },
 );
+
+it.each(["change", "restart"])("publishes one repair for a shared Run on %s", (source) => {
+  const f = fixture();
+  const run = { ...f.solve, state: "cancelled" as const, cleanup: "done" as const, endedAt: f.at };
+  f.store.putJob({
+    ...f.job,
+    state: "cancelled",
+    endedAt: f.at,
+    reportDue: { reason: "cancelled" },
+  });
+  for (const t of f.trials)
+    f.store.putTrial({
+      ...t,
+      state: "done",
+      solveRunId: run.id,
+      endedAt: f.at,
+      outcome: {
+        execution: "cancelled",
+        evaluation: "unknown",
+        score: null,
+        maxScore: 1,
+        issues: [],
+        cleanup: "pending",
+        review: null,
+      },
+    });
+  f.store.putRun(run);
+  const lists = vi.spyOn(f.store, "trials");
+  if (source === "restart") f.bench.start();
+  else f.runs.emit("change", { run });
+  expect(lists).toHaveBeenCalledTimes(1);
+  expect(f.store.pendingTrialCleanup()).toEqual([]);
+  expect(f.store.latestReport(f.job.id)).toMatchObject({
+    revision: 1,
+    reason: "cancelled",
+    deliverable: true,
+  });
+  f.bench.stop();
+});
 
 it("keeps shared cleanup pending when cancellation races with Run submission", async () => {
   const f = pendingBatch();
@@ -607,8 +674,8 @@ it("does not replace a valid completed episode merely because its shared Run lat
   expect(() =>
     planConsolidation({
       ...input,
-      target: { job: f.job, trials: target, summary: [] },
-      donors: [{ job, trials: donor, summary: [] }],
+      target: { job: f.job, trials: target },
+      donors: [{ job, trials: donor }],
       flags: { sources: ["retry"], replaceFailed: true },
     }),
   ).toThrow(/refusing to replace valid trial/);
@@ -620,8 +687,8 @@ it("does not replace a valid completed episode merely because its shared Run lat
   }));
   const pruned = planConsolidation({
     ...input,
-    target: { job: f.job, trials: validTarget, summary: [] },
-    donors: [{ job, trials: invalidDonor, summary: [] }],
+    target: { job: f.job, trials: validTarget },
+    donors: [{ job, trials: invalidDonor }],
     flags: { sources: ["retry"], pruneInvalid: true },
   });
   expect(pruned.adopted).toEqual([]);
@@ -635,8 +702,8 @@ it("does not replace a valid completed episode merely because its shared Run lat
   expect(() =>
     planConsolidation({
       ...input,
-      target: { job: f.job, trials: target, summary: [] },
-      donors: [{ job, trials: mixedDonor, summary: [] }],
+      target: { job: f.job, trials: target },
+      donors: [{ job, trials: mixedDonor }],
       flags: { sources: ["retry"], pruneInvalid: true },
     }),
   ).toThrow(/prune only part of shared Solve/);
@@ -644,7 +711,7 @@ it("does not replace a valid completed episode merely because its shared Run lat
   expect(() =>
     planConsolidation({
       ...input,
-      target: { job: f.job, trials: target, summary: [] },
+      target: { job: f.job, trials: target },
       donors: [],
       flags: { sources: [], pruneInvalid: true },
     }),
@@ -680,8 +747,8 @@ it("retains previous shared solve evidence and ownership when batch retries are 
   const job = { ...f.job, id: "retry" };
   assignSolveBatches(job, donor);
   const planned = planConsolidation({
-    target: { job: f.job, trials: target, summary: [] },
-    donors: [{ job, trials: donor, summary: [] }],
+    target: { job: f.job, trials: target },
+    donors: [{ job, trials: donor }],
     oldRuns: new Map([
       ["shared", { ...f.solve, state: "failed" as const }],
       ["retry-run", { ...f.solve, id: "retry-run", state: "succeeded" as const }],

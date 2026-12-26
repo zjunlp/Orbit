@@ -91,11 +91,13 @@ describe("docker shim", () => {
       cfg,
     );
     const label = out.indexOf("--label");
-    expect(out.slice(label, label + 4)).toEqual([
+    expect(out.slice(label, label + 6)).toEqual([
       "--label",
       "orbit.parent=r1",
       "--label",
       "orbit.home=abc",
+      "--label",
+      "orbit.run=",
     ]);
     expect(out).toContain('"device=GPU-1"');
     expect(out).not.toContain("all");
@@ -510,6 +512,11 @@ process.stdin.on("data", (c) => (input += c));
 process.stdin.on("end", () => {
   const req = JSON.parse(input);
   const mode = req.benchmark.config.mode;
+  if (mode === "storage") {
+    const id = String(process.env.ORBIT_MANIFEST_DATA_ID);
+    const title = process.env.ORBIT_MANIFEST_DATA ?? null;
+    return console.log(JSON.stringify({ tasks: [{ id, title, supported: true, reason: null }] }));
+  }
   if (mode === "fail") { console.error("no tasks here"); process.exit(3); }
   if (mode === "garbage") return console.log("not json");
   if (mode === "sleep") return setTimeout(() => {}, 10000);
@@ -543,6 +550,17 @@ process.stdin.on("end", () => {
     staging: tmp,
     hostNetwork: false,
   };
+
+  it("passes the daemon's disk binding only to its built-in manifest adapter", async () => {
+    const paths = { data: tmp, openedData: { data: "1:2" } };
+    const input = bench({ mode: "storage" });
+    for (const adapter of [input.adapter, "harbor", "asi", "manifest"]) {
+      const c = new AdapterClient({ ...input, adapter }, [script], undefined, paths);
+      expect((await c.tasks()).tasks[0]).toMatchObject(
+        adapter === "manifest" ? { id: "1:2", title: tmp } : { id: "undefined", title: null },
+      );
+    }
+  });
 
   it("runs each op with the request on stdin and validates the reply", async () => {
     const c = new AdapterClient(bench(), undefined);

@@ -81,17 +81,63 @@ export function changedRows(
   target: string | undefined,
   change: string,
 ): BenchCompare["rows"] {
-  const pairedIds = c.stats[metric.name]?.pairedTaskIds;
+  if (change === "all" || !base || !target) return c.rows;
+  const ids = c.stats[metric.name]?.pairedTaskIds;
+  const pairedIds = ids && new Set(ids);
   return c.rows.filter(
     (row) =>
-      change === "all" ||
       comparisonChange(
-        base ? row.values[metric.name]?.[base] : null,
-        target ? row.values[metric.name]?.[target] : null,
+        row.values[metric.name]?.[base],
+        row.values[metric.name]?.[target],
         metric.higherIsBetter,
-        !pairedIds || pairedIds.includes(row.task),
+        !pairedIds || pairedIds.has(row.task),
       ) === change,
   );
+}
+
+type Column = BenchCompare["columns"][number];
+
+// Display keys can change when an evaluation with the same name leaves the comparison.
+export function comparisonPair(columns: Column[], query: URLSearchParams) {
+  const resolve = (side: "baseline" | "target") => {
+    const key = query.get(side);
+    if (key) return columns.find((column) => column.key === key);
+    const id = query.get(`${side}Job`);
+    const method = query.get(`${side}Method`);
+    if (id === null && method === null) return null;
+    return columns.find((column) => column.jobId === id && column.method === method);
+  };
+  const baseline = resolve("baseline");
+  const target = resolve("target");
+  if (baseline === undefined || target === undefined || (baseline && baseline === target)) {
+    return null;
+  }
+  return availablePair(columns, baseline, target);
+}
+
+export function availablePair(columns: Column[], baseline?: Column | null, target?: Column | null) {
+  const first =
+    baseline && columns.includes(baseline)
+      ? baseline
+      : (columns.find((column) => column !== target) ?? columns[0]);
+  const second =
+    target && columns.includes(target) && target !== first
+      ? target
+      : columns.find((column) => column !== first);
+  return { baseline: first, target: second };
+}
+
+export function pairQuery(baseline?: Column, target?: Column) {
+  return {
+    baseline: null,
+    target: null,
+    baselineJob: baseline?.jobId ?? null,
+    baselineMethod: baseline?.method ?? null,
+    targetJob: target?.jobId ?? null,
+    targetMethod: target?.method ?? null,
+    ...(!target && { change: null }),
+    page: null,
+  };
 }
 
 export function withBaseline(
@@ -114,16 +160,17 @@ export function withBaseline(
     const { mismatch } = comparisonMetric(jobs, metric, columns);
     if (!rebase && !mismatch) continue;
     changed = true;
-    const means = (key: string) =>
-      new Map(
-        comparison.rows.flatMap((row) => {
-          const value = row.values[metric.name]?.[key];
-          return value == null ||
-            (previous.pairedTaskIds && !previous.pairedTaskIds.includes(row.task))
-            ? []
-            : [[row.task, { mean: value }] as const];
-        }),
-      );
+    const pairedIds = previous.pairedTaskIds && new Set(previous.pairedTaskIds);
+    const means = (key: string) => {
+      const values = new Map<string, { mean: number }>();
+      for (const row of comparison.rows) {
+        const value = row.values[metric.name]?.[key];
+        if (value != null && (!pairedIds || pairedIds.has(row.task))) {
+          values.set(row.task, { mean: value });
+        }
+      }
+      return values;
+    };
     const base = mismatch ? null : means(baseline);
     stats[metric.name] = {
       ...previous,

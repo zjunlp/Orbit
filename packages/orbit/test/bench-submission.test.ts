@@ -601,7 +601,7 @@ it("enforces the persistent unique index after migrating an existing database", 
   await f.stop();
   const old = new DatabaseSync(f.paths.db);
   old.exec(
-    "DROP INDEX bench_jobs_created; DROP INDEX runs_submission; DROP INDEX bench_jobs_submission; PRAGMA user_version = 11;",
+    "DROP TABLE storage_root; DROP INDEX runs_pending_cleanup; DROP INDEX bench_jobs_created; DROP INDEX runs_submission; DROP INDEX bench_jobs_submission; PRAGMA user_version = 11;",
   );
   old.close();
   const restarted = await f.boot();
@@ -902,8 +902,11 @@ it.each(["running", "cancelled"] as const)(
       endedAt: null,
     });
     f.store.putRun(unlinked);
-    const cancel = vi.spyOn(f.bench, "cancel");
-    await f.bench.enforceCalibrationBudgets();
+    // The submission fixture stops its service. Recovery runs on a fresh one before start().
+    const recovery = new BenchService(f);
+    cleanups.push(() => recovery.stop());
+    const cancel = vi.spyOn(recovery, "cancel");
+    await recovery.enforceCalibrationBudgets();
     expect(cancel).toHaveBeenCalledWith(historical.id);
     expect(f.store.getJob(historical.id)?.state).toBe("cancelled");
     expect(f.runs.get(unlinked.id)).toMatchObject({

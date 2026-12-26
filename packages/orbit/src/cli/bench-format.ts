@@ -2,14 +2,16 @@ import {
   type BenchCompare,
   type BenchCoverage,
   type BenchJobDetail,
-  type BenchJobList,
+  type BenchJobSummaryList,
   type Benchmark,
   type BenchReport,
   type BenchResources,
   type BenchTask,
   type BenchUsage,
+  formatCalibration,
   type MethodSummary,
   type MetricSpec,
+  type ReportEntry,
   sampleLabel,
 } from "../contracts/index.ts";
 import {
@@ -22,7 +24,7 @@ import {
 } from "../contracts/metrics.ts";
 import { formatTokens, formatTokenUsage, compactTable as table } from "./format.ts";
 
-export type Job = BenchJobList["jobs"][number];
+export type Job = BenchJobSummaryList["jobs"][number];
 
 /** `72.5% ±3.2`: a metric's mean with the half width of its 95% CI. */
 export const statText = (s: MethodSummary["metrics"][string] | undefined, m: MetricSpec) =>
@@ -37,6 +39,31 @@ export function summaryLine(s: MethodSummary, m: MetricSpec): string {
     .filter(Boolean)
     .join(", ");
   return `${s.method} ${statText(s.metrics[m.name], m)} (${s.valid}/${s.trials} valid${bad ? `; ${bad}` : ""})`;
+}
+
+function officialResults(summary: MethodSummary[], metrics: MetricSpec[]): string {
+  return summary
+    .map((s) => {
+      const o = s.official;
+      if (!o) return `${s.method} -`;
+      const m = metrics.find((x) => x.name === o.metric);
+      return `${s.method} ${o.value === null ? "-" : m ? fmtMetric(o.value, m) : String(o.value)} (${formatOfficialCoverage(o, s.trials)})`;
+    })
+    .join(" · ");
+}
+
+export function formatEvaluation(
+  result: Pick<ReportEntry, "evaluation" | "failure"> | null,
+): string {
+  if (!result) return "-";
+  return result.evaluation + (result.failure ? ` (${result.failure})` : "");
+}
+
+export function formatWaitSummary({ job, summary }: BenchJobDetail): string {
+  const metrics = resolveMetrics(job.metrics);
+  if (job.official) return `Official · ${job.official.name} · ${officialResults(summary, metrics)}`;
+  const m = primaryMetric(metrics);
+  return `Orbit ${m.label} (task mean) · ${summary.map((s) => summaryLine(s, m)).join(" · ")}`;
 }
 
 export function formatBenchmarks(bs: Benchmark[]): string {
@@ -88,21 +115,32 @@ export function formatCoverage(c: BenchCoverage, all: boolean): string {
   ].join("\n");
 }
 
-export function formatJobs(jobs: Job[]): string {
-  if (jobs.length === 0) return "no bench jobs";
-  const rows = [["ID", "STATE", "BENCHMARK", "NAME", "METRIC", "METHODS"]];
-  for (const j of jobs) {
-    const m = primaryMetric(resolveMetrics(j.metrics));
-    rows.push([
-      j.id,
-      j.state,
-      j.spec.benchmark,
-      j.spec.name ?? "-",
-      m.label,
-      j.summary.map((s) => summaryLine(s, m)).join(" | "),
-    ]);
-  }
-  return table(rows);
+function jobProgress(state: Job["state"], summary: MethodSummary[]) {
+  const pending = summary.some((s) => s.pending > 0);
+  const label =
+    pending && state !== "running"
+      ? state === "cancelled"
+        ? "cancelled (pending)"
+        : "verifying"
+      : state;
+  return { label, pending };
+}
+
+export function jobRow(j: Job) {
+  const m = primaryMetric(resolveMetrics(j.metrics));
+  return [
+    j.id,
+    jobProgress(j.state, j.summary).label,
+    j.spec.benchmark,
+    j.spec.name ?? "-",
+    m.label,
+    j.summary.map((s) => summaryLine(s, m)).join(" | "),
+  ];
+}
+
+export function formatJobRows(rows: string[][]): string {
+  if (!rows.length) return "no bench jobs";
+  return table([["ID", "STATE", "BENCHMARK", "NAME", "METRIC", "METHODS"], ...rows]);
 }
 
 export function formatReport(r: BenchReport): string {
@@ -157,19 +195,21 @@ export function formatReport(r: BenchReport): string {
         "SCORING",
         "CLEANUP",
         "SOLVE",
+        "VERIFY",
         "TOKENS",
       ],
       ...r.methods.flatMap((m) =>
         m.entries.map((e) => [
           m.method,
           e.sample,
-          e.evaluation + (e.failure ? ` (${e.failure})` : ""),
+          formatEvaluation(e),
           v(e.value),
           e.trial,
           String(e.attempt ?? "-"),
           String(e.scoring ?? "-"),
           e.cleanup ?? "-",
           e.solveRunId ?? "-",
+          e.verifyRunId ?? "-",
           formatTokens(e.tokens, true),
         ]),
       ),
@@ -178,12 +218,22 @@ export function formatReport(r: BenchReport): string {
   return lines.join("\n");
 }
 
+function calibrationLines({ job, calibration }: BenchJobDetail): string[] {
+  if (!calibration) return [];
+  const state = job.state === "cancelled" ? job.state : calibration.phase;
+  if (state === "done") return [formatCalibration(calibration)];
+  const label = calibration.mode === "policy" ? "Policy integration" : "Calibration";
+  return [`${label}: ${state}`];
+}
+
 export function formatJob(d: BenchJobDetail): string {
   const { job } = d;
+  const { label, pending } = jobProgress(job.state, d.summary);
   const metrics = resolveMetrics(job.metrics);
   const lines = [
-    `${job.id}  ${job.state}  ${job.spec.benchmark}${job.spec.name ? `  (${job.spec.name})` : ""}`,
+    `${job.id}  ${label}  ${job.spec.benchmark}${job.spec.name ? `  (${job.spec.name})` : ""}`,
     ...(job.policyWarnings ?? []).map((warning) => `Warning: ${warning}`),
+    ...calibrationLines(d),
     ...(job.source
       ? [
           `benchmark at ${job.source.describe ?? job.source.commit.slice(0, 12)}${job.source.dirty && !job.source.describe?.endsWith("-dirty") ? " (dirty)" : ""}`,
@@ -197,10 +247,16 @@ export function formatJob(d: BenchJobDetail): string {
       : []),
     "",
     table([
-      ["METHOD", "VALID", ...metrics.map((m) => m.label.toUpperCase())],
+      [
+        "METHOD",
+        "VALID",
+        ...(pending ? ["PENDING"] : []),
+        ...metrics.map((m) => m.label.toUpperCase()),
+      ],
       ...d.summary.map((s) => [
         s.method,
         `${s.valid}/${s.trials}`,
+        ...(pending ? [String(s.pending)] : []),
         ...metrics.map((m) => statText(s.metrics[m.name], m)),
       ]),
     ]),
@@ -208,14 +264,7 @@ export function formatJob(d: BenchJobDetail): string {
     ...(job.official
       ? [
           `Official (${job.official.name}${job.official.version ? ` ${job.official.version}` : ""}; errors ${job.official.errors === "fail" ? "count as failures" : "excluded"}, mean over ${job.official.unit}s): ` +
-            d.summary
-              .map((s) => {
-                const o = s.official;
-                if (!o) return `${s.method} -`;
-                const m = metrics.find((x) => x.name === o.metric);
-                return `${s.method} ${o.value === null ? "-" : m ? fmtMetric(o.value, m) : String(o.value)} (${formatOfficialCoverage(o, s.trials)})`;
-              })
-              .join(" · "),
+            officialResults(d.summary, metrics),
         ]
       : []),
     "",
@@ -223,19 +272,20 @@ export function formatJob(d: BenchJobDetail): string {
   const rows = [["TASK", "METHOD", "SEED", "STATE", "EVAL", "SCORE", "SOLVE", "VERIFY", "ISSUES"]];
   for (const t of d.trials) {
     const o = t.outcome;
+    const issues = o?.issues ?? t.issues;
     rows.push([
       t.task,
       t.method,
       sampleLabel(t),
       t.state,
-      o?.evaluation ?? "-",
+      formatEvaluation(o),
       (o?.score == null ? "-" : `${o.score}/${o.maxScore}`) +
         (t.history.length
           ? ` (was ${t.history.map((h) => (h.automaticRetry ? "invalid, retried automatically" : (h.outcome.score ?? h.outcome.evaluation))).join(", ")})`
           : ""),
       t.solveRunId ?? "-",
       t.verifyRunId ?? "-",
-      (o?.issues ?? t.issues).join("; "),
+      (o && o.cleanup !== "done" ? [`cleanup ${o.cleanup}`, ...issues] : issues).join("; "),
     ]);
   }
   return [...lines, table(rows)].join("\n");
@@ -257,7 +307,8 @@ export function formatRegistrationResources(file: BenchResources | null | undefi
 export const gb = (v: number | null | undefined) => (v == null ? "-" : String(v));
 
 export function formatUsageTable(u: BenchUsage): string {
-  if (u.rows.length === 0) return "no finished solve runs";
+  if (u.rows.length === 0)
+    return "No sizing data. Choose a job with a finished Agent solve. Empty and oracle controls are excluded.";
   const rows = [
     [
       "TASK",
@@ -344,8 +395,9 @@ export function formatCompare(c: BenchCompare, metric?: string): string {
     ...c.columns.map(({ key, jobId }) => statText(col(key)?.all ?? undefined, forJob(jobId))),
   ]);
   if (!reason) {
+    const tasks = (n: number) => `${n} task${n === 1 ? "" : "s"}`;
     rows.push([
-      `mean (paired, ${st?.pairedTasks ?? 0} tasks)`,
+      `mean (paired, ${tasks(st?.pairedTasks ?? 0)})`,
       ...keys.map((k) => statText(col(k)?.paired ?? undefined, m)),
     ]);
     rows.push([
@@ -354,20 +406,19 @@ export function formatCompare(c: BenchCompare, metric?: string): string {
         const d = col(k)?.diff;
         if (i === 0 || !d) return i === 0 ? "" : "-";
         const ci = fmtCi(d, m);
-        return `${fmtMetric(d.mean, m, true)}${ci ? ` ${ci}` : ""}`;
+        const count = d.tasks === st?.pairedTasks ? "" : ` (${tasks(d.tasks)})`;
+        return `${fmtMetric(d.mean, m, true)}${ci ? ` ${ci}` : ""}${count}`;
       }),
     ]);
   }
-  rows.push([
-    "tokens (all solve attempts)",
-    ...c.columns.map((column) => formatTokenUsage(column.tokenUsage)),
-  ]);
   const others = c.metrics.filter((x) => x.name !== m.name).map((x) => x.name);
   return [
     table(rows),
     reason
       ? `No paired result. ${reason}`
-      : "± is the 95% CI clustered by task; Δ is the mean per-task difference on tasks both columns have.",
+      : "Paired means use tasks shared by all columns. Δ averages per-task differences from the first column. ± is the 95% CI clustered by task.",
     ...(others.length ? [`other metrics: ${others.join(", ")} (--metric <name>)`] : []),
+    "tokens (all solve attempts)",
+    ...c.columns.map(({ key, tokenUsage }) => `  ${key}  ${formatTokenUsage(tokenUsage)}`),
   ].join("\n");
 }

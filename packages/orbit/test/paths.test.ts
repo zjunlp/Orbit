@@ -3,14 +3,35 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { orbitPaths, readConfig, runDirs, writeConfig } from "../src/config/paths.ts";
+import { daemonPaths, orbitPaths, readConfig, runDirs, writeConfig } from "../src/config/paths.ts";
 import { Folder, inFolder } from "../src/contracts/index.ts";
 import { processEnv, spawnProcess } from "../src/executor/process/group.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orbit-paths-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
+it.each(["-1", "+80", "port", "1.2", "65536", "2e3", " "])(
+  "rejects invalid ORBIT_PORT %s before initializing state",
+  (value) => {
+    expect(() => orbitPaths({ ORBIT_HOME: home, ORBIT_PORT: value })).toThrow(/ORBIT_PORT/);
+  },
+);
+
+it("allows an ephemeral port for isolated daemons", () => {
+  expect(orbitPaths({ ORBIT_HOME: home, ORBIT_PORT: "0" })).toMatchObject({
+    port: 0,
+    portSet: true,
+  });
+});
+
 describe("data directory", () => {
+  it("requires an explicit state path for an unexpanded home variable", () => {
+    expect(() => orbitPaths({ ORBIT_HOME: "~/.orbit", HOME: home })).toThrow(/ORBIT_HOME.*\$HOME/);
+    expect(daemonPaths({ ORBIT_HOME: "./~/.orbit", HOME: home }).home).toBe(
+      join(process.cwd(), "~", ".orbit"),
+    );
+  });
+
   it("anchors a relative home before a process changes working directory", async () => {
     const root = join(home, "relative home");
     const paths = orbitPaths({ ORBIT_HOME: relative(process.cwd(), root) });

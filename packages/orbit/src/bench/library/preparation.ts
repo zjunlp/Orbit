@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { OrbitPaths } from "../../config/paths.ts";
+import { checkDownloadDirectory, type OrbitPaths } from "../../config/paths.ts";
 import {
   type Benchmark,
   BenchmarkInput,
@@ -18,23 +18,30 @@ import {
   TERMINAL_STATES,
 } from "../../contracts/index.ts";
 import { NotFoundError, UserError } from "../../lib/errors.ts";
-import { newId } from "../../lib/ids.ts";
+import { BENCHMARK_PREPARATION_GROUP as GROUP } from "../../lib/ids.ts";
 import { writePrivateJson } from "../../lib/private-json.ts";
-import { ensurePrivateDir } from "../../lib/safe-fs.ts";
 import type { RunService } from "../../runs/service.ts";
 import type { Store } from "../../store/index.ts";
 import type { DatasetRegistry } from "../../workspace/datasets.ts";
 import { matchesListing } from "./benchmarks/index.ts";
-import { preparationIntegrations, previewImport, resolvePreparation } from "./preparation-plan.ts";
+import { checkDestination, destinationGuard } from "./download-path.ts";
+import {
+  preparationIntegrations,
+  previewImport,
+  resolvePreparation,
+  savedPlanFile,
+} from "./preparation-plan.ts";
 import {
   assertOutsideBundle,
-  preparationBundle,
+  preparationAsset,
   preparationDefinition,
   preparationRecipes,
 } from "./preparation-recipes.ts";
+import { PreparationPlan } from "./preparation-worker.ts";
+import { RunRegistration, registrationError } from "./registration.ts";
 
-const GROUP = "benchmark-preparation";
 const EVENT = "benchmark_preparation";
+type Outcome = Omit<PreparationStatus, "run" | "family">;
 interface Deps {
   paths: OrbitPaths;
   runs: RunService;
@@ -52,20 +59,14 @@ interface Deps {
 /** Preparation uses Run scheduling, logs, cancellation and recovery; registration stays in the daemon. */
 export class BenchmarkPreparation {
   private readonly deps: Deps;
-  private readonly finishing = new Map<string, Promise<void>>();
-  private submitting = false;
-  private stopped = false;
+  private readonly registration: RunRegistration<Outcome>;
 
   constructor(deps: Deps) {
     this.deps = deps;
-    deps.runs.on("change", ({ run }) => {
-      if (
-        !this.stopped &&
-        run.spec.group === GROUP &&
-        run.state === "succeeded" &&
-        run.cleanup === "done"
-      )
-        void this.finish(run);
+    this.registration = new RunRegistration(deps, {
+      group: GROUP,
+      event: EVENT,
+      register: (run, current) => this.registerResult(run, current),
     });
   }
 
@@ -86,11 +87,9 @@ export class BenchmarkPreparation {
     if (!recipe) throw new NotFoundError(`Unknown supported benchmark: ${family}`);
     const path = preparationDefinition(family).guide;
     if (path) {
-      const bundle = realpathSync(preparationBundle());
       try {
-        const file = realpathSync(join(bundle, path));
-        const info = statSync(file);
-        if (file.startsWith(`${bundle}/`) && info.isFile() && info.size <= 512 * 1024)
+        const file = preparationAsset(path);
+        if (statSync(file).size <= 512 * 1024)
           return PreparationGuide.parse({
             family,
             name: recipe.name,
@@ -105,13 +104,11 @@ export class BenchmarkPreparation {
   }
 
   recover(): void {
-    this.stopped = false;
-    for (const run of this.deps.store.listRuns({ group: GROUP, limit: 10000 }))
-      if (run.state === "succeeded" && run.cleanup === "done") void this.finish(run);
+    this.registration.recover();
   }
 
   stop(): void {
-    this.stopped = true;
+    this.registration.stop();
   }
 
   private resolve(family: string, value: unknown) {
@@ -152,25 +149,12 @@ export class BenchmarkPreparation {
       throw new UserError(
         "This daemon cannot launch resource preparation; restart it with the installed Orbit CLI.",
       );
-    if (this.submitting) throw new UserError("Another preparation is being submitted; try again.");
-    this.submitting = true;
-    try {
-      const { directory } = preview;
-      assertOutsideBundle(directory);
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      const canonical = realpathSync(directory);
-      if (
-        this.deps.store
-          .listRuns({ group: GROUP, limit: 10000 })
-          .some(
-            (r) =>
-              (!TERMINAL_STATES.includes(r.state) || r.cleanup === "pending") &&
-              r.spec.tags.preparationDirectory === canonical,
-          )
-      )
-        throw new UserError(
-          "Preparation is already running in this directory; inspect or cancel that run first.",
-        );
+    const { directory } = preview;
+    await this.deps.runs.requireSubmissionStorage();
+    assertOutsideBundle(directory);
+    const canonical = checkDownloadDirectory(this.deps.paths, directory, "preparations");
+    return this.registration.submit(canonical, () => {
+      mkdirSync(canonical, { recursive: true, mode: 0o700 });
       const marker = join(canonical, ".orbit-preparation.json");
       if (existsSync(marker)) {
         if (JSON.parse(readFileSync(marker, "utf8")).family !== family)
@@ -184,46 +168,44 @@ export class BenchmarkPreparation {
           );
         writePrivateJson(marker, { family });
       }
-      ensurePrivateDir(this.deps.paths.bench);
-      const plan = join(this.deps.paths.bench, `preparation-${newId()}.json`);
-      writePrivateJson(plan, { family, directory: canonical, input });
-      return await this.deps.runs.submit({
-        backend: "process",
-        command: [...this.deps.self, "__prepare", plan],
-        snapshot: false,
-        cwd: canonical,
-        name: fitRunName(`Prepare ${recipe.name}`),
-        group: GROUP,
-        resources: { cpus: 2, memGB: 4, gpus: 0, node: this.deps.runs.nodeName },
-        timeoutMin: 1440,
-        tags: {
-          preparationFamily: family,
-          preparationDirectory: canonical,
-          preparationIntegration: preview.integration,
+      return this.deps.runs.submit(
+        {
+          backend: "process",
+          command: [...this.deps.self, "__prepare"],
+          snapshot: false,
+          cwd: canonical,
+          name: fitRunName(`Prepare ${recipe.name}`),
+          group: GROUP,
+          resources: { cpus: 2, memGB: 4, gpus: 0, node: this.deps.runs.nodeName },
+          timeoutMin: 1440,
+          tags: {
+            preparationFamily: family,
+            preparationDirectory: canonical,
+            preparationIntegration: preview.integration,
+          },
+          env: input.proxy
+            ? { http_proxy: input.proxy, https_proxy: input.proxy, no_proxy: "localhost,127.0.0.1" }
+            : {},
+          passEnv: input.tokenEnv ? [input.tokenEnv] : [],
         },
-        env: input.proxy
-          ? { http_proxy: input.proxy, https_proxy: input.proxy, no_proxy: "localhost,127.0.0.1" }
-          : {},
-        passEnv: input.tokenEnv ? [input.tokenEnv] : [],
-      });
-    } finally {
-      this.submitting = false;
-    }
-  }
-
-  private outcome(id: string): Omit<PreparationStatus, "run" | "family"> | undefined {
-    const event = this.deps.store.events(id).findLast((e) => e.kind === EVENT);
-    return event
-      ? (JSON.parse(event.message) as Omit<PreparationStatus, "run" | "family">)
-      : undefined;
+        {
+          processPlan: {
+            family,
+            directory: canonical,
+            destinationGuard: destinationGuard(canonical),
+            input,
+          },
+        },
+      );
+    });
   }
 
   async status(id: string): Promise<PreparationStatus> {
     const run = this.deps.store.getRun(id);
     if (!run || run.spec.group !== GROUP)
       throw new NotFoundError(`Preparation run not found: ${id}`);
-    if (run.state === "succeeded" && run.cleanup === "done") await this.finish(run);
-    const errorFile = join(this.deps.runs.dirs(run.id).output, "preparation-error.json");
+    const outcome = await this.registration.outcome(run);
+    const errorFile = join(this.deps.runs.recordDirs(run.id).output, "preparation-error.json");
     let error = run.reason;
     if (run.state === "failed" && existsSync(errorFile)) {
       try {
@@ -232,16 +214,15 @@ export class BenchmarkPreparation {
         /* Interrupted error write: keep the run reason. */
       }
     }
-    const planFile = run.spec.command.at(-1);
-    const input =
-      planFile?.startsWith(`${this.deps.paths.bench}/preparation-`) && existsSync(planFile)
-        ? PreparationInput.parse(JSON.parse(readFileSync(planFile, "utf8")).input)
-        : undefined;
+    const planFile = savedPlanFile(this.deps.paths, run, "preparation");
+    const input = planFile
+      ? PreparationInput.parse(JSON.parse(readFileSync(planFile, "utf8")).input)
+      : undefined;
     return {
       run,
       input,
       family: run.spec.tags.preparationFamily ?? "",
-      ...(this.outcome(id) ?? {
+      ...(outcome ?? {
         state:
           run.state === "cancelled"
             ? "cancelled"
@@ -255,24 +236,15 @@ export class BenchmarkPreparation {
     };
   }
 
-  private finish(run: Run): Promise<void> {
-    const current = this.finishing.get(run.id);
-    if (current) return current;
-    if (this.outcome(run.id)) return Promise.resolve();
-    const promise = this.registerResult(run).finally(() => this.finishing.delete(run.id));
-    this.finishing.set(run.id, promise);
-    return promise;
-  }
-
-  private async registerResult(run: Run): Promise<void> {
-    const outcome: Omit<PreparationStatus, "run" | "family"> = {
+  private async registerResult(run: Run, current: () => boolean): Promise<Outcome | undefined> {
+    const outcome: Outcome = {
       state: "needs_input",
       registrations: [],
       resources: {},
       pending: [],
     };
     try {
-      const resultFile = join(this.deps.runs.dirs(run.id).output, "preparation.json");
+      const resultFile = join(this.deps.runs.recordDirs(run.id).output, "preparation.json");
       if (!existsSync(resultFile))
         throw new Error("Preparation ended without a resource manifest; inspect its run log.");
       const result = PreparedResources.parse(JSON.parse(readFileSync(resultFile, "utf8")));
@@ -280,15 +252,22 @@ export class BenchmarkPreparation {
       outcome.sourceRevisions = result.sourceRevisions;
       outcome.pending = result.pending;
       if (!result.pending.length) {
+        const planFile = savedPlanFile(this.deps.paths, run, "preparation");
+        const plan = planFile
+          ? PreparationPlan.parse(JSON.parse(readFileSync(planFile, "utf8")))
+          : undefined;
+        if (plan) checkDestination(plan.directory, plan.destinationGuard);
         const validated = [];
         for (const definition of result.definitions) {
           const checked = await this.deps.validate(definition);
+          if (!current()) return;
+          if (plan) checkDestination(plan.directory, plan.destinationGuard);
           const { preparationFamily: family, preparationIntegration: integration } = run.spec.tags;
           if (family && integration && !matchesListing(checked, family, integration))
             throw new UserError(`Adapter task listing does not match ${family}/${integration}.`);
           validated.push(checked);
         }
-        if (this.stopped) return;
+        this.deps.runs.recordDirs(run.id);
         // Precheck every name before changing any registration. Never replace a different setup.
         const names = new Set<string>();
         for (const { definition } of validated) {
@@ -301,10 +280,12 @@ export class BenchmarkPreparation {
               `Registration ${definition.name} already exists with different settings. Choose another name; the existing setup was kept.`,
             );
         }
+        const missing = [];
         for (const dataset of result.datasets) {
           if (!statSync(dataset.path, { throwIfNoEntry: false }))
             throw new Error(`Dataset path does not exist: ${dataset.path}`);
           const existing = this.deps.datasets.get(dataset.name);
+          if (!existing) missing.push(dataset);
           if (existing && existing.path !== dataset.path)
             throw new Error(
               `Dataset ${dataset.name} already points elsewhere; its existing path was kept.`,
@@ -326,7 +307,7 @@ export class BenchmarkPreparation {
             );
         }
         // No await between this final conflict check and commit: API requests cannot interleave.
-        for (const dataset of result.datasets) this.deps.datasets.put(dataset);
+        for (const dataset of missing) this.deps.datasets.put(dataset);
         for (const checked of validated)
           outcome.registrations.push(
             (
@@ -341,8 +322,8 @@ export class BenchmarkPreparation {
           );
       }
     } catch (e) {
-      outcome.pending.push((e as Error).message);
+      outcome.pending.push(registrationError(this.deps.paths, e));
     }
-    if (!this.stopped) this.deps.store.addEvent(run.id, EVENT, JSON.stringify(outcome));
+    return outcome;
   }
 }

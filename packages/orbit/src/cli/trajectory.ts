@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
@@ -8,7 +7,7 @@ import {
   EnvironmentKind,
   TrajectoryExportRequest,
 } from "../contracts/index.ts";
-import { collect } from "./options.ts";
+import { collect, integer, resolveCliPath } from "./options.ts";
 
 function summary(value: AtifTrajectory | null): string {
   if (!value) return "No agent trajectory recorded.";
@@ -28,7 +27,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
     .option(
       "--report <revision>",
       "with one --job: the solves that report revision adopted",
-      Number,
+      integer,
     )
     .option("--tasks-file <path>", "UTF-8 task IDs, one per line")
     .option("--method <name>", "filter method name (repeatable)", collect, [])
@@ -66,13 +65,14 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
         out: string;
         json?: boolean;
       }) => {
-        const tasks = opts.tasksFile
-          ? readFileSync(opts.tasksFile, "utf8")
-              .split(/\r?\n/)
-              .map((line) => line.trim())
-              .filter(Boolean)
-          : [];
-        if (opts.tasksFile && !tasks.length) throw new Error("tasks file is empty");
+        const tasks =
+          opts.tasksFile !== undefined
+            ? readFileSync(resolveCliPath(opts.tasksFile, "input"), "utf8")
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .filter(Boolean)
+            : [];
+        if (opts.tasksFile !== undefined && !tasks.length) throw new Error("tasks file is empty");
         const input = TrajectoryExportRequest.parse({
           runs: opts.run,
           trials: opts.trial,
@@ -86,7 +86,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
           reasoning: opts.reasoning,
           sensitiveText: opts.sensitiveText,
           ...(opts.include.length ? { include: opts.include } : {}),
-          out: resolve(opts.out),
+          out: resolveCliPath(opts.out),
         });
         const result = await (await client()).exportTrajectories(input);
         console.log(

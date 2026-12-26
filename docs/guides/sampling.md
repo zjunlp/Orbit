@@ -1,5 +1,9 @@
 # Resource sampling
 
+Check that `orbit config --help` lists `sampling` and `orbit --help` lists `samples`.
+If either is missing, use `orbit resources` for a current snapshot. The history and
+configuration steps below need a CLI and daemon that support sampling.
+
 Run `orbit config sampling` to see the file path and validate the settings for the next daemon start.
 On first start the daemon creates `$ORBIT_HOME/sampling.json` (normally
 `~/.orbit/sampling.json`) if missing. It keeps existing edits. To share a configuration across
@@ -37,15 +41,20 @@ adaptive admission or lifecycle event clocks.
 
 ## Read a Run
 
+Replace `RUN_ID` with the ID of a run from `orbit ps --all`.
+
 ```sh
-orbit samples "$run_id"
-orbit show "$run_id" --json
-orbit bench timeline "$job_id" --json
+orbit samples RUN_ID &&
+orbit show RUN_ID --json
 ```
 
 `orbit samples` prints a JSON array from the existing Run events (`resource_sample`).
-The Web Run **Events** tab shows the same records. `show` retains cumulative peaks and CPU
-averages. `bench timeline` derives stage durations from events independently of these samples.
+It reads through the last event present at the start of the request. Run the command again
+to include later windows. If a page fails, the command exits before printing the array.
+Run **Overview** shows the sample count. Use **View all events** to inspect the same records
+in chronological order, 50 per page. `show` retains cumulative peaks and CPU
+averages. For a benchmark evaluation, use its job ID with `orbit bench timeline JOB_ID --json`
+to read stage durations independently of these samples.
 
 - Windows carry Unix millisecond bounds `fromMs` and `toMs`. The node shares polling and
   window boundaries while at least one local Run is monitored. The first and last windows

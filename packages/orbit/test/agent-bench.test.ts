@@ -229,7 +229,7 @@ describe("placement of runs with an installed Agent", () => {
         auth: { get: () => ({ profile, secret: "s" }) },
         agents: { get: (n: string) => requireAgent(n), host: async () => null },
       },
-      resources: async () => ({
+      hardware: async () => ({
         node: "n",
         probedAt: "",
         gpus: [],

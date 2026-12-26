@@ -15,8 +15,7 @@ async function read(paths: OrbitPaths, input: ScheduleTraceRequest) {
     const trace = await scheduleTrace(input, {
       store,
       runs: {
-        storeList: (filter) => store.listRuns(filter),
-        events: (id) => store.events(id),
+        events: (id) => store.timingEvents(id),
         dirs: (id) => runDirs(paths, id),
       },
       recordsRead: () => store.db.exec("ROLLBACK"),

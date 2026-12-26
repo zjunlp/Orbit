@@ -1,7 +1,8 @@
 import type { BenchConsolidateResult } from "@zjunlp/orbit/contracts";
 import { useEffect, useId, useRef, useState } from "react";
-import { toast } from "../../components/ui.tsx";
+import { reportCleanup } from "../../components/CleanupNotice.tsx";
 import { api } from "../../lib/api.ts";
+import { removeRuns } from "../../lib/runs-store.ts";
 import {
   applyRequest,
   type MergeFields,
@@ -82,8 +83,12 @@ export function ConsolidateDialog({
     setError(null);
     try {
       const result = await api.benchConsolidate(id, applyRequest(id, typed, fields, preview));
-      toast(
-        `Merged ${result.adopted.length} trials, marked ${result.reclassified.length} invalid; ${result.leftovers.length} remaining cleanup items`,
+      if (result.removedRuns.length) removeRuns(result.removedRuns);
+      const count = result.adopted.length;
+      reportCleanup(
+        `Merged ${count} trial${count === 1 ? "" : "s"}, marked ${result.reclassified.length} invalid`,
+        result.leftovers,
+        id,
       );
       onMerged();
       onClose();

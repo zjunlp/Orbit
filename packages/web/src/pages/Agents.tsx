@@ -1,6 +1,6 @@
 // Agents (design §5): every harness Orbit can drive, what it can do (declared / wired into
 // containers / shown by a real run), its credentials and evidence, and which benchmark it can take.
-import { useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import {
   IconBot,
   IconChevron,
@@ -22,6 +22,7 @@ import {
 import { ago, dateTime, jobPath, runPath, trialPath } from "../lib/format.ts";
 import { overlayOpen, useHotkeys } from "../lib/hotkeys.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
+import { revealFocusedControl } from "../lib/scroll.ts";
 import { type Async, useAsync } from "../lib/use.ts";
 import "./hub.css";
 import "./agents.css";
@@ -133,7 +134,21 @@ function Credentials({ a }: { a: AgentCatalogEntry }) {
   const { failed, tested, supported } = credentialSummary(a);
   if (!a.profiles.length)
     return a.definition.auth.kinds.length ? (
-      <Link href="/settings">Add credentials</Link>
+      <button
+        type="button"
+        className="btn ghost sm"
+        onClick={({ currentTarget }) => {
+          setQuery({ open: a.definition.name });
+          requestAnimationFrame(() =>
+            currentTarget
+              .closest("article")
+              ?.querySelector<HTMLButtonElement>(".agent-add-profile button")
+              ?.focus(),
+          );
+        }}
+      >
+        Add credentials
+      </button>
     ) : (
       <span className="faint">No supported credential kinds</span>
     );
@@ -167,6 +182,11 @@ function Credentials({ a }: { a: AgentCatalogEntry }) {
 function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
   const loc = useLocation();
   const search = useRef<HTMLInputElement>(null);
+  const initialAgent = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    initialAgent.current?.focus({ preventScroll: true });
+    initialAgent.current?.closest("article")?.scrollIntoView();
+  }, []);
   useHotkeys({
     "/": () => {
       if (!overlayOpen()) search.current?.focus();
@@ -293,6 +313,7 @@ function AgentCards({ agents }: { agents: AgentCatalogEntry[] }) {
                 <div className="agent-card-row">
                   <h3>
                     <button
+                      ref={isOpen ? initialAgent : null}
                       type="button"
                       className="agent-card-toggle"
                       aria-label={(isOpen ? "Collapse " : "Expand ") + name}
@@ -447,7 +468,11 @@ function Evidence({ a }: { a: AgentCatalogEntry }) {
 function AgentDetail({ a }: { a: AgentCatalogEntry }) {
   const d = a.definition;
   const kind = d.auth.kinds[0];
-  const addProfile = kind ? `orbit auth add NAME --harness ${d.name} --kind ${kind}` : null;
+  const keySource = d.name === "codex" && kind === "login" ? "" : " --key-stdin";
+  const relay = kind === "relay" ? " --base-url https://relay.example.invalid" : "";
+  const addProfile = kind
+    ? `orbit auth add NAME --harness ${d.name} --kind ${kind}${keySource}${relay}`
+    : null;
   return (
     <div className="catalog-detail">
       <div className="agent-detail-head">
@@ -524,7 +549,9 @@ function AgentDetail({ a }: { a: AgentCatalogEntry }) {
             </ul>
           ) : addProfile ? (
             <>
-              <p className="muted">Add a profile on the daemon host</p>
+              <p className="muted">
+                Replace NAME{relay && " and the relay URL"}, then run on the daemon host.
+              </p>
               <div className="agent-add-profile">
                 <code>{addProfile}</code>
                 <CopyButton text={addProfile} title="Copy profile command" />
@@ -595,6 +622,17 @@ const CELL: Record<CompatibilityCell["state"], { mark: string; label: string }> 
 };
 
 function Compatibility() {
+  const details = useRef<HTMLDivElement>(null);
+  const revealSelection = useCallback((cell: HTMLButtonElement | null) => {
+    const panel = details.current;
+    if (!cell || !panel) return;
+    if (
+      cell !== document.activeElement ||
+      cell.getBoundingClientRect().top < panel.getBoundingClientRect().bottom
+    )
+      cell.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (cell.matches(":focus-visible")) panel.focus();
+  }, []);
   const m = useAsync(
     async (signal) => ({
       ...(await api.benchCompatibility(undefined, signal)),
@@ -666,7 +704,13 @@ function Compatibility() {
         )}
       </div>
       {selected && selection && (
-        <div className="card-b compat-detail" role="status">
+        <div
+          key={`${selection.agent}/${selection.benchmark}`}
+          ref={details}
+          className="card-b compat-detail"
+          role="status"
+          tabIndex={-1}
+        >
           <b>
             {selection.agent} × {selection.benchmark}
           </b>
@@ -706,14 +750,18 @@ function Compatibility() {
             : "No matching Agents. Show every Agent to inspect blocked and unknown combinations."}
         </div>
       )}
-      <section className="matrix-wrap" aria-label="Agent benchmark compatibility matrix">
+      <section
+        className="matrix-wrap"
+        aria-label="Agent benchmark compatibility matrix"
+        onFocus={revealFocusedControl}
+      >
         <table className="table compat">
           <thead>
             <tr>
               <th>Benchmark</th>
               {agents.map((a) => (
                 <th key={a} className="c mono">
-                  {a}
+                  <span>{a}</span>
                 </th>
               ))}
             </tr>
@@ -726,6 +774,7 @@ function Compatibility() {
                 </th>
                 {agents.map((a) => {
                   const c = r.cells[a] ?? { state: "unknown" as const };
+                  const pressed = selection?.agent === a && selection.benchmark === r.benchmark;
                   const title = `${a} on ${r.benchmark}: ${CELL[c.state].label}${c.reason ? ` — ${c.reason}` : ""}`;
                   return (
                     <td key={a} className={`c compat-${c.state}`} title={title}>
@@ -733,8 +782,12 @@ function Compatibility() {
                         type="button"
                         className="compat-cell"
                         aria-label={title}
-                        aria-pressed={selection?.agent === a && selection.benchmark === r.benchmark}
-                        onClick={() => setQuery({ selected: a, benchmark: r.benchmark })}
+                        aria-pressed={pressed}
+                        ref={pressed ? revealSelection : null}
+                        onClick={({ currentTarget }) => {
+                          setQuery({ selected: a, benchmark: r.benchmark });
+                          if (pressed) revealSelection(currentTarget);
+                        }}
                       >
                         {c.state === "ran" ? (
                           `${c.valid}/${c.trials}`

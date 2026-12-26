@@ -7,12 +7,19 @@ import type {
   SchedulingDecision,
 } from "@zjunlp/orbit/contracts";
 import { resourceReadings } from "@zjunlp/orbit/metrics";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { IconDownload } from "../../components/icons.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Link, Loading, toast } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
-import { adaptiveDiagnostics, dateTime, duration, runPath, shortId } from "../../lib/format.ts";
+import {
+  adaptiveDiagnostics,
+  dateTime,
+  duration,
+  runPath,
+  shellQuote,
+  shortId,
+} from "../../lib/format.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { Conditions } from "./Conditions.tsx";
@@ -29,11 +36,12 @@ function download(name: string, content: string) {
 export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport }) {
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const configFile = `orbit-experiment-${job.id}.json`;
   async function downloadConfig() {
     setExporting(true);
     try {
       const config = await api.benchExperimentConfig([job.id]);
-      download(`orbit-experiment-${job.id}.json`, `${JSON.stringify(config, null, 2)}\n`);
+      download(configFile, `${JSON.stringify(config, null, 2)}\n`);
     } catch (error) {
       toast((error as Error).message);
     } finally {
@@ -72,7 +80,9 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
         <Conditions jobs={[job]} />
         <p>
           The experiment config records the benchmark content, dataset versions, tasks, methods and
-          Agent releases. Rerun it with <code>orbit bench rerun FILE --check</code>.
+          Agent releases. To submit a new evaluation from the download directory, run{" "}
+          <code>{shellQuote(["orbit", "bench", "rerun", configFile])}</code>. Add{" "}
+          <code>--check</code> to preview without submitting.
         </p>
         <div className="inspection-actions">
           <button type="button" className="btn sm" disabled={exporting} onClick={downloadConfig}>
@@ -144,6 +154,13 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
           basis = rev?.basis,
           identity = rev?.identity,
           origin = job.spec.lineage?.[method.name];
+        // Setup history infers revisions for older Agent jobs, but skips calibrations.
+        const hasHistory =
+          !job.spec.calibration &&
+          (rev ||
+            (method.agent !== "empty" &&
+              method.agent !== "oracle" &&
+              method.policySnapshot?.kind !== "calibration"));
         const fields = [
           ["Agent", method.agent],
           ["Model", basis?.model ?? method.model],
@@ -175,12 +192,14 @@ export function JobSetup({ job, report }: { job: BenchJob; report?: BenchReport 
           <section key={method.name}>
             <div className="inspection-head">
               <h2>{method.name}</h2>
-              <Link
-                className="btn sm"
-                href={`/configurations?m=${encodeURIComponent(method.name)}`}
-              >
-                View history
-              </Link>
+              {hasHistory && (
+                <Link
+                  className="btn sm"
+                  href={`/configurations?m=${encodeURIComponent(method.name)}`}
+                >
+                  View history
+                </Link>
+              )}
             </div>
             <dl className="bench-condition-list">
               {fields.map(([label, value]) =>
@@ -386,14 +405,25 @@ function TimingSummary({ timeline }: { timeline: BenchTimeline }) {
   );
 }
 
-export function JobTiming({ id, active }: { id: string; active: boolean }) {
+export function JobTiming({
+  id,
+  active,
+  generation,
+  tableRef,
+}: {
+  id: string;
+  active: boolean;
+  generation: number;
+  tableRef?: React.Ref<HTMLTableElement>;
+}) {
   const { query } = useLocation();
+  const section = useRef<HTMLElement>(null);
   const db = useAsync(
     async (signal) => ({
       timeline: await api.benchTimeline(id, signal),
       receivedAt: new Date().toISOString(),
     }),
-    [id, active],
+    [id, active, generation],
     { resetKey: id, poll: active, pollMs: 15000 },
   );
   const runs = db.data?.timeline.runs ?? [];
@@ -402,8 +432,15 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
     Math.min(Math.floor(Number(query.get("runPage"))) || 1, Math.ceil(runs.length / 50)),
   );
   const start = (page - 1) * 50;
+  const jump = (n: number) => {
+    setQuery({ runPage: String(n) });
+    requestAnimationFrame(() => {
+      section.current?.focus({ preventScroll: true });
+      section.current?.scrollIntoView();
+    });
+  };
   return (
-    <section className="inspection-timing">
+    <section className="inspection-timing" ref={section} tabIndex={-1} aria-label="Run timing">
       <div className="inspection-caption">
         Run timing <span>Entire job · all attempts and revisions</span>
       </div>
@@ -416,7 +453,7 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
         <>
           <TimingSummary timeline={db.data.timeline} />
           <div className="inspection-grid">
-            <table className="table">
+            <table ref={tableRef} className="table">
               <thead>
                 <tr>
                   <th>Run</th>
@@ -505,7 +542,7 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
                   type="button"
                   className="btn sm"
                   disabled={page <= 1}
-                  onClick={() => setQuery({ runPage: String(page - 1) })}
+                  onClick={() => jump(page - 1)}
                 >
                   Previous runs
                 </button>
@@ -513,7 +550,7 @@ export function JobTiming({ id, active }: { id: string; active: boolean }) {
                   type="button"
                   className="btn sm"
                   disabled={start + 50 >= runs.length}
-                  onClick={() => setQuery({ runPage: String(page + 1) })}
+                  onClick={() => jump(page + 1)}
                 >
                   Next runs
                 </button>

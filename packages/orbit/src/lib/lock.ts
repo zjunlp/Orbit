@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, unlinkSync } from "node:fs";
+import { preparePrivateRecord, readPrivateRecord } from "./safe-fs.ts";
 
 interface Owner {
   pid: number;
@@ -39,7 +40,7 @@ export function waitProcessLock(file: string, timeoutMs: number): () => void {
   }
 }
 
-function processStart(pid: number): string | null {
+export function processStart(pid: number): string | null {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
@@ -54,8 +55,16 @@ function processStart(pid: number): string | null {
 
 function readOwner(file: string): Owner | null {
   try {
-    const v = JSON.parse(readFileSync(file, "utf8")) as Owner;
-    if (!Number.isSafeInteger(v.pid) || v.pid <= 0 || !v.start || !v.nonce)
+    const v = JSON.parse(readPrivateRecord(file)) as Owner;
+    if (
+      !v ||
+      !Number.isSafeInteger(v.pid) ||
+      v.pid <= 0 ||
+      typeof v.start !== "string" ||
+      !v.start ||
+      typeof v.nonce !== "string" ||
+      !v.nonce
+    )
       throw new Error(`invalid process lock: ${file}`);
     return v;
   } catch (e) {
@@ -64,22 +73,33 @@ function readOwner(file: string): Owner | null {
   }
 }
 
+export function activeProcessLock(file: string): Owner | null {
+  const owner = readOwner(file);
+  return owner && isRunning(owner) ? owner : null;
+}
+
+// A process can exit between linking its lock and discarding the private staging name.
+const lockNonce = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function unlinkStaleLock(file: string, owner: Owner): void {
+  const st = lstatSync(file, { bigint: true });
+  if (
+    st.isFile() &&
+    st.nlink === 2n &&
+    Number(st.uid) === process.getuid?.() &&
+    (st.mode & 0o7777n) === 0o600n &&
+    lockNonce.test(owner.nonce)
+  ) {
+    const candidate = `${file}.${owner.nonce}`;
+    const other = lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+    if (other?.dev === st.dev && other.ino === st.ino && other.ctimeNs === st.ctimeNs)
+      unlinkSync(candidate);
+  }
+  unlinkSync(file);
+}
+
 /** Exclusive local process lock; a completed owner record is published atomically. */
 export function acquireProcessLock(file: string): () => void {
-  const start = processStart(process.pid);
-  if (!start) throw new Error("cannot determine process start time");
-  const owner: Owner = { pid: process.pid, start, nonce: randomUUID() };
-  const candidate = `${file}.${owner.nonce}`;
-  writeFileSync(candidate, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
-  const claim = () => {
-    try {
-      linkSync(candidate, file);
-      return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
-      throw e;
-    }
-  };
   const check = () => {
     const current = readOwner(file);
     if (current && processStart(current.pid) === current.start)
@@ -88,24 +108,28 @@ export function acquireProcessLock(file: string): () => void {
       );
     return current;
   };
-  try {
-    if (!claim()) {
-      check();
-      // Serialize stale-owner removal so a contender cannot unlink a newly acquired lock.
-      // This lock uses the same recovery if a previous reclaimer itself died.
-      const release = acquireProcessLock(`${file}.reclaim`);
-      try {
-        if (check()) unlinkSync(file);
-        if (!claim()) {
-          const current = readOwner(file);
-          throw new ProcessLockError(`${file} was acquired by process PID ${current?.pid}; retry`);
-        }
-      } finally {
-        release();
+  // Poll an existing owner without staging a new file on every retry. The link still decides races.
+  check();
+  const start = processStart(process.pid);
+  if (!start) throw new Error("cannot determine process start time");
+  const owner: Owner = { pid: process.pid, start, nonce: randomUUID() };
+  using scope = new DisposableStack();
+  const claim = preparePrivateRecord(scope, file, JSON.stringify(owner), owner.nonce);
+  if (!claim()) {
+    check();
+    // Serialize stale-owner removal so a contender cannot unlink a newly acquired lock.
+    // This lock uses the same recovery if a previous reclaimer itself died.
+    const release = acquireProcessLock(`${file}.reclaim`);
+    try {
+      const stale = check();
+      if (stale) unlinkStaleLock(file, stale);
+      if (!claim()) {
+        const current = readOwner(file);
+        throw new ProcessLockError(`${file} was acquired by process PID ${current?.pid}; retry`);
       }
+    } finally {
+      release();
     }
-  } finally {
-    unlinkSync(candidate);
   }
   return () => {
     if (readOwner(file)?.nonce === owner.nonce) unlinkSync(file);

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +18,8 @@ import { Command } from "commander";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
 import { resolveDatasetTarget } from "../src/bench/library/datasets.ts";
+import { partialPath } from "../src/bench/library/download-path.ts";
+import { downloadFile } from "../src/bench/library/http-download.ts";
 import {
   preparationBundle,
   preparationDefinition,
@@ -490,6 +493,57 @@ echo 0.27.0
 });
 
 describe("download validation (local HTTP fixture, not official-source validation)", () => {
+  it.each(["replace", "publish", "read error", "interrupted", "not found"])(
+    "preserves download ownership during a transfer (%s)",
+    async (failure) => {
+      const dir = mkdtempSync(join(root, "transfer-"));
+      const path = join(dir, "file");
+      const partial = `${path}.partial`;
+      const moved = join(dir, "moved");
+      const server = createServer((_req, res) => {
+        if (failure === "replace") {
+          renameSync(partial, moved);
+          writeFileSync(partial, "other");
+        } else if (failure === "publish") writeFileSync(path, "other");
+        else if (failure === "interrupted")
+          res.writeHead(200, { "Content-Length": 12, Connection: "close" });
+        else if (failure === "not found") res.writeHead(404);
+        res.end("fixture");
+      });
+      await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("fixture listener unavailable");
+      try {
+        const request = downloadFile(`http://127.0.0.1:${address.port}/data`, partial, {
+          resume: true,
+          publish: path,
+          verify: async () => {
+            if (failure === "read error") throw new Error("cannot read the volume");
+          },
+        });
+        await expect(request).rejects.toThrow();
+        if (failure === "publish") expect(readFileSync(path, "utf8")).toBe("other");
+        else expect(existsSync(path)).toBe(false);
+        if (failure === "not found") {
+          expect(existsSync(partial)).toBe(false);
+          return;
+        }
+        if (failure === "replace") expect(readFileSync(partial, "utf8")).toBe("other");
+        expect(readFileSync(failure === "replace" ? moved : partial, "utf8")).toBe("fixture");
+      } finally {
+        await new Promise<void>((ok) => server.close(() => ok()));
+      }
+    },
+  );
+
+  it("separates unpinned resume files by source without creating a metadata directory", () => {
+    const resource = resolveDatasetTarget("https://first.invalid/archive.dat").version.resources[0];
+    if (!resource) throw new Error("missing fixture");
+    const second = { ...resource, url: "https://second.invalid/archive.dat" };
+    expect(partialPath(resource, "archive")).not.toEqual(partialPath(second, "archive"));
+    expect(partialPath({ ...resource, sha256: "a".repeat(64) }, "archive")).toBe("archive.partial");
+  });
+
   it("verifies bytes, reuses a completed file offline and rejects corrupt input", async () => {
     let requests = 0;
     const body = "fixed public fixture bytes";
@@ -795,7 +849,9 @@ describe("daemon preparation (explicit adapter fixture)", () => {
   });
 
   it("reads every bundled guide without creating Runs or registrations and rejects unknown paths", async () => {
-    const before = { runs: await client.list(), benchmarks: await client.benchmarks() };
+    // A previous preparation can finish disk accounting while guides are read.
+    const records = async () => (await client.list()).map(({ sizeBytes: _, ...run }) => run);
+    const before = { runs: await records(), benchmarks: await client.benchmarks() };
     for (const recipe of preparationRecipes()) {
       const guide = await client.benchGuide(recipe.id);
       expect(guide.family).toBe(recipe.id);
@@ -810,7 +866,7 @@ describe("daemon preparation (explicit adapter fixture)", () => {
     }
     for (const family of ["unknown", "../../AGENTS.md", "textarena/../../../README.md"])
       await expect(client.benchGuide(family)).rejects.toThrow("Unknown supported benchmark");
-    expect(await client.list()).toEqual(before.runs);
+    expect(await records()).toEqual(before.runs);
     expect(await client.benchmarks()).toEqual(before.benchmarks);
   });
 
@@ -849,6 +905,8 @@ describe("daemon preparation (explicit adapter fixture)", () => {
 
   it("imports an existing definition and registers through a real managed process run", async () => {
     const run = await client.benchPrepare("textarena", { registrationFile: definitionFile });
+    expect(run.spec.command.at(-1)).toBe(join(paths.runs, run.id, "process-plan.json"));
+    expect(existsSync(paths.bench)).toBe(false);
     const status = await waitForPreparation(run.id);
     expect(status.pending).toEqual([]);
     expect(status.state).toBe("registered");

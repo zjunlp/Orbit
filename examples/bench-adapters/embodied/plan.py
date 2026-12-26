@@ -9,10 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "sdk"))
 from orbit_embodied import digest
 from orbit_embodied.binding import GENERATED_ENVIRONMENTS, check_plan_resets, fast_wam_seed, seed_asset
-from orbit_embodied.libero_plus import catalog as libero_plus_catalog
 from orbit_embodied.simpler import initial_state_count
-from orbit_embodied.vlabench import initial_state_count as vlabench_state_count
-from adapter import catalog
 
 
 def main():
@@ -59,14 +56,17 @@ def main():
     if environment_seed < 0:
         raise ValueError("environment seed must be nonnegative")
     if generated:
-        tasks = {task: {"tags": {"initialStateDigest": seed_asset(reference, task)}}
+        profile_digest = digest(reference)
+        tasks = {task: {"tags": {"initialStateDigest": seed_asset(reference, task, profile_digest=profile_digest)}}
                  for task in environment["tasks"]}
     else:
         if kind == "libero-plus":
             if args.suite != environment["suite"]:
                 parser.error("--suite must match the registered LIBERO-Plus suite")
+            from orbit_embodied.libero_plus import catalog as libero_plus_catalog
             listing = libero_plus_catalog(args.reference_source, args.suite)
         else:
+            from adapter import catalog
             listing = catalog(args.libero_source or args.reference_source, args.suite,
                               standalone=args.libero_source is not None)
         tasks = {task["id"]: task for task in listing if task["supported"]}
@@ -84,6 +84,7 @@ def main():
         elif "initialStateCount" in task["tags"]:
             count = int(task["tags"]["initialStateCount"])
         elif kind == "vlabench":
+            from orbit_embodied.vlabench import initial_state_count as vlabench_state_count
             count = vlabench_state_count(environment, task_id)
         elif kind in ("robocasa-v02", "rlbench"):
             count = environment.get("initialStateCount")

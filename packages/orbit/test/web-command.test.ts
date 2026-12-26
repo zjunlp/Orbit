@@ -23,8 +23,10 @@ function readCommand(command: string, shell = "/bin/sh") {
   const child = spawnSync(shell, [], {
     input: `orbit() { ${capture} "$@"; }\n${command}\n`,
     encoding: "utf8",
+    timeout: 15_000,
     maxBuffer: 4 * 1024 * 1024,
   });
+  if (child.error) throw child.error;
   expect(child.status, child.stderr).toBe(0);
   return JSON.parse(child.stdout) as { args: string[]; input: string; spec: RunSpec };
 }

@@ -1,14 +1,32 @@
-import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import type { RunDirs } from "../../config/paths.ts";
-import { type Run, type ServiceSpec, serviceOrder } from "../../contracts/index.ts";
+import { chmodSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { checkedRecordDirectory, type RunDirs } from "../../config/paths.ts";
+import { isTerminal, type Run, type ServiceSpec, serviceOrder } from "../../contracts/index.ts";
+import type { Redactor } from "../../lib/redact.ts";
 import { realDirs } from "../../lib/safe-fs.ts";
 import { safeJoin } from "../../records/index.ts";
-import { type Control, containerName, LOG_DRAIN_TIMEOUT_MS, mainGpus, sleep } from "../control.ts";
+import {
+  type Control,
+  childContainers,
+  containerName,
+  drainLogs,
+  mainGpus,
+  saveContainerStart,
+  sleep,
+  trackCreation,
+  trackLogs,
+} from "../control.ts";
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
-import { LABEL_HOME, LABEL_PARENT } from "../layout.ts";
-import { checkWatching, copyCollected } from "./phases.ts";
+import { LABEL_ATTEMPT, LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "../layout.ts";
+import { ensureImage } from "./images.ts";
+import {
+  checkPreparing,
+  checkWatching,
+  copyCollected,
+  PreparationCancelled,
+  WatchStopped,
+} from "./phases.ts";
 
 type Context = ExecutionHost;
 
@@ -31,31 +49,46 @@ export async function startServices(
   id: string,
   dirs: RunDirs,
   ctl: Control,
+  attempt: number,
 ): Promise<void> {
   let run = ctx.mustGet(id);
   const images = new Map<string, string>();
   for (const s of run.spec.services) {
+    checkWatching(ctx);
     if (ctl.cancel) return;
     try {
-      images.set(s.name, await serviceImage(ctx, run, dirs, s));
+      const { imageId } = await ensureImage(ctx, run, dirs, ctl, s);
+      images.set(s.name, imageId);
     } catch (e) {
       if (ctl.cancel) return;
       throw e;
     }
   }
-  if (ctl.cancel) return;
   const labels = { [LABEL_PARENT]: id, [LABEL_HOME]: ctx.homeLabel };
   for (const v of run.spec.volumes) {
-    const err = await docker.createVolume(volumeName(id, v), labels);
+    checkWatching(ctx);
+    if (ctl.cancel) return;
+    const err = await trackCreation(
+      ctl,
+      docker.createVolume(volumeName(id, v), {
+        ...labels,
+        [LABEL_ATTEMPT]: String(attempt),
+      }),
+    );
     if (err) throw new Error(`volume ${v}: ${err}`);
   }
   for (const n of networkNames(ctx, run)) {
-    const err = await docker.createNetwork(n.name, n.internal, labels);
+    checkWatching(ctx);
+    if (ctl.cancel) return;
+    const err = await trackCreation(ctl, docker.createNetwork(n.name, n.internal, labels));
     if (err) throw new Error(`network ${n.short}: ${err}`);
   }
   for (const s of serviceOrder(run.spec.services) ?? []) {
+    checkWatching(ctx);
     if (ctl.cancel) return;
     await waitServices(ctx, id, s.dependsOn, ctl);
+    checkWatching(ctx);
+    if (ctl.cancel) return;
     if (run.spec.hooks.some((h) => h.service === s.name)) {
       const phaseDir = join(dirs.orbit, "phases", "services", s.name);
       mkdirSync(phaseDir, { recursive: true });
@@ -64,15 +97,32 @@ export async function startServices(
     const spec = serviceContainer(ctx, run, s, images.get(s.name) as string);
     let containerId: string;
     try {
-      containerId = await docker.startContainer(spec);
+      containerId = await trackCreation(
+        ctl,
+        docker.startContainer(spec, () => checkPreparing(ctx, ctl)),
+      );
     } catch (e) {
+      if (e instanceof PreparationCancelled || e instanceof WatchStopped) throw e;
       throw new Error(`service ${s.name}: ${(e as Error).message}`);
     }
+    checkWatching(ctx);
     run = ctx.mustGet(id);
     run.services.push({ name: s.name, containerId, failure: null });
-    ctx.save(run, "service", `${s.name} started (${containerId.slice(0, 12)})`);
+    await saveContainerStart(
+      ctx,
+      run,
+      containerId,
+      "service",
+      `${s.name} started (${containerId.slice(0, 12)})`,
+    );
   }
+  checkWatching(ctx);
   await waitServices(ctx, id, run.spec.dependsOn, ctl);
+}
+
+// Docker can report Running=true in both states, even with a previous healthy probe.
+function interrupted(status?: string) {
+  return status === "paused" || status === "restarting";
 }
 
 export async function waitServices(
@@ -92,8 +142,15 @@ export async function waitServices(
       : 60_000;
     const deadline = Date.now() + capMs;
     for (;;) {
+      checkWatching(ctx);
       if (ctl.cancel) return;
       const st = await docker.inspectContainer(containerId);
+      checkWatching(ctx);
+      if (st && interrupted(st.status)) {
+        if (Date.now() >= deadline) throw new Error(`service ${name} is still ${st.status}`);
+        await sleep(1000);
+        continue;
+      }
       if (!st?.running) {
         const why = st
           ? `exited with code ${st.exitCode}${st.oomKilled ? " (out of memory)" : ""}`
@@ -109,43 +166,6 @@ export async function waitServices(
   }
 }
 
-export async function serviceImage(
-  ctx: Context,
-  run: Run,
-  dirs: RunDirs,
-  s: ServiceSpec,
-): Promise<string> {
-  const timeoutMs = docker.imageDeadlineMs();
-  const timeout = (operation: string) =>
-    new Error(
-      `service ${s.name}: docker ${operation} timed out after ${timeoutMs / 60_000} min (ORBIT_IMAGE_DEADLINE_MIN)`,
-    );
-  if (s.image) {
-    if (await docker.imageExists(s.image)) return s.image;
-    ctx.store.addEvent(run.id, "pull", `service ${s.name}: pulling ${s.image}`);
-    const code = await docker.pullImage(s.image, dirs.log, timeoutMs);
-    if (code === docker.IMAGE_TIMEOUT) throw timeout(`pull ${s.image}`);
-    if (code !== 0) throw new Error(`service ${s.name}: docker pull ${s.image} failed`);
-    return s.image;
-  }
-  const df = s.dockerfile as string;
-  const context = s.context ?? dirname(df);
-  const tag = docker.dockerfileTag(df, context, `${basename(context)}-${s.name}`);
-  if (await docker.imageExists(tag)) {
-    ctx.store.addEvent(run.id, "image", `service ${s.name}: reusing ${tag}`);
-    return tag;
-  }
-  ctx.store.addEvent(run.id, "build", `service ${s.name}: building ${tag}`);
-  appendFileSync(
-    dirs.log,
-    `[orbit] service ${s.name}: docker build -f ${df} -t ${tag} ${context}\n`,
-  );
-  const code = await docker.buildImage(df, context, tag, dirs.log, { timeoutMs });
-  if (code === docker.IMAGE_TIMEOUT) throw timeout("build");
-  if (code !== 0) throw new Error(`service ${s.name}: docker build failed with exit code ${code}`);
-  return tag;
-}
-
 export function serviceContainer(
   ctx: Context,
   run: Run,
@@ -158,7 +178,7 @@ export function serviceContainer(
     image,
     command: s.command ?? [],
     ...(s.entrypoint ? { entrypoint: s.entrypoint } : {}),
-    labels: { [LABEL_PARENT]: run.id, [LABEL_HOME]: ctx.homeLabel },
+    labels: { [LABEL_PARENT]: run.id, [LABEL_HOME]: ctx.homeLabel, [LABEL_RUN]: "" },
     gpuIds: serviceGpus(run, s),
     devices: s.role
       ? (run.lease?.roles.find((r) => r.role === s.role)?.devices.flatMap((d) => d.paths) ?? [])
@@ -218,59 +238,79 @@ export function serviceGpus(run: Run, s: Pick<ServiceSpec, "role" | "gpusOf">): 
   return run.lease?.roles.find((x) => x.role === of)?.gpuIds ?? [];
 }
 
-export async function stopServices(ctx: Context, id: string): Promise<void> {
-  if (ctx.mustGet(id).services.length === 0) return;
-  const base = join(ctx.dirs(id).output, "services");
+export async function stopServices(ctx: Context, id: string, redactor: Redactor): Promise<void> {
+  checkWatching(ctx);
   const initial = ctx.mustGet(id);
+  if (initial.services.length === 0) return;
+  const base = join(ctx.dirs(id).output, "services");
   const order = (serviceOrder(initial.spec.services) ?? initial.spec.services).slice().reverse();
   const stopErrors: string[] = [];
   for (const spec of order) {
-    checkWatching(ctx);
-    let run = ctx.mustGet(id);
-    const svc = run.services.find((s) => s.name === spec.name);
-    if (!svc?.containerId) continue;
+    const containerId = initial.services.find((s) => s.name === spec.name)?.containerId;
+    if (!containerId) continue;
+    // An inspect or stop can outlive a user edit, a cancellation or this service instance.
+    const current = () => {
+      checkWatching(ctx);
+      const run = ctx.mustGet(id);
+      const svc = run.services.find((s) => s.name === spec.name && s.containerId === containerId);
+      if (!svc || isTerminal(run.state))
+        throw new WatchStopped(`service ${spec.name} is no longer active on this Run`);
+      return { run, svc };
+    };
+    let { run, svc } = current();
     if (svc.stopState !== "done") {
       try {
-        const st = await docker.inspectContainer(svc.containerId);
+        const st = await docker.inspectContainer(containerId);
+        ({ run, svc } = current());
+        if (svc.stopState === "done") continue;
         if (!svc.stopState) {
           if (!st) svc.failure = "container disappeared";
+          else if (interrupted(st.status)) svc.failure = st.status;
           else if (!st.running && (st.exitCode !== 0 || st.oomKilled))
             svc.failure = `exited with code ${st.exitCode}${st.oomKilled ? " (out of memory)" : ""}`;
           else if (st.health === "unhealthy") svc.failure = "unhealthy";
         }
         svc.stopState = "running";
         ctx.save(run, "service", `${svc.name}: stopping`);
-        await docker.stopContainer(svc.containerId);
-        const stopped = await docker.inspectContainer(svc.containerId);
-        if (stopped?.running) throw new Error("container did not stop");
         checkWatching(ctx);
-        run = ctx.mustGet(id);
-        const fresh = run.services.find((s) => s.name === svc.name) as typeof svc;
-        fresh.stopState = "done";
-        delete fresh.stopReason;
+        await docker.stopContainer(containerId);
+        current();
+        const stopped = await docker.inspectContainer(containerId);
+        if (stopped?.running) throw new Error("container did not stop");
+        ({ run, svc } = current());
+        svc.stopState = "done";
+        delete svc.stopReason;
         ctx.save(run, "service", `${svc.name}: stopped`);
       } catch (e) {
-        checkWatching(ctx);
-        run = ctx.mustGet(id);
-        const fresh = run.services.find((s) => s.name === svc.name) as typeof svc;
-        fresh.stopState = "failed";
-        fresh.stopReason = (e as Error).message;
-        stopErrors.push(`${svc.name}: ${fresh.stopReason}`);
-        ctx.save(run, "service", `${svc.name}: stop failed (${fresh.stopReason})`);
+        if (e instanceof WatchStopped) throw e;
+        ({ run, svc } = current());
+        // A listener can fail after the stop was committed. Still collect the service's evidence.
+        if (svc.stopState !== "done") {
+          svc.stopState = "failed";
+          svc.stopReason = (e as Error).message;
+          stopErrors.push(`${svc.name}: ${svc.stopReason}`);
+          ctx.save(run, "service", `${svc.name}: stop failed (${svc.stopReason})`);
+        }
       }
     }
     const dir = join(base, svc.name);
+    checkWatching(ctx);
+    checkedRecordDirectory(ctx.paths, "runs", id, "orbit", "output", "services", svc.name);
     realDirs(ctx.dirs(id).output, dir);
-    writeFileSync(join(dir, "log"), "");
-    const logs = docker.followLogs(svc.containerId, join(dir, "log"), ctx.redactor(run));
-    await Promise.race([logs.done, sleep(LOG_DRAIN_TIMEOUT_MS)]);
-    logs.proc.kill();
+    const logs = trackLogs(
+      ctx.control(id),
+      docker.followLogs(containerId, join(dir, "log"), redactor, 0),
+    );
+    const complete = await drainLogs(logs);
+    checkWatching(ctx);
+    if (!complete) ctx.store.addEvent(id, "log", `${svc.name}: log collection incomplete`);
     const missing: string[] = [];
     for (const p of spec.collect) {
       const dest = safeJoin(dir, `.${p}`);
       const err = dest
-        ? await copyCollected(svc.containerId, p, dest, ctx.dirs(id).output)
+        ? await copyCollected(containerId, p, dest, ctx.dirs(id).output)
         : "path leaves the output directory";
+      checkWatching(ctx);
       if (err) missing.push(`${p} (${err})`);
     }
     const what = `${svc.name}: ${svc.failure ? `failed during the run (${svc.failure}); ` : ""}${spec.collect.length - missing.length}/${spec.collect.length} collected`;
@@ -283,25 +323,42 @@ export async function stopServices(ctx: Context, id: string): Promise<void> {
   if (stopErrors.length) throw new Error(stopErrors.join("; "));
 }
 
-export async function cleanupServices(ctx: Context, run: Run): Promise<boolean> {
-  const children = await docker.containersWithLabel(LABEL_PARENT, run.id);
+export async function cleanupServices(
+  ctx: Pick<Context, "store" | "homeLabel" | "stopped">,
+  run: Run,
+): Promise<boolean> {
+  const children = await childContainers(ctx, run);
   if (children === null) return false;
   const removed = await Promise.all(children.map((c) => docker.removeContainer(c)));
   if (!removed.every(Boolean)) return false;
-  const nets = await docker.networksWithLabel(LABEL_PARENT, run.id);
+  const nets = await docker.networksWithLabel(LABEL_PARENT, run.id, ctx.homeLabel);
   if (nets === null) return false;
   const gone = await Promise.all(nets.map((n) => docker.removeNetwork(n)));
   // Volumes go last: the run's own container (removed before this) may still have used them.
-  const vols = await docker.volumesWithLabel(LABEL_PARENT, run.id);
+  const attempt =
+    run.spec.backend === "docker" &&
+    ctx.store.eventsPage(run.id, { kind: "docker_prepare", limit: 1 }).length
+      ? ctx.store.eventsPage(run.id, { kind: "network_start", limit: 1 })[0]?.seq
+      : undefined;
+  const vols =
+    attempt !== undefined && !run.spec.volumes.length
+      ? []
+      : await docker.volumesWithLabel(
+          LABEL_PARENT,
+          run.id,
+          ctx.homeLabel,
+          attempt === undefined ? undefined : String(attempt),
+        );
   if (vols === null) return false;
   const volsGone = await Promise.all(vols.map((v) => docker.removeVolume(v)));
+  if (ctx.stopped || !gone.every(Boolean) || !volsGone.every(Boolean)) return false;
   if (children.length + nets.length + vols.length > 0)
     ctx.store.addEvent(
       run.id,
       "cleanup",
       `removed ${children.length} service container(s), ${nets.length} network(s) and ${vols.length} volume(s)`,
     );
-  return gone.every(Boolean) && volsGone.every(Boolean);
+  return true;
 }
 
 /** Docker name of a run's volume. */

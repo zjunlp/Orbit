@@ -10,10 +10,48 @@
         const t = localStorage.getItem("orbit.theme");
         if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
       } catch {}
+
+      // Vite inserts the initial stylesheet after this script.
+      const onStyleError = ({ target }) => {
+        if (target instanceof HTMLLinkElement && target.rel === "stylesheet")
+          document.documentElement.dataset.styleFailed = "true";
+      };
+      window.addEventListener("error", onStyleError, true);
+      window.addEventListener("load", () => {
+        window.removeEventListener("error", onStyleError, true);
+        const html = document.documentElement;
+        if (html.dataset.entryReady && !html.dataset.styleFailed) return;
+        html.style.colorScheme = html.dataset.theme;
+        document.getElementById("boot-loading").hidden = true;
+        document.getElementById("boot-error").hidden = false;
+        document.getElementById("boot-reload").onclick = () => location.reload();
+      }, { once: true });
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div
+        style="max-width: 26rem; margin: auto; padding: 15vh 20px 20px; text-align: center;
+          font: 14px/1.55 system-ui, sans-serif"
+      >
+        <div id="boot-loading" role="status">Loading Orbit…</div>
+        <div id="boot-error" role="alert" hidden>
+          <h1 style="font-size: 20px">Orbit could not load</h1>
+          <p>
+            Some workbench files are unavailable. Check that Orbit is running, then reload this page.
+            Reloading keeps the current address and does not restart your runs.
+          </p>
+          <button
+            id="boot-reload"
+            class="btn"
+            type="button"
+            style="min-height: 40px; padding-inline: 16px; font: inherit; cursor: pointer"
+          >
+            Reload page
+          </button>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

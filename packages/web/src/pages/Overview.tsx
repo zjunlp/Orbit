@@ -15,11 +15,18 @@ import {
   IconTerminal,
 } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
+import { ReadStatus } from "../components/ReadStatus.tsx";
 import { TopBar } from "../components/TopBar.tsx";
-import { Link, Loading, StateBadge } from "../components/ui.tsx";
-import { api, type MethodLine, type Run, type RunState } from "../lib/api.ts";
+import { Link, StateBadge } from "../components/ui.tsx";
+import {
+  api,
+  type BenchJobSummaryList,
+  type MethodLine,
+  type Run,
+  type RunState,
+} from "../lib/api.ts";
 import { ago, isActive, jobPath, runPath, runTitle, STATE_LABEL, STATES } from "../lib/format.ts";
-import { useRuns } from "../lib/runs-store.ts";
+import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { matchesTaxonomy, taxonomyLabel } from "../lib/taxonomy.ts";
 import { useAsync } from "../lib/use.ts";
 import { calState, jobLabel } from "./bench/common.tsx";
@@ -68,12 +75,41 @@ export function recentChanges(lines: MethodLine[], n = 5) {
     .slice(0, n);
 }
 
+const inProgress = (job: BenchJobSummaryList["jobs"][number]) =>
+  job.state === "running" || job.summary.some((s) => s.pending > 0);
+
+/** Backfill only the visible activity slots, including older jobs that are being verified again. */
+export async function overviewJobs(signal: AbortSignal) {
+  const page = await api.benchJobSummaries({}, signal);
+  const before = page.next;
+  const limit = 5 - page.jobs.filter(inProgress).length;
+  if (!before || limit <= 0) return page.jobs;
+  const older = await Promise.all(
+    (["running", "verifying"] as const).map((state) =>
+      api.benchJobSummaries({ before, state, limit }, signal),
+    ),
+  );
+  const jobs = new Map(older.flatMap((p) => p.jobs).map((job) => [job.id, job]));
+  const active = [...jobs.values()].sort((a, b) =>
+    a.createdAt === b.createdAt ? b.id.localeCompare(a.id) : a.createdAt < b.createdAt ? 1 : -1,
+  );
+  return page.jobs.concat(active.slice(0, limit));
+}
+
 export function Overview() {
-  const catalog = useAsync(() => api.benchCatalog(), [], { poll: true, pollMs: 10000 });
-  const agents = useAsync(() => api.agentCatalog(), [], { poll: true, pollMs: 20000 });
-  const methods = useAsync(() => api.methods(), [], { poll: true, pollMs: 20000 });
-  const jobs = useAsync(() => api.benchJobs(), [], { poll: true, pollMs: 5000 });
+  const catalog = useAsync((signal) => api.benchCatalog([], signal), [], {
+    poll: true,
+    pollMs: 10000,
+  });
+  const agents = useAsync(api.agentCatalog, [], { poll: true, pollMs: 20000 });
+  const methods = useAsync((signal) => api.methods(undefined, signal), [], {
+    poll: true,
+    pollMs: 20000,
+  });
+  const jobs = useAsync(overviewJobs, [], { poll: true, pollMs: 5000 });
   const runs = useRuns();
+  const { loaded: runsLoaded, connected, error, receivedAt, refreshing } = useRunsState();
+  const live = runsLoaded && connected && !error && !refreshing;
   const entries = catalog.data?.entries ?? [];
   const products = catalog.data?.supported ?? [];
   const families = new Set(products.map((p) => p.id)).size;
@@ -87,9 +123,7 @@ export function Overview() {
     { label: "Evaluations", request: jobs },
   ].filter(({ request }) => request.error);
   const realJobs = (jobs.data ?? []).filter((j) => !j.spec.calibration);
-  const running = (jobs.data ?? []).filter(
-    (j) => j.state === "running" || j.summary.some((s) => s.pending > 0),
-  );
+  const running = (jobs.data ?? []).filter(inProgress);
   const review = realJobs
     .filter((j) => j.state !== "running")
     .filter((j) => j.summary.some((s) => s.invalid > 0 || s.unknown > 0))
@@ -116,9 +150,9 @@ export function Overview() {
       href: "/benchmarks?mode=local",
     },
     {
-      done: realJobs.some((j) =>
-        j.spec.methods.some((m) => !["oracle", "empty"].includes(m.agent)),
-      ),
+      done:
+        lines.some((line) => line.agents.some((agent) => !["oracle", "empty"].includes(agent))) ||
+        realJobs.some((j) => j.spec.methods.some((m) => !["oracle", "empty"].includes(m.agent))),
       label: "Run an evaluation",
       hint: "Keep a result to compare and improve",
       href: "/bench/new",
@@ -146,257 +180,272 @@ export function Overview() {
               </button>
             </div>
           ))}
-          {!loaded ? (
-            failures.length ? null : (
-              <Loading what="Loading overview" />
-            )
-          ) : (
-            <>
-              <section className="overview-summary" aria-label="Workspace overview">
-                <SummaryCard
-                  href="/benchmarks"
-                  icon={<IconLibrary size={19} />}
-                  label="Benchmark library"
-                  value={families}
-                  unit="benchmark families"
-                  detail="Integrated with Orbit · browse before setting up"
-                />
-                <SummaryCard
-                  href="/agents"
-                  icon={<IconBot size={19} />}
-                  label="Agents"
-                  value={agentList.length}
-                  unit="registered harnesses"
-                  detail={`${agentList.filter((a) => a.evidence).length} with evidence here · ${agentList.filter((a) => a.profiles.length).length} with credentials`}
-                />
-                <SummaryCard
-                  href="/configurations"
-                  icon={<IconLayers size={19} />}
-                  label="Evaluation configurations"
-                  value={lines.reduce((n, l) => n + l.revisions.length, 0)}
-                  unit="configuration versions"
-                  detail={`${lines.length} named configurations · ${changes.length ? `latest comparison ${ago(changes[0]?.x.at)}` : "no paired comparison yet"}`}
-                />
-              </section>
-              <section className="overview-local" aria-label="Local setup evidence">
-                <span>On this node</span>
-                <Link href="/benchmarks?mode=local">
-                  <b>{entries.length}</b> local setups
-                </Link>
-                <Link href="/benchmarks?mode=local&ev=calibrated">
-                  <b>{calibrated}</b> sample-calibrated setups
-                </Link>
-                <Link href="/benchmarks?mode=local&ev=real">
-                  <b>{entries.filter((e) => e.methods.length > 0).length}</b> setups with evaluation
-                  results
-                </Link>
-              </section>
-              <section className="card overview-activity">
-                <div className="card-h">
-                  <h2>Activity on this node</h2>
-                  <span className="spacer" />
-                  <Link href="/bench" className="sub">
-                    Evaluations <IconChevron size={13} />
-                  </Link>
-                </div>
-                <div className="overview-activity-grid">
-                  <div className="overview-activity-left">
-                    <h3>In progress</h3>
-                    {!running.length && !activeRuns.length && (
-                      <div className="overview-idle-panel">
-                        <p className="overview-quiet">
-                          Nothing running. Your next evaluation starts here.
-                        </p>
-                        <div className="overview-quick-actions">
-                          <Link href="/bench/new" className="btn primary sm">
-                            New evaluation
-                          </Link>
-                          <Link href="/resources" className="btn sm">
-                            Check resources
-                          </Link>
-                        </div>
-                      </div>
-                    )}
-                    {running.slice(0, 5).map((j) => {
-                      const total = j.summary.reduce((n, s) => n + s.trials, 0);
-                      const pending = j.summary.reduce((n, s) => n + s.pending, 0);
-                      return (
-                        <Link key={j.id} href={jobPath(j.id)} className="overview-job-row">
-                          <IconFlask size={16} />
-                          <span className="overview-row-main">
-                            <b>{jobLabel(j)}</b>
-                            <small>{j.spec.benchmark}</small>
-                          </span>
-                          <span className="overview-progress">
-                            <progress
-                              value={total - pending}
-                              max={Math.max(total, 1)}
-                              aria-label={`${jobLabel(j)} completed trials`}
-                            />
-                            <small>
-                              {total - pending}/{total} trials
-                            </small>
-                          </span>
-                        </Link>
-                      );
-                    })}
-                    {activeRuns.map((r) => (
-                      <Link key={r.id} href={runPath(r.id)} className="overview-job-row">
-                        <IconRuns size={16} />
-                        <span className="overview-row-main">
-                          <b>{runTitle(r)}</b>
-                          {r.reason && r.state === "queued" && <small>{r.reason}</small>}
-                        </span>
-                        <StateBadge state={r.state} />
+          <section className="overview-summary" aria-label="Workspace overview">
+            <SummaryCard
+              href="/benchmarks"
+              icon={<IconLibrary size={19} />}
+              label="Benchmark library"
+              value={catalog.data && families}
+              unit="benchmark families"
+              detail="Integrated with Orbit · browse before setting up"
+            />
+            <SummaryCard
+              href="/agents"
+              icon={<IconBot size={19} />}
+              label="Agents"
+              value={agents.data && agentList.length}
+              unit="registered harnesses"
+              detail={`${agentList.filter((a) => a.evidence).length} with evidence here · ${agentList.filter((a) => a.profiles.length).length} with credentials`}
+            />
+            <SummaryCard
+              href="/configurations"
+              icon={<IconLayers size={19} />}
+              label="Evaluation configurations"
+              value={methods.data && lines.reduce((n, l) => n + l.revisions.length, 0)}
+              unit="configuration versions"
+              detail={`${lines.length} named configurations · ${changes.length ? `latest comparison ${ago(changes[0]?.x.at)}` : "no paired comparison yet"}`}
+            />
+          </section>
+          {catalog.data && (
+            <section className="overview-local" aria-label="Local setup evidence">
+              <span>On this node</span>
+              <Link href="/benchmarks?mode=local">
+                <b>{entries.length}</b> local setups
+              </Link>
+              <Link href="/benchmarks?mode=local&ev=calibrated">
+                <b>{calibrated}</b> sample-calibrated setups
+              </Link>
+              <Link href="/benchmarks?mode=local&ev=real">
+                <b>{entries.filter((e) => e.methods.length > 0).length}</b> setups with evaluation
+                results
+              </Link>
+            </section>
+          )}
+          <section className="card overview-activity">
+            <div className="card-h">
+              <h2>Activity on this node</h2>
+              <span className="spacer" />
+              <Link href="/bench" className="sub">
+                Evaluations <IconChevron size={13} />
+              </Link>
+            </div>
+            <div className="overview-activity-grid">
+              <div className="overview-activity-left">
+                <h3>In progress</h3>
+                {!live && (
+                  <ReadStatus
+                    label="runs"
+                    state={{
+                      data: receivedAt ? { receivedAt } : undefined,
+                      error,
+                      loading: !runsLoaded || refreshing,
+                      reload: reloadRuns,
+                    }}
+                  />
+                )}
+                {runsLoaded && !connected && (
+                  <span className="muted" role="status">
+                    Live updates disconnected. Refresh runs to check for changes.
+                  </span>
+                )}
+                {live && jobs.data && !jobs.error && !running.length && !activeRuns.length && (
+                  <div className="overview-idle-panel">
+                    <p className="overview-quiet">
+                      Nothing running. Your next evaluation starts here.
+                    </p>
+                    <div className="overview-quick-actions">
+                      <Link href="/bench/new" className="btn primary sm">
+                        New evaluation
                       </Link>
-                    ))}
-                    {runs.length > 0 && <RunHealthSummary runs={runs} />}
-                    <Link href="/runs" className="overview-text-link">
-                      View runs <IconChevron size={13} />
-                    </Link>
-                  </div>
-                  <div className="overview-activity-right">
-                    <h3>Needs review</h3>
-                    {!review.length ? (
-                      <p className="overview-quiet">
-                        No invalid or unknown trials in recently ended evaluations.
-                      </p>
-                    ) : (
-                      review.map((j) => (
-                        <Link
-                          key={j.id}
-                          href={`${jobPath(j.id)}?result=issues`}
-                          className="overview-review-row"
-                        >
-                          <span className="overview-row-main">
-                            <b>{jobLabel(j)}</b>
-                            <small>{j.spec.benchmark}</small>
-                          </span>
-                          <span className="overview-review-scores">
-                            {j.summary
-                              .filter((s) => s.invalid || s.unknown)
-                              .map((s) => (
-                                <span key={s.method}>
-                                  {s.method}
-                                  {s.invalid > 0 && (
-                                    <span className="bad-text"> · {s.invalid} invalid</span>
-                                  )}
-                                  {s.unknown > 0 && (
-                                    <span className="warn-text"> · {s.unknown} unknown</span>
-                                  )}
-                                </span>
-                              ))}
-                          </span>
-                        </Link>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </section>
-              <section className="card overview-evolution">
-                <div className="card-h">
-                  <h2>Configuration comparisons</h2>
-                  <span className="spacer" />
-                  <Link href="/configurations" className="sub">
-                    Configurations <IconChevron size={12} />
-                  </Link>
-                </div>
-                {!changes.length ? (
-                  <div className="overview-quiet overview-evolution-empty">
-                    <IconLayers size={22} />
-                    <div>
-                      <b>Compare results across configuration versions.</b>
-                      <p>
-                        Evaluate a different model, reasoning effort or instruction bundle on the
-                        same benchmark and task set to compare results.
-                      </p>
+                      <Link href="/resources" className="btn sm">
+                        Check resources
+                      </Link>
                     </div>
-                  </div>
-                ) : (
-                  <div className="matrix-wrap">
-                    <table className="table overview-change-table">
-                      <thead>
-                        <tr>
-                          <th>Configuration version</th>
-                          <th>Benchmark</th>
-                          <th className="r">Paired change</th>
-                          <th className="r">When</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {changes.map(({ line, r, x }) => {
-                          const d = x.versus?.diff;
-                          const metric = x.metric ?? SCORE;
-                          const direction =
-                            d?.ci && d.ci[0] > 0 ? 1 : d?.ci && d.ci[1] < 0 ? -1 : 0;
-                          const sign =
-                            direction === 0
-                              ? "flat"
-                              : direction > 0 === metric.higherIsBetter
-                                ? "up"
-                                : "down";
-                          const query = new URLSearchParams({ m: line, b: x.benchmark });
-                          if (x.condition) query.set("c", x.condition);
-                          if (x.taskSet) query.set("tasks", x.taskSet);
-                          if (metric.name) query.set("metric", metric.name);
-                          return (
-                            <tr key={`${line}/${x.job}`}>
-                              <td>
-                                <Link href={`/configurations?${query}`}>
-                                  <b>{line}</b>
-                                </Link>
-                                <div className="mono faint">
-                                  {x.versus?.revision.slice(0, 6)} → {r.revision.slice(0, 6)}
-                                </div>
-                                {r.lineage?.note && (
-                                  <div className="catalog-sub">{r.lineage.note}</div>
-                                )}
-                              </td>
-                              <td className="faint">{x.benchmark}</td>
-                              <td className={`r num delta-${sign}`}>
-                                {d ? fmtMetric(d.mean, metric, true) : "—"}
-                                <div className="faint catalog-sub">
-                                  {metric.label} · {x.versus?.pairedTasks} paired
-                                  {x.versus?.subset ? " · subset" : ""}
-                                </div>
-                              </td>
-                              <td className="r faint">{ago(x.at)}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
                   </div>
                 )}
-              </section>
-              <OverviewTaxonomy products={products} />
-              {steps.some((s) => !s.done) && (
-                <section className="overview-start">
-                  <div className="overview-section-heading">
-                    <div>
-                      <h2>Getting started</h2>
-                      <p>Prepare a local setup when you are ready to evaluate.</p>
-                    </div>
-                    <span className="faint">
-                      {steps.filter((s) => s.done).length}/{steps.length} complete
+                {running.slice(0, 5).map((j) => {
+                  const total = j.summary.reduce((n, s) => n + s.trials, 0);
+                  const pending = j.summary.reduce((n, s) => n + s.pending, 0);
+                  return (
+                    <Link key={j.id} href={jobPath(j.id)} className="overview-job-row">
+                      <IconFlask size={16} />
+                      <span className="overview-row-main">
+                        <b>{jobLabel(j)}</b>
+                        <small>{j.spec.benchmark}</small>
+                      </span>
+                      <span className="overview-progress">
+                        <progress
+                          value={total - pending}
+                          max={Math.max(total, 1)}
+                          aria-label={`${jobLabel(j)} completed trials`}
+                        />
+                        <small>
+                          {total - pending}/{total} trials
+                        </small>
+                      </span>
+                    </Link>
+                  );
+                })}
+                {activeRuns.map((r) => (
+                  <Link key={r.id} href={runPath(r.id)} className="overview-job-row">
+                    <IconRuns size={16} />
+                    <span className="overview-row-main">
+                      <b>{runTitle(r)}</b>
+                      {r.reason && r.state === "queued" && <small>{r.reason}</small>}
                     </span>
+                    <StateBadge state={r.state} />
+                  </Link>
+                ))}
+                {runs.length > 0 && <RunHealthSummary runs={runs} />}
+                <Link href="/runs" className="overview-text-link">
+                  View runs <IconChevron size={13} />
+                </Link>
+              </div>
+              <div className="overview-activity-right">
+                <h3>Needs review</h3>
+                {!review.length ? (
+                  <p className="overview-quiet">
+                    {jobs.error
+                      ? "Review status unavailable."
+                      : jobs.data
+                        ? "No invalid or unknown trials in recently ended evaluations."
+                        : "Loading evaluations…"}
+                  </p>
+                ) : (
+                  review.map((j) => (
+                    <Link
+                      key={j.id}
+                      href={`${jobPath(j.id)}?result=issues`}
+                      className="overview-review-row"
+                    >
+                      <span className="overview-row-main">
+                        <b>{jobLabel(j)}</b>
+                        <small>{j.spec.benchmark}</small>
+                      </span>
+                      <span className="overview-review-scores">
+                        {j.summary
+                          .filter((s) => s.invalid || s.unknown)
+                          .map((s) => (
+                            <span key={s.method}>
+                              {s.method}
+                              {s.invalid > 0 && (
+                                <span className="bad-text"> · {s.invalid} invalid</span>
+                              )}
+                              {s.unknown > 0 && (
+                                <span className="warn-text"> · {s.unknown} unknown</span>
+                              )}
+                            </span>
+                          ))}
+                      </span>
+                    </Link>
+                  ))
+                )}
+              </div>
+            </div>
+          </section>
+          {methods.data && (
+            <section className="card overview-evolution">
+              <div className="card-h">
+                <h2>Configuration comparisons</h2>
+                <span className="spacer" />
+                <Link href="/configurations" className="sub">
+                  Configurations <IconChevron size={12} />
+                </Link>
+              </div>
+              {!changes.length ? (
+                <div className="overview-quiet overview-evolution-empty">
+                  <IconLayers size={22} />
+                  <div>
+                    <b>Compare results across configuration versions.</b>
+                    <p>
+                      Evaluate a different model, reasoning effort or instruction bundle on the same
+                      benchmark and task set to compare results.
+                    </p>
                   </div>
-                  <ol>
-                    {steps.map((s) => (
-                      <li key={s.label} className={s.done ? "done" : ""}>
-                        <span className="overview-step-mark">
-                          {s.done ? <IconCheck size={12} /> : <IconChevron size={12} />}
-                        </span>
-                        <div>
-                          <Link href={s.href}>{s.label}</Link>
-                          <small>{s.hint}</small>
-                        </div>
-                      </li>
-                    ))}
-                  </ol>
-                </section>
+                </div>
+              ) : (
+                <div className="matrix-wrap">
+                  <table className="table overview-change-table">
+                    <thead>
+                      <tr>
+                        <th>Configuration version</th>
+                        <th>Benchmark</th>
+                        <th className="r">Paired change</th>
+                        <th className="r">When</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {changes.map(({ line, r, x }) => {
+                        const d = x.versus?.diff;
+                        const metric = x.metric ?? SCORE;
+                        const direction = d?.ci && d.ci[0] > 0 ? 1 : d?.ci && d.ci[1] < 0 ? -1 : 0;
+                        const sign =
+                          direction === 0
+                            ? "flat"
+                            : direction > 0 === metric.higherIsBetter
+                              ? "up"
+                              : "down";
+                        const query = new URLSearchParams({ m: line, b: x.benchmark });
+                        if (x.condition) query.set("c", x.condition);
+                        if (x.taskSet) query.set("tasks", x.taskSet);
+                        if (metric.name) query.set("metric", metric.name);
+                        return (
+                          <tr key={`${line}/${x.job}`}>
+                            <td>
+                              <Link href={`/configurations?${query}`}>
+                                <b>{line}</b>
+                              </Link>
+                              <div className="mono faint">
+                                {x.versus?.revision.slice(0, 6)} → {r.revision.slice(0, 6)}
+                              </div>
+                              {r.lineage?.note && (
+                                <div className="catalog-sub">{r.lineage.note}</div>
+                              )}
+                            </td>
+                            <td className="faint">{x.benchmark}</td>
+                            <td className={`r num delta-${sign}`}>
+                              {d ? fmtMetric(d.mean, metric, true) : "—"}
+                              <div className="faint catalog-sub">
+                                {metric.label} · {x.versus?.pairedTasks} paired
+                                {x.versus?.subset ? " · subset" : ""}
+                              </div>
+                            </td>
+                            <td className="r faint">{ago(x.at)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               )}
-            </>
+            </section>
+          )}
+          {catalog.data && <OverviewTaxonomy products={products} />}
+          {loaded && steps.some((s) => !s.done) && (
+            <section className="overview-start">
+              <div className="overview-section-heading">
+                <div>
+                  <h2>Getting started</h2>
+                  <p>Prepare a local setup when you are ready to evaluate.</p>
+                </div>
+                <span className="faint">
+                  {steps.filter((s) => s.done).length}/{steps.length} complete
+                </span>
+              </div>
+              <ol>
+                {steps.map((s) => (
+                  <li key={s.label} className={s.done ? "done" : ""}>
+                    <span className="overview-step-mark">
+                      {s.done ? <IconCheck size={12} /> : <IconChevron size={12} />}
+                    </span>
+                    <div>
+                      <Link href={s.href}>{s.label}</Link>
+                      <small>{s.hint}</small>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
           )}
         </div>
       </div>
@@ -408,7 +457,7 @@ function SummaryCard(props: {
   href: string;
   icon: React.ReactNode;
   label: string;
-  value: number;
+  value: number | undefined;
   unit: string;
   detail: string;
 }) {
@@ -420,10 +469,10 @@ function SummaryCard(props: {
         <IconChevron size={14} />
       </span>
       <span className="overview-summary-value">
-        <b>{props.value}</b>
+        <b>{props.value ?? "—"}</b>
         <span>{props.unit}</span>
       </span>
-      <span className="overview-summary-detail">{props.detail}</span>
+      {props.value !== undefined && <span className="overview-summary-detail">{props.detail}</span>}
     </Link>
   );
 }

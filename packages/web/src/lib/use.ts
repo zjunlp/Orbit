@@ -18,8 +18,16 @@ export interface Async<T> {
 export function useAsync<T>(
   fn: (signal: AbortSignal, previous: T | undefined) => Promise<T>,
   deps: unknown[],
-  opts: { pollMs?: number; poll?: boolean; resetKey?: unknown } = {},
+  opts: {
+    /** Pause reads and polling without discarding the last result. */
+    enabled?: boolean;
+    pollMs?: number;
+    nextPollMs?: (data: T) => number;
+    poll?: boolean;
+    resetKey?: unknown;
+  } = {},
 ): Async<T> {
+  const enabled = opts.enabled ?? true;
   const [result, setResult] = useState<{ key: unknown; data?: T; error: string | null }>({
     key: opts.resetKey,
     error: null,
@@ -38,11 +46,18 @@ export function useAsync<T>(
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: caller controls deps
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     const controller = new AbortController();
     request.current = controller;
     const key = opts.resetKey;
-    const polling = visiblePolling(reload, () => optsRef.current);
+    // Schedule from the response that just settled, before React renders the new data.
+    // Failed requests still use the normal retry interval.
+    let nextPollMs: number | undefined;
+    const polling = visiblePolling(reload, () => ({
+      poll: optsRef.current.poll,
+      pollMs: nextPollMs ?? optsRef.current.pollMs,
+    }));
     setLoading(true);
     const load = fnRef.current;
     Promise.resolve()
@@ -53,6 +68,7 @@ export function useAsync<T>(
       .then(
         (data) => {
           if (!live || controller.signal.aborted) return;
+          nextPollMs = optsRef.current.nextPollMs?.(data);
           setResult({ key, data, error: null });
           setLoading(false);
           polling.settled();
@@ -74,7 +90,7 @@ export function useAsync<T>(
       controller.abort();
       polling.dispose();
     };
-  }, [...deps, tick, opts.resetKey]);
+  }, [...deps, tick, opts.resetKey, enabled]);
 
   // Polling switched on (or its interval changed) after the last request settled: restart it.
   const first = useRef(true);
@@ -84,14 +100,14 @@ export function useAsync<T>(
       first.current = false;
       return;
     }
-    if (opts.poll && opts.pollMs && document.visibilityState !== "hidden") reload();
+    if (enabled && opts.poll && opts.pollMs && document.visibilityState !== "hidden") reload();
   }, [opts.poll, opts.pollMs]);
 
   const current = Object.is(result.key, opts.resetKey);
   return {
     data: current ? result.data : undefined,
     error: current ? result.error : null,
-    loading: !current || loading,
+    loading: enabled && (!current || loading),
     reload,
   };
 }

@@ -6,25 +6,34 @@
 
 ## 1. 接入 SSH 服务器
 
+先查看 `orbit node add --help`。以下步骤适用于列出 `<host>` 和 `--observe-only` 的 CLI。
+若显示 `<url>`，请先阅读[从旧版迁移](#从旧版迁移)，切勿把 SSH 别名当作服务地址。
+
 以下示例假定主节点上**运行 Orbit daemon 的用户**已配置 SSH 别名 `gpu-lab`。
 在该用户的 `~/.ssh/config` 配置地址、账号、端口、密钥或跳板机。Orbit 只接收别名或主机名。
 先核实并信任远端主机密钥，再检查能否免交互登录。
 
 ```bash
 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes gpu-lab hostname
-orbit node add gpu-lab
-orbit node ls
-orbit resources
-orbit web --open
 ```
 
-也可在 **Resources → Add SSH server** 填写别名，点击 **Add server**。
-默认接入会尝试在远端准备运行环境。一旦具备执行条件，符合要求的排队任务就可能自动派到该机。
+确认返回的是目标机器后，选择一种接入方式。**只看资源**时使用以下命令。它会复用 SSH 连接，
+跳过 Docker 检查、worker 上传和启动。
 
-**只看资源**时，改用 `orbit node add gpu-lab --observe-only`，或在添加前勾选 **Observe only**。
-这样只做 SSH 探测，跳过 Docker 检查、worker 上传和启动。后续采样会复用 SSH 连接。
+```bash
+orbit node add gpu-lab --observe-only
+```
+
+**允许调度**时，先确认远端账号的数据盘和存储配置，再执行以下命令。它也可以将只读节点切换为执行节点。
+Orbit 会尝试在远端准备运行环境，一旦就绪，符合要求的排队任务就可能自动派到该机。
+
+```bash
+orbit node add gpu-lab
+```
+
+用 `orbit node ls` 和 `orbit resources` 核对状态。也可用 `orbit web --open` 打开工作台，
+在 **Resources → Add SSH server** 填写别名。只读接入需在 **Add server** 前勾选 **Observe only**。
 点击已登记服务器的名称，在详情页通过 **Enable execution** 或 **Switch to observe only** 切换模式，点击 **Confirm change** 生效。
-也可以重新运行 `orbit node add gpu-lab` 启用调度。
 有待同步的远端任务时，先等同步完成再切到只读模式。
 
 | 页面状态 | 含义 |
@@ -47,6 +56,8 @@ SSH 探测需要 Linux 的 `/proc` 和常用系统工具。GPU 信息来自 `nvi
   从源码开发时，先在仓库根目录运行 `pnpm build` 生成 worker。
 - Orbit 在该账号下复用或启动 daemon，使用 SSH 隧道连接远端回环端口。无需开放集群入站端口或手动传递令牌。
   worker 保留自己的 Orbit 状态，任务结束或断开 SSH 后仍可能在运行。请给同一台服务器保留一个稳定的别名。
+- 主节点上的 `orbit config` 只显示本机配置。远端的运行目录和代码缓存 `<data>/cache/bundles/`
+  使用远端 daemon 的[数据目录](local-data.md)。若提示数据盘已变更，请在原 worker 恢复原挂载后再重试。
 - 默认接入遇到执行环境不满足时，可先查看资源并按页面或 `orbit node ls` 的提示修复。Orbit 会重试准备执行环境。
   显式的 `--observe-only` 会一直保持只读。
 
@@ -56,7 +67,9 @@ SSH 探测需要 Linux 的 `/proc` 和常用系统工具。GPU 信息来自 `nvi
 Orbit 数据目录，升级主节点。如果远端自行安装并运行 Orbit，也应升级至兼容版本再启动。
 旧的 URL 登记会保留为离线记录，旧监听设置和令牌不能用于新连接。将原节点名配置为指向原机器的
 SSH 别名，再运行 `orbit node add gpu-lab`，把示例别名换成原节点名。用 `orbit node ls` 确认状态。
-当前集群协议为 3，协议不匹配的 worker 不会接收新任务。
+当前集群协议为 4。主节点和 worker 需使用相同协议，协议不匹配时不会派发新任务。
+升级后的首次派发会按新规则核对包内文件和目录权限、链接关系，可能需要重新上传代码包。
+原有缓存和 Run 记录会保留，升级前请确认数据盘有足够空间。
 
 ## 2. 自动或手动放置
 
@@ -86,13 +99,17 @@ CLI 也可以预览和确认。将 `RUN_ID` 换成提交返回的 ID。只指定
 指定 GPU 时，从 `orbit resources --json` 的目标服务器报告中复制完整的 GPU UUID，按逗号分隔。
 
 ```bash
-orbit resources --json
 orbit place RUN_ID --node gpu-lab --gpu-ids GPU_UUID_1,GPU_UUID_2 --check
-orbit place RUN_ID --node gpu-lab --gpu-ids GPU_UUID_1,GPU_UUID_2
+```
+
+`--check` 只预览。确认预览中的节点、GPU 和排队情况符合预期后，去掉该选项再提交分配。
+
+```bash
+orbit place RUN_ID --node gpu-lab --gpu-ids GPU_UUID_1,GPU_UUID_2 &&
 orbit show RUN_ID
 ```
 
-`--check` 只预览。`orbit place RUN_ID --auto` 和 `orbit place RUN_ID --manual` 分别对应
+`orbit place RUN_ID --auto` 和 `orbit place RUN_ID --manual` 分别对应
 **Automatic** 和 **Hold**。重新分配始终保留提交时的节点、GPU 范围、卡型和显存等限制。
 
 预览不预留资源。确认时会重新检查任务是否仍在本机队列，启动前还会检查队列保护、启动并发、
@@ -105,14 +122,20 @@ orbit show RUN_ID
 **普通 Run** 使用 Docker。项目代码快照按内容哈希传输，同一份快照可复用远端缓存。
 process 后端、带服务或 checkpoint 的 Run、带 `-m` 宿主路径挂载的 Run、关闭快照的项目留在提交节点。
 后续阶段通过 `after.copy` 从宿主复制文件时，Run 也留在提交节点。其他可远程执行的后续阶段会回传状态、失败原因和计时。
-大数据集和权重应放在快照之外，分别在有数据的节点登记同名数据集，路径可不同。
+大数据集和权重应放在快照之外。在每个有数据的节点上，用该账号的 Orbit CLI 登记同名数据集，
+路径可不同。先用 `orbit data ls` 检查已有登记，再按需执行以下命令。
 
 ```bash
 orbit data add imagenet /data/imagenet
+```
+
+确认登记完成后，回到主节点的项目目录提交任务。
+
+```bash
 orbit run --image my-project:tag -d imagenet --gpus 1 -- python train.py
 ```
 
-在远端登记数据需要该账号下可用的 Orbit CLI。使用 `--auth` 需要执行端具备同名凭据配置和相应的
+使用 `--auth` 需要执行端具备同名凭据配置和相应的
 Agent 运行环境。`--pass-env` 读取执行端 daemon 的环境，放置预检不会验证变量是否存在。
 
 **评测**只允许部分 solve Run 远程执行。创建 solve 时，主节点需已接入执行节点，任务使用预构建
@@ -132,6 +155,8 @@ Agent 凭据、传入环境变量或 Agent bundle 的 solve 留在主节点。�
 - `orbit wait RUN_ID` 等待执行与清理。`Records are still syncing` 表示记录还在回传，
   此时暂不能删除 Run，下载的日志也可能不完整。`orbit logs RUN_ID --follow` 会等到日志收齐。
   断线或主节点重启后会续传。worker 恢复时如果日志被替换，CLI 会提示并重印，Web 会清除旧行号选择。
+  大量采样事件分批回传。主节点保存每批事件和进度，中断后从上次成功写入的位置继续。
+  记录同步完成后，`orbit show` 的 `local mirror` 和 `orbit folders` 只统计主节点实际保留的文件。
 - API 的 `recordSync` 为 `pending`、`complete` 或 `unknown`。记录同步和清理分别确认，
   等待日志传输不会延长已确认清理的资源预留。
 - `orbit cancel RUN_ID` 会在 worker 不可达时保留取消请求，重连后再送达。**Cancellation requested**

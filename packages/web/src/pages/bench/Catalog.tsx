@@ -22,7 +22,7 @@ import {
   IconX,
 } from "../../components/icons.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
-import { Link, Loading } from "../../components/ui.tsx";
+import { ActionDialog, Link, Loading } from "../../components/ui.tsx";
 import {
   api,
   type CalibrationCheck,
@@ -1045,8 +1045,13 @@ export function CalibrationDetail({ e }: { e: CatalogEntry }) {
             Policy calibration requires fixed batches, which this registration does not support.
           </p>
           <p>
-            Run an ordinary evaluation with <code>orbit bench run --sample-plan</code>, then use{" "}
-            <code>orbit bench rescore</code> on a completed trial.
+            Start an ordinary evaluation with your registered policy and frozen sample plan using{" "}
+            <code>
+              orbit bench run {e.benchmark.name} --method model=policy,policyRef=POLICY
+              --sample-plan samples.json
+            </code>
+            . Once the job finishes, rescore one trial with{" "}
+            <code>orbit bench rescore JOB --trial TRIAL</code>.
           </p>
         </div>
       ) : policyOnly(e) ? (
@@ -1062,9 +1067,8 @@ export function CalibrationDetail({ e }: { e: CatalogEntry }) {
       ) : (
         <div className="catalog-empty">
           <p>
-            No calibration recorded. Calibration runs the do-nothing and reference baselines on
-            sampled tasks and checks validity, expected scores, repeats, cleanup and a rescore from
-            saved evidence.
+            No calibration recorded. Calibration runs available baselines on sampled tasks and
+            checks validity, expected scores, repeatability, cleanup and rescoring where supported.
           </p>
           <p className="faint">
             Use <b>Calibrate</b> on this row, or{" "}
@@ -1115,7 +1119,7 @@ function CalibrationResult({ r }: { r: CalibrationReport }) {
             budget
             {r.budget?.expiredAt ? " · budget exhausted" : ""}
             {r.phase !== "done" && r.budget?.executionEndedAt
-              ? " · execution finished; waiting for resource cleanup"
+              ? " · waiting for rescoring or resource cleanup"
               : ""}
           </span>
         ) : (
@@ -1416,8 +1420,8 @@ function CalibrateDialog({
   const canOracle =
     caps?.calibration?.oracle !== "none" && (!caps || caps.methods.includes("oracle"));
   const canRescore = caps?.rescore !== "none";
-  const [sample, setSample] = useState(3);
-  const [seeds, setSeeds] = useState(2);
+  const [sampleText, setSampleText] = useState("3");
+  const [seedsText, setSeedsText] = useState("2");
   const [suite, setSuite] = useState("");
   const [oracle, setOracle] = useState(canOracle);
   const [rescore, setRescore] = useState(canRescore);
@@ -1434,7 +1438,10 @@ function CalibrateDialog({
     },
     [],
   );
-  const [budget, setBudget] = useState(20);
+  const [budgetText, setBudgetText] = useState("20");
+  const sample = Number(sampleText);
+  const seeds = Number(seedsText);
+  const budget = Number(budgetText);
   const maxEpisodes = Math.min(5, caps?.embodied?.batch?.maxEpisodes ?? 5);
   const validPlan = Boolean(plan && plan.items.length >= 2 && plan.items.length <= maxEpisodes);
   const validBudget = Number.isFinite(budget) && budget > 0 && budget <= 30;
@@ -1507,17 +1514,8 @@ function CalibrateDialog({
     }
   };
   return (
-    <div className="overlay calibration-overlay" onMouseDown={onClose}>
-      <div
-        className="dialog calibration-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="calibrate-title"
-        onMouseDown={(ev) => ev.stopPropagation()}
-        onKeyDown={(ev) => {
-          if (ev.key === "Escape") onClose();
-        }}
-      >
+    <ActionDialog titleId="calibrate-title" onClose={onClose} dismissOutside>
+      <div className="calibration-dialog">
         <div className="dialog-h" id="calibrate-title">
           Calibrate {e.benchmark.name}
         </div>
@@ -1556,8 +1554,8 @@ function CalibrateDialog({
                   min={0.1}
                   max={30}
                   step={0.1}
-                  value={budget}
-                  onChange={(ev) => setBudget(Number(ev.target.value))}
+                  value={budgetText}
+                  onChange={(ev) => setBudgetText(ev.target.value)}
                 />
               </div>
               {readingPlan && <p role="status">Reading sample plan…</p>}
@@ -1599,8 +1597,8 @@ function CalibrateDialog({
           ) : (
             <>
               <p className="muted">
-                Runs the do-nothing baseline{canOracle ? " and the reference solution" : ""} on
-                sampled tasks. No model is called.
+                Runs the do-nothing baseline{oracle ? " and the reference solution" : ""} on sampled
+                tasks. Benchmarks with an LLM judge still call it for grading.
               </p>
               <div className="form-grid">
                 <label htmlFor="cal-sample">Tasks</label>
@@ -1610,8 +1608,8 @@ function CalibrateDialog({
                   type="number"
                   min={1}
                   max={100}
-                  value={sample}
-                  onChange={(ev) => setSample(Math.max(1, Number(ev.target.value) || 1))}
+                  value={sampleText}
+                  onChange={(ev) => setSampleText(ev.target.value)}
                 />
                 <label htmlFor="cal-seeds">Seeds</label>
                 <input
@@ -1620,8 +1618,8 @@ function CalibrateDialog({
                   type="number"
                   min={1}
                   max={10}
-                  value={seeds}
-                  onChange={(ev) => setSeeds(Math.max(1, Number(ev.target.value) || 1))}
+                  value={seedsText}
+                  onChange={(ev) => setSeedsText(ev.target.value)}
                 />
                 <label htmlFor="cal-suite">Suite</label>
                 <select
@@ -1696,7 +1694,7 @@ function CalibrateDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ActionDialog>
   );
 }
 

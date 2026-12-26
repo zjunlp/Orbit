@@ -806,7 +806,9 @@ class CoreTests(unittest.TestCase):
             with patch("websockets.server.serve", listen):
                 task = asyncio.create_task(serve_actions(policy, metadata, "127.0.0.1", 0, reset=reset))
                 try:
-                    await loop.run_in_executor(None, run_trials, await ready)
+                    await asyncio.wait((ready, task), timeout=5, return_when=asyncio.FIRST_COMPLETED)
+                    self.assertTrue(ready.done(), "The local policy server did not become ready")
+                    await loop.run_in_executor(None, run_trials, ready.result())
                 finally:
                     task.cancel()
                     with suppress(asyncio.CancelledError):

@@ -1,10 +1,12 @@
 // Hugging Face Hub downloads over plain HTTPS with curl: no `hf` CLI or Python is needed, the
 // daemon's proxy settings apply, mirrors work through the endpoint, and every file is checked
 // against the Hub's own SHA-256 (LFS) or Git blob ID before it is accepted.
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { dirname, join, matchesGlob, normalize, sep } from "node:path";
+import { createReadStream, lstatSync, mkdirSync, statSync } from "node:fs";
+import { join, matchesGlob, normalize, sep } from "node:path";
+
+import { downloadSize } from "../../lib/download-format.ts";
+import { DownloadMismatch, downloadFile, downloadListing } from "./http-download.ts";
 
 export const HF_ENDPOINT = "https://huggingface.co";
 
@@ -39,42 +41,6 @@ export function hfEndpoint(explicit?: string, env: NodeJS.ProcessEnv = process.e
   return (explicit ?? env.HF_ENDPOINT ?? HF_ENDPOINT).replace(/\/+$/, "");
 }
 
-function curl(args: string[], token?: string, limit = 64 * 1024 * 1024): Promise<string> {
-  return new Promise((ok, fail) => {
-    let out = "";
-    let err = "";
-    const child = spawn(
-      "curl",
-      [
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--retry",
-        "3",
-        "--connect-timeout",
-        "30",
-        ...(token ? ["--header", "@-"] : []),
-        ...args,
-      ],
-      { stdio: [token ? "pipe" : "ignore", "pipe", "pipe"] },
-    );
-    child.on("error", (e) => fail(new Error(`curl could not start: ${e.message}`)));
-    child.stdout?.on("data", (chunk: Buffer) => {
-      out += chunk.toString();
-      if (out.length > limit) child.kill();
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      err += chunk.toString();
-    });
-    child.on("close", (code) =>
-      code === 0 ? ok(out) : fail(new Error(err.trim() || `curl exited with ${code}`)),
-    );
-    // Authorization is never passed on the command line; curl drops it on cross-host redirects.
-    child.stdin?.end(token ? `Authorization: Bearer ${token}\n` : undefined);
-  });
-}
-
 const encode = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 
 /** Files of one revision, with sizes and content IDs, and the commit the revision resolves to. */
@@ -86,23 +52,44 @@ export async function hfListing(
   const url = `${opts.endpoint}/api/${repo.type}/${repo.repo}/revision/${encodeURIComponent(revision)}?blobs=true`;
   let body: { sha?: unknown; siblings?: unknown };
   try {
-    body = JSON.parse(await curl([url], opts.token));
+    body = JSON.parse(await downloadListing(url, opts.token));
   } catch (e) {
     throw new Error(
       `Cannot list ${repo.repo}@${revision} on ${opts.endpoint}: ${(e as Error).message}. Gated repositories need --accept-terms and --token-env.`,
     );
   }
-  if (typeof body.sha !== "string" || !Array.isArray(body.siblings))
+  if (
+    typeof body?.sha !== "string" ||
+    !/^[0-9a-f]{40}$/.test(body.sha) ||
+    !Array.isArray(body.siblings)
+  )
     throw new Error(`Unexpected Hub response for ${repo.repo}@${revision}`);
+  const seen = new Set<string>();
   const files = body.siblings.map((s: Record<string, unknown>) => {
-    const path = String(s.rfilename ?? "");
+    const path = typeof s?.rfilename === "string" ? s.rfilename : "";
     const clean = normalize(path);
-    if (!path || clean !== path || path.startsWith("/") || clean.split(sep).includes(".."))
+    if (
+      !path ||
+      clean !== path ||
+      path.startsWith("/") ||
+      path.includes("\0") ||
+      clean.split(sep).some((part) => !part || part === "." || part === "..")
+    )
       throw new Error(`Refusing unsafe repository path: ${path}`);
+    if (seen.has(path)) throw new Error(`Duplicate Hub file: ${path}`);
+    seen.add(path);
+    if (typeof s.size !== "number" || !Number.isSafeInteger(s.size) || s.size < 0)
+      throw new Error(`Unexpected Hub file size for ${path}`);
     const lfs = s.lfs as { sha256?: unknown } | undefined;
+    if (
+      lfs
+        ? typeof lfs.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(lfs.sha256)
+        : typeof s.blobId !== "string" || !/^[0-9a-f]{40}$/.test(s.blobId)
+    )
+      throw new Error(`Missing or invalid Hub content ID for ${path}`);
     return {
       path,
-      size: Number(s.size ?? 0),
+      size: s.size,
       ...(typeof lfs?.sha256 === "string" ? { sha256: lfs.sha256 } : {}),
       ...(typeof s.blobId === "string" ? { blobId: s.blobId } : {}),
     };
@@ -123,18 +110,33 @@ async function digest(file: string, algorithm: "sha256" | "sha1", prefix?: strin
   return hash.digest("hex");
 }
 
-/** Check both new and cached files against the same published content IDs. */
-async function checkFile(root: string, file: HfFile): Promise<void> {
+function localFile(root: string, file: HfFile, create: boolean) {
+  const components = file.path.split(sep);
+  let dir = root;
+  for (const part of ["", ...components.slice(0, -1)]) {
+    dir = join(dir, part);
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    if (!st && create) mkdirSync(dir, { recursive: part === "", mode: 0o700 });
+    else if (!st?.isDirectory()) throw new Error(`${dir}: expected a local download directory`);
+  }
   const path = join(root, file.path);
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (st && !st.isFile()) throw new Error(`${path}: expected a regular download file`);
+  return path;
+}
+
+/** Check both new and cached files against the same published content IDs. */
+async function checkFile(path: string, file: HfFile): Promise<void> {
   const st = statSync(path, { throwIfNoEntry: false });
-  if (!st?.isFile()) throw new Error(`missing ${file.path}`);
-  if (st.size !== file.size) throw new Error(`${file.path}: expected ${file.size} bytes`);
+  if (!st?.isFile()) throw new DownloadMismatch(`missing ${file.path}`);
+  if (st.size !== file.size)
+    throw new DownloadMismatch(`${file.path}: expected ${file.size} bytes`);
   if (file.sha256) {
     if ((await digest(path, "sha256")) !== file.sha256)
-      throw new Error(`${file.path}: SHA-256 mismatch`);
+      throw new DownloadMismatch(`${file.path}: SHA-256 mismatch`);
   } else if (file.blobId) {
     if ((await digest(path, "sha1", `blob ${st.size}\0`)) !== file.blobId)
-      throw new Error(`${file.path}: Git blob mismatch`);
+      throw new DownloadMismatch(`${file.path}: Git blob mismatch`);
   }
 }
 
@@ -156,26 +158,25 @@ export async function hfDownload(
   const prefix = repo.type === "models" ? "" : `${repo.type}/`;
   const bytes = files.reduce((n, f) => n + f.size, 0);
   opts.log?.(
-    `${repo.repo}@${listing.sha.slice(0, 12)}: ${files.length} file(s), ${(bytes / 1e6).toFixed(1)} MB`,
+    `${repo.repo}@${listing.sha.slice(0, 12)}: ${files.length} file(s), ${downloadSize(bytes)}`,
   );
   for (const file of files) {
-    const target = join(directory, file.path);
+    const target = localFile(directory, file, true);
     try {
-      await checkFile(directory, file);
+      await checkFile(target, file);
       continue;
-    } catch {}
-    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-    opts.log?.(`  ${file.path} (${(file.size / 1e6).toFixed(1)} MB)`);
+    } catch (error) {
+      if (!(error instanceof DownloadMismatch)) throw error;
+    }
+    opts.log?.(`  ${file.path} (${downloadSize(file.size)})`);
     const source = `${opts.endpoint}/${prefix}${repo.repo}/resolve/${listing.sha}/${encode(file.path)}`;
     // A complete stale file cannot be resumed: start over when its size already matches.
-    const resume = existsSync(target) && statSync(target).size < file.size;
-    await curl([...(resume ? ["--continue-at", "-"] : []), "--output", target, source], opts.token);
-    try {
-      await checkFile(directory, file);
-    } catch (e) {
-      rmSync(target, { force: true });
-      throw e;
-    }
+    const previous = lstatSync(target, { throwIfNoEntry: false });
+    await downloadFile(source, target, {
+      resume: Boolean(previous && previous.size < file.size),
+      token: opts.token,
+      verify: (path) => checkFile(path, file),
+    });
   }
   return { resolved: listing.sha, files: files.length, bytes };
 }
@@ -192,6 +193,6 @@ export async function hfCheck(
   const files = selectFiles(listing.files, opts.includes);
   if (!files.length)
     throw new Error(`No files of ${repo.repo}@${revision} match ${opts.includes?.join(", ")}`);
-  for (const file of files) await checkFile(directory, file);
+  for (const file of files) await checkFile(localFile(directory, file, false), file);
   return listing.sha;
 }

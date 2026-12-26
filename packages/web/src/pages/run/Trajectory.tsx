@@ -23,6 +23,11 @@ export function TrajectoryTab({
   compact?: boolean;
   trialContext?: TrajectoryTrial;
 }) {
+  const [submitter, setSubmitter] = useState(false);
+  const session = useAsync((signal) => api.session(run.id, signal), [run.id], {
+    enabled: submitter,
+    resetKey: run.id,
+  });
   const source = useAsync(
     (signal) =>
       trialContext?.report !== undefined && trialContext.adopted?.solveRunId !== run.id
@@ -31,11 +36,10 @@ export function TrajectoryTab({
     [run.id, run.state, run.cleanup],
     {
       resetKey: run.id,
-      poll: isActive(run.state),
+      poll: !submitter && isActive(run.state),
       pollMs: 5000,
     },
   );
-  const [submitter, setSubmitter] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildError, setRebuildError] = useState("");
   const canRebuild = !isActive(run.state) && run.cleanup === "done";
@@ -89,7 +93,12 @@ export function TrajectoryTab({
               {rebuilding ? "Rebuilding…" : "Rebuild trajectory"}
             </button>
           )}
-          <button type="button" className="btn sm" disabled={rebuilding} onClick={source.reload}>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={rebuilding}
+            onClick={submitter ? session.reload : source.reload}
+          >
             Refresh
           </button>
         </div>
@@ -100,7 +109,7 @@ export function TrajectoryTab({
         </div>
       )}
       {submitter ? (
-        <SubmitterSession run={run} />
+        <SubmitterSession run={run} session={session} />
       ) : source.error ? (
         <>
           <Empty title="Trajectory unavailable">

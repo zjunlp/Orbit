@@ -1,37 +1,53 @@
 // Bench job commands: start a job (`run`), list, inspect, report, cancel, consolidate, rescore,
 // remove, measure usage and compare.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
   BenchJobFilter,
-  type BenchJobList,
+  BenchJobSubmission,
+  type BenchJobSubmissionInput,
+  type BenchJobSummaryList,
   BenchSubmissionRequestId,
-  CHECK_AGENT_VERSION,
-  CHECK_EXPECTED_IDENTITIES,
-  CHECK_SCHEDULING_STRUCTURE,
-  type Health,
-  SamplePlan,
+  EpisodeSample,
+  Folder,
+  Method,
   ScheduleTraceRequest,
   SchedulingWorkload,
-  trialRunIds,
 } from "../contracts/index.ts";
+import { jobDeletionScope } from "../contracts/metrics.ts";
 import type { Print } from "./auth.ts";
 import {
   formatCompare,
   formatJob,
-  formatJobs,
+  formatJobRows,
   formatReport,
   formatUsageTable,
+  jobRow,
   suggestFragment,
 } from "./bench-format.ts";
+import {
+  requireAgentVersionChecks,
+  requireIdentityChecks,
+  requireStructureChecks,
+  submitBenchJob,
+  waitForSubmitted,
+} from "./bench-submission.ts";
 import { registerTiming } from "./bench-timing.ts";
 import { confirmTyped } from "./confirm.ts";
 import { compactTable as table } from "./format.ts";
-import { kv, numericOption } from "./options.ts";
-import { readTaskFile } from "./task-file.ts";
+import {
+  agentSelector,
+  checkInput,
+  collect,
+  integer,
+  kv,
+  num,
+  numericOption,
+  optionPath,
+  parseInput,
+} from "./options.ts";
+import { parseJson, readJsonFile, readTaskFile } from "./task-file.ts";
 
 /**
  * `name=agent[@version][,key=value...]`; a bare `oracle` / `empty` names itself.
@@ -42,7 +58,7 @@ export function parseMethod(text: string): Record<string, string> {
   const i = head?.indexOf("=") ?? -1;
   if (!head || i <= 0)
     throw new Error(`--method must be name=agent[@version][,key=value...]: ${text}`);
-  const [agent = "", version] = head.slice(i + 1).split("@");
+  const { name: agent, version } = agentSelector(head.slice(i + 1));
   const m: Record<string, string> = { name: head.slice(0, i), agent };
   if (version) m.agentVersion = version;
   const keys = ["auth", "model", "effort", "version", "bundle", "entrypoint", "policyRef"];
@@ -50,38 +66,46 @@ export function parseMethod(text: string): Record<string, string> {
     if (!keys.includes(k)) throw new Error(`unknown --method key ${k} (${keys.join(", ")})`);
     if (k === "version" && version && v !== version)
       throw new Error(`--method ${m.name}: conflicting versions ${version} and ${v}`);
-    m[k === "version" ? "agentVersion" : k] = k === "bundle" ? resolve(v) : v;
+    m[k === "version" ? "agentVersion" : k] = k === "bundle" ? optionPath("--method bundle", v) : v;
   }
   return m;
 }
 
-/** Refuse a version-pinned method on a daemon that would run its default CLI instead. */
-export function requireAgentVersionChecks(health: Health, methods: unknown[]): void {
-  if (
-    methods.some((m) => (m as { agentVersion?: unknown }).agentVersion) &&
-    !health.checks?.includes(CHECK_AGENT_VERSION)
-  )
-    throw new Error(
-      `the daemon (orbit ${health.version}) does not honour agentVersion; upgrade it and retry. Nothing was submitted`,
-    );
+const MAX_JOB_FILE_BYTES = 64 * 1024 * 1024;
+
+function jobMethods(flags: string[], file?: string) {
+  const methods: BenchJobSubmissionInput["methods"] = [];
+  const add = (method: unknown, source: string) => {
+    checkInput(Method, method, source);
+    methods.push(method);
+  };
+  for (const flag of flags) add(parseMethod(flag), "--method");
+  if (file !== undefined) {
+    const rows = readJsonFile("--methods-file", file, MAX_JOB_FILE_BYTES);
+    if (!Array.isArray(rows)) throw new Error("--methods-file requires a JSON array of methods");
+    for (const [i, row] of rows.entries()) add(row, `--methods-file item ${i + 1}`);
+  }
+  return methods;
 }
 
-/** Refuse a pinned submission to a daemon that would not check the pin (older daemons drop it). */
-export function requireStructureChecks(health: Health): void {
-  if (!health.checks?.includes(CHECK_SCHEDULING_STRUCTURE))
-    throw new Error("daemon does not support scheduling structure. Nothing was submitted");
-}
-
-export function requireIdentityChecks(health: Health): void {
-  if (!health.checks?.includes(CHECK_EXPECTED_IDENTITIES))
-    throw new Error(
-      `the daemon (orbit ${health.version}) does not check --expect-identity; upgrade it and retry. Nothing was submitted`,
-    );
+export function readSamplePlan(file: string) {
+  const plan = readJsonFile("--sample-plan", file, MAX_JOB_FILE_BYTES);
+  if (!plan || typeof plan !== "object" || !("items" in plan) || !Array.isArray(plan.items))
+    throw new Error("--sample-plan requires a JSON object with an items array");
+  // Fail on the first bad sample instead of collecting errors for up to 100,000 items.
+  for (const [i, item] of plan.items.entries())
+    checkInput(EpisodeSample, item, `--sample-plan item ${i + 1}`);
+  return plan;
 }
 
 /** Stream cursor pages so folder exports only retain the selected IDs. */
-export async function* benchJobPages(c: OrbitClient, filter: BenchJobFilter, requireCursor = true) {
-  let page = await c.benchJobsPage(filter);
+export async function* benchJobPages(
+  c: OrbitClient,
+  filter: BenchJobFilter,
+  requireCursor = true,
+  view: "summary" | "full" = "summary",
+) {
+  let page = await c.benchJobsPage(filter, view);
   if (requireCursor && page.next === undefined)
     throw new Error(
       "This daemon cannot query evaluation history; update or restart Orbit before using history options.",
@@ -92,7 +116,7 @@ export async function* benchJobPages(c: OrbitClient, filter: BenchJobFilter, req
     const cursor = JSON.stringify(page.next);
     if (cursors.has(cursor)) throw new Error("daemon returned a repeated evaluation page cursor");
     cursors.add(cursor);
-    page = await c.benchJobsPage({ ...filter, before: page.next });
+    page = await c.benchJobsPage({ ...filter, before: page.next }, view);
     if (page.next === undefined)
       throw new Error("Daemon stopped returning evaluation page cursors; retry the history query.");
     yield page;
@@ -110,47 +134,43 @@ export function registerBenchJobs(
     .option(
       "-m, --method <spec>",
       "name=agent[@version][,auth=P,model=M,effort=E,version=V,bundle=DIR,entrypoint=E,policyRef=P]; agent: CLI name | external | oracle | empty | policy",
-      (v, p: string[]) => [...p, v],
+      collect,
       [],
     )
-    .option("--methods-file <file>", "JSON array of methods (including external config/passEnv)")
     .option(
-      "-t, --task <id>",
-      "task id (repeatable; default: all supported)",
-      (v, p: string[]) => [...p, v],
-      [],
+      "--methods-file <file>",
+      "UTF-8 JSON array of methods (external config/passEnv allowed, max 64 MiB)",
     )
+    .option("-t, --task <id>", "task id (repeatable; default: all supported)", collect, [])
     .option(
       "--seeds <n>",
       "legacy repetitions per task × method (default: 1)",
-      numericOption("integer"),
+      numericOption("integer", "--seeds"),
     )
     .option(
       "--tasks-file <file>",
       "UTF-8 task IDs; checks adjacent split.json when present; mutually exclusive with --task",
     )
-    .option("--sample-plan <file>", "frozen C6 sample plan JSON; mutually exclusive with --seeds")
+    .option(
+      "--sample-plan <file>",
+      "frozen UTF-8 C6 sample plan JSON (max 64 MiB); mutually exclusive with --seeds",
+    )
     .option(
       "--batch-size <n>",
       "fixed sequential episodes per solve Run (planned C6 only; service RNG continues)",
-      numericOption("integer"),
+      integer,
     )
-    .option("--timeout <min>", "solve timeout per trial in minutes", numericOption("float"))
+    .option(
+      "--timeout <min>",
+      "solve timeout per trial in minutes",
+      numericOption("number", "--timeout"),
+    )
     .option(
       "--workload <json>",
       "declare chain and batch with optional progress, online, solveMs, verifyMs and next",
     )
-    .option(
-      "--checkpoint <GB>",
-      "save failed solve filesystem and session up to this size",
-      numericOption("float"),
-    )
-    .option(
-      "--option <KEY=VALUE>",
-      "adapter option, e.g. promptLevel=b2 for asi",
-      (v, p: string[]) => [...p, v],
-      [],
-    )
+    .option("--checkpoint <GB>", "save failed solve filesystem and session up to this size", num)
+    .option("--option <KEY=VALUE>", "adapter option, e.g. promptLevel=b2 for asi", collect, [])
     .option("-n, --name <name>", "job name")
     .option("-f, --folder <path>", "file the job and its runs in a folder, e.g. rcb/noskills")
     .option(
@@ -164,13 +184,13 @@ export function registerBenchJobs(
     .option(
       "--expect-bundle-digest <method=sha256>",
       "require this CLI method bundle to match its captured digest (repeatable)",
-      (value, previous: string[]) => [...previous, value],
+      collect,
       [],
     )
     .option(
       "--expect-identity <method=sha256:...>",
       "require a method's exact identity (Harness content, dependencies, settings) (repeatable)",
-      (value, previous: string[]) => [...previous, value],
+      collect,
       [],
     )
     .option("--expect-tasks-sha256 <hash>", "require --tasks-file to match this SHA-256")
@@ -179,9 +199,10 @@ export function registerBenchJobs(
     .option(
       "--informed-by <trial>",
       "a trial whose failure led to these methods (repeatable)",
-      (v, p: string[]) => [...p, v],
+      collect,
       [],
     )
+    .option("-w, --wait", "wait for evaluation and confirmed resource cleanup")
     .option("--json", "print JSON")
     .action(
       async (
@@ -208,33 +229,36 @@ export function registerBenchJobs(
           name?: string;
           folder?: string;
           requestId?: string;
+          wait?: boolean;
           json?: boolean;
         },
       ) => {
-        if (o.tasksFile && o.task.length)
+        if (o.tasksFile !== undefined && o.task.length)
           throw new Error("--tasks-file and --task are mutually exclusive");
-        const taskFile = o.tasksFile ? readTaskFile(resolve(o.tasksFile)) : undefined;
+        const taskFile = o.tasksFile !== undefined ? readTaskFile(o.tasksFile) : undefined;
         if (
-          o.expectTasksSha256 &&
+          o.expectTasksSha256 !== undefined &&
           (!/^[a-f0-9]{64}$/.test(o.expectTasksSha256) ||
             taskFile?.tasksFile.sha256 !== o.expectTasksSha256)
         )
           throw new Error("--tasks-file does not match --expect-tasks-sha256");
-        if (o.samplePlan && o.seeds !== undefined)
+        if (o.samplePlan !== undefined && o.seeds !== undefined)
           throw new Error("--sample-plan and --seeds are mutually exclusive");
-        if (o.batchSize !== undefined && !o.samplePlan)
+        if (o.batchSize !== undefined && o.samplePlan === undefined)
           throw new Error("--batch-size requires --sample-plan");
-        const samplePlan = o.samplePlan
-          ? SamplePlan.parse(JSON.parse(readFileSync(resolve(o.samplePlan), "utf8")))
-          : undefined;
+        checkInput(Folder, o.folder ?? "", "--folder");
+        const samplePlan = o.samplePlan !== undefined ? readSamplePlan(o.samplePlan) : undefined;
         const workload =
-          o.workload === undefined ? undefined : SchedulingWorkload.parse(JSON.parse(o.workload));
-        const methods: unknown[] = o.method.map(parseMethod);
-        if (o.methodsFile)
-          methods.push(...(JSON.parse(readFileSync(o.methodsFile, "utf8")) as unknown[]));
-        if (methods.length === 0)
-          throw new Error("give at least one --method (e.g. --method oracle)");
-        if (o.expectRevision && (methods.length !== 1 || !/^[a-f0-9]{12}$/.test(o.expectRevision)))
+          o.workload === undefined
+            ? undefined
+            : parseInput(SchedulingWorkload, parseJson("--workload", o.workload), "--workload");
+        const methods = jobMethods(o.method, o.methodsFile);
+        const firstMethod = methods[0];
+        if (!firstMethod) throw new Error("give at least one --method (e.g. --method oracle)");
+        if (
+          o.expectRevision !== undefined &&
+          (methods.length !== 1 || !/^[a-f0-9]{12}$/.test(o.expectRevision))
+        )
           throw new Error("--expect-revision requires exactly one method and a 12-digit revision");
         const expectedBundleDigests = kv(o.expectBundleDigest, "--expect-bundle-digest");
         for (const [method, digest] of Object.entries(expectedBundleDigests))
@@ -244,7 +268,7 @@ export function registerBenchJobs(
         const lineage =
           o.parent || o.note || o.informedBy.length
             ? Object.fromEntries(
-                (methods as { name: string; agent: string }[])
+                methods
                   .filter((m) => !["oracle", "empty"].includes(m.agent))
                   .map((m) => [
                     m.name,
@@ -256,45 +280,59 @@ export function registerBenchJobs(
                   ]),
               )
             : undefined;
-        const api = await client();
         const expectedIdentities = kv(o.expectIdentity, "--expect-identity");
-        if (o.expectIdentity.length) requireIdentityChecks(await api.health());
-        if (workload?.structure) requireStructureChecks(await api.health());
-        if (methods.some((m) => (m as { agentVersion?: string }).agentVersion))
-          requireAgentVersionChecks(await api.health(), methods);
-        const job = await api.benchSubmit(
-          {
-            ...(o.requestId === undefined
-              ? {}
-              : { requestId: BenchSubmissionRequestId.parse(o.requestId) }),
-            name: o.name,
-            ...(workload && { workload }),
-            benchmark: name,
-            tasks: taskFile?.tasks ?? o.task,
-            ...(taskFile
-              ? {
-                  tasksFile: taskFile.tasksFile,
-                  taskSet:
-                    taskFile.tasksFile.frozen?.manifest.files[taskFile.tasksFile.frozen.partition]
-                      .taskSet,
-                }
-              : {}),
-            methods: methods as never,
-            ...(o.expectBundleDigest.length ? { expectedBundleDigests } : {}),
-            ...(o.expectIdentity.length ? { expectedIdentities } : {}),
-            ...(o.expectRevision
-              ? { expectedRevisions: { [(methods[0] as { name: string }).name]: o.expectRevision } }
-              : {}),
-            ...(samplePlan
-              ? { samplePlan, ...(o.batchSize === undefined ? {} : { batchSize: o.batchSize }) }
-              : { seeds: o.seeds }),
-            ...(lineage ? { lineage } : {}),
-            options: kv(o.option, "--option"),
-            timeoutMin: o.timeout,
-            checkpoint: o.checkpoint === undefined ? undefined : { maxSizeGB: o.checkpoint },
-          },
-          o.folder,
-        );
+        const requestId =
+          o.requestId === undefined
+            ? undefined
+            : parseInput(BenchSubmissionRequestId, o.requestId, "--request-id");
+        const options = kv(o.option, "--option");
+        const body = {
+          ...(requestId === undefined ? {} : { requestId }),
+          name: o.name,
+          ...(workload && { workload }),
+          benchmark: name,
+          tasks: taskFile?.tasks ?? o.task,
+          ...(taskFile
+            ? {
+                tasksFile: taskFile.tasksFile,
+                taskSet:
+                  taskFile.tasksFile.frozen?.manifest.files[taskFile.tasksFile.frozen.partition]
+                    .taskSet,
+              }
+            : {}),
+          methods,
+          ...(o.expectBundleDigest.length ? { expectedBundleDigests } : {}),
+          ...(o.expectIdentity.length ? { expectedIdentities } : {}),
+          ...(o.expectRevision
+            ? { expectedRevisions: { [firstMethod.name]: o.expectRevision } }
+            : {}),
+          ...(samplePlan
+            ? { samplePlan, ...(o.batchSize === undefined ? {} : { batchSize: o.batchSize }) }
+            : { seeds: o.seeds }),
+          ...(lineage ? { lineage } : {}),
+          options,
+          timeoutMin: o.timeout,
+          checkpoint: o.checkpoint === undefined ? undefined : { maxSizeGB: o.checkpoint },
+        };
+        checkInput(BenchJobSubmission, body, "bench run", {
+          seeds: "--seeds",
+          timeoutMin: "--timeout",
+          batchSize: "--batch-size",
+          "checkpoint.maxSizeGB": "--checkpoint",
+        });
+        const versioned = methods.some((m) => m.agentVersion);
+        const api = await client();
+        if (o.expectIdentity.length || workload?.structure || versioned) {
+          const health = await api.health();
+          if (o.expectIdentity.length) requireIdentityChecks(health);
+          if (workload?.structure) requireStructureChecks(health);
+          if (versioned) requireAgentVersionChecks(health);
+        }
+        const job = await submitBenchJob(api, body, o);
+        if (o.wait) {
+          for (const warning of job.policyWarnings ?? []) console.error(`Warning: ${warning}`);
+          return waitForSubmitted(api, job, requestId, Boolean(o.json));
+        }
         print(o.json, job, () =>
           [
             `${o.requestId === undefined ? `started ${job.id}` : `evaluation ${job.id} (${job.state})`}: ${job.spec.methods.length} methods × ${job.spec.samplePlan ? `${job.spec.samplePlan.items.length} planned samples` : `${job.spec.tasks.length} tasks × ${job.spec.seeds} seeds`}`,
@@ -309,8 +347,11 @@ export function registerBenchJobs(
     .command("jobs")
     .description("list jobs with per-method results")
     .option("--search <text>", "search names, IDs, benchmarks and configurations across history")
-    .option("--state <state>", "running, verifying, done or cancelled")
-    .option("--limit <n>", "jobs per page (0–1000)", numericOption(), 200)
+    .option(
+      "--state <state>",
+      "running, verifying, done or cancelled. Verifying includes cancelled jobs with pending results",
+    )
+    .option("--limit <n>", "jobs per page (0–1000)", integer, 200)
     .option("--before <cursor>", "JSON cursor from a previous --page response")
     .option("--all", "read all matching pages")
     .option("--page", "print a JSON page with the next cursor")
@@ -335,17 +376,20 @@ export function registerBenchJobs(
           throw new Error("--all requires a positive limit and cannot be combined with --page");
         const c = await client();
         const requireCursor = Boolean(o.all || o.page || o.search || o.state || o.before);
-        const jobs: BenchJobList["jobs"] = [];
-        let page: BenchJobList | undefined;
-        for await (page of benchJobPages(c, filter, requireCursor)) {
-          jobs.push(...page.jobs);
+        const view = o.json || o.page ? "full" : "summary";
+        const jobs: BenchJobSummaryList["jobs"] = [];
+        const rows: string[][] | undefined = o.all && view === "summary" ? [] : undefined;
+        let page: BenchJobSummaryList | undefined;
+        for await (page of benchJobPages(c, filter, requireCursor, view)) {
+          if (rows) rows.push(...page.jobs.map(jobRow));
+          else jobs.push(...page.jobs);
           if (!o.all) break;
         }
         print(
           o.json || o.page,
           o.page ? page : jobs,
           () =>
-            formatJobs(jobs) +
+            formatJobRows(rows ?? jobs.map(jobRow)) +
             (page?.next
               ? "\nMore evaluations are available. Use --all or --page to continue."
               : ""),
@@ -357,10 +401,9 @@ export function registerBenchJobs(
     .command("submission <requestId>")
     .description("find the retained job for an exact submission request UUID")
     .option("--json", "print JSON")
-    .action(async (requestId: string, o: { json?: boolean }) => {
-      const result = await (await client()).benchSubmission(
-        BenchSubmissionRequestId.parse(requestId),
-      );
+    .action(async (value: string, o: { json?: boolean }) => {
+      const requestId = BenchSubmissionRequestId.parse(value);
+      const result = await (await client()).benchSubmission(requestId);
       print(o.json, result, () =>
         result.job
           ? `${result.job.id}: ${result.job.state}`
@@ -371,9 +414,16 @@ export function registerBenchJobs(
   bench
     .command("show <job>")
     .description("trials of a job with their outcome and runs")
+    .option("--job-only", "show the job without loading trials or their summary")
     .option("--json", "print JSON")
-    .action(async (id: string, o: { json?: boolean }) => {
-      const d = await (await client()).benchJob(id);
+    .action(async (id: string, o: { jobOnly?: boolean; json?: boolean }) => {
+      const c = await client();
+      if (o.jobOnly) {
+        const job = await c.benchJobOnly(id);
+        print(o.json, { job }, () => `${job.id}: ${job.state}`);
+        return;
+      }
+      const d = await c.benchJob(id, o.json ? undefined : "table");
       print(o.json, d, () => formatJob(d));
     });
 
@@ -381,17 +431,17 @@ export function registerBenchJobs(
     .command("trace <jobs...>")
     .description("export a read-only schedule snapshot as JSON for Orbit Web")
     .option("--title <title>", "display title")
-    .option("--capacity <n>", "annotate the concurrency limit (C)", numericOption())
-    .option("--max-starting <n>", "annotate the simultaneous launch limit (S)", numericOption())
+    .option("--capacity <n>", "annotate the concurrency limit (C)", integer)
+    .option("--max-starting <n>", "annotate the simultaneous launch limit (S)", integer)
     .option(
       "--from-ms <ms>",
       "select runs overlapping the window starting at this Unix millisecond",
-      numericOption(),
+      integer,
     )
     .option(
       "--to-ms <ms>",
       "select runs overlapping the window ending before this Unix millisecond",
-      numericOption(),
+      integer,
     )
     .option("--gzip", "write compact gzip-compressed JSON to standard output")
     .option("--json", "pretty-print JSON (default: compact JSON)")
@@ -429,22 +479,23 @@ export function registerBenchJobs(
     .description(
       "report revisions of a job: planned samples, attempts used, Orbit and official values",
     )
-    .option("-r, --revision <n>", "show one revision in full (default: list all)")
+    .option("-r, --revision <n>", "show one revision in full (default: list all)", integer)
     .option("--latest", "show the current report, or null while awaiting publication")
     .option("--json", "print JSON")
-    .action(async (id: string, o: { revision?: string; latest?: boolean; json?: boolean }) => {
+    .action(async (id: string, o: { revision?: number; latest?: boolean; json?: boolean }) => {
       if (o.latest && o.revision !== undefined)
         throw new Error("--latest and --revision are mutually exclusive");
       if (o.latest || o.revision !== undefined) {
-        const revision = o.revision === undefined ? undefined : Number(o.revision);
-        if (revision !== undefined && (!Number.isSafeInteger(revision) || revision <= 0))
+        const revision = o.revision;
+        if (revision !== undefined && revision <= 0)
           throw new Error("--revision must be a positive integer");
         const r = await (await client()).benchReport(id, revision);
         if (!r && revision !== undefined) throw new Error(`no revision ${o.revision} of ${id}`);
         print(o.json, r, () => (r ? formatReport(r) : "no current report published yet"));
         return;
       }
-      const reports = await (await client()).benchReports(id);
+      const api = await client();
+      const reports = o.json ? await api.benchReports(id) : await api.benchReportVersions(id);
       print(o.json, reports, () =>
         reports.length
           ? table([
@@ -533,14 +584,9 @@ export function registerBenchJobs(
     .description(
       "score finished trials again from their saved solve output (no Agent rerun); earlier scores are kept",
     )
-    .option("-t, --task <id>", "only this task (repeatable)", (v, p: string[]) => [...p, v], [])
-    .option(
-      "-m, --method <name>",
-      "only this method (repeatable)",
-      (v, p: string[]) => [...p, v],
-      [],
-    )
-    .option("--trial <id>", "only this trial (repeatable)", (v, p: string[]) => [...p, v], [])
+    .option("-t, --task <id>", "only this task (repeatable)", collect, [])
+    .option("-m, --method <name>", "only this method (repeatable)", collect, [])
+    .option("--trial <id>", "TRIAL from orbit bench report JOB --latest (repeatable)", collect, [])
     .option("--json", "print JSON")
     .action(
       async (
@@ -570,14 +616,16 @@ export function registerBenchJobs(
     .option("--json", "print JSON")
     .action(async (id: string, o: { yes?: boolean; json?: boolean }) => {
       const c = await client();
-      const d = await c.benchJob(id);
-      const runs = d.trials.flatMap(trialRunIds).length;
-      await confirmTyped(
-        `delete bench job ${id}${d.job.spec.name ? ` (${d.job.spec.name})` : ""}: ${d.trials.length} trial(s), ${runs} run(s) and their outputs`,
-        id,
-        o.yes,
-      );
-      const r = await c.benchDeleteJob(id);
+      let expected: ReturnType<typeof jobDeletionScope> | undefined;
+      if (!o.yes) {
+        const d = await c.benchJob(id, "table");
+        expected = jobDeletionScope(d.trials);
+        await confirmTyped(
+          `delete bench job ${id}${d.job.spec.name ? ` (${d.job.spec.name})` : ""}: ${expected.expectedTrials} trial(s), ${expected.expectedRuns.length} run(s) and their outputs`,
+          id,
+        );
+      }
+      const r = await c.benchDeleteJob(id, expected);
       print(o.json, r, () =>
         [
           `deleted job ${id} and ${r.deleted.length} run(s)`,

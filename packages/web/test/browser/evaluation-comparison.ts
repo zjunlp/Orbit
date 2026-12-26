@@ -60,6 +60,8 @@ let comparisons = 0,
   activeDetails = 0,
   peakDetails = 0;
 const requested: string[][] = [];
+const validators: (string | undefined)[] = [];
+let revision = 0;
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   cacheDir: join(output, "cache"),
@@ -98,6 +100,8 @@ await page.route("**/api/v1/**", async (route) => {
     comparisons++;
     const ids = (url.searchParams.get("jobs") ?? "").split(",").filter(Boolean);
     requested.push(ids);
+    const sent = route.request().headers()["if-none-match"];
+    validators.push(sent);
     if (failCompare)
       return route.fulfill({ status: 503, json: { error: "Explicit comparison read failure" } });
     const rows = ids.map((id) => saved.get(id));
@@ -106,14 +110,20 @@ await page.route("**/api/v1/**", async (route) => {
         status: 404,
         json: { error: "Explicit missing selected evaluation" },
       });
+    const tag = revision ? `W/"synthetic-${revision}-${ids.join("-")}"` : undefined;
+    if (tag && tag === sent) return route.fulfill({ status: 304, headers: { ETag: tag } });
     const value = compareJobs(rows.filter((row) => row !== undefined));
     if (legacy) {
       const { jobs: _jobs, ...old } = value;
       return route.fulfill({ json: old });
     }
-    return route.fulfill({ json: { ...value, jobs: rows.map((row) => row?.job) } });
+    return route.fulfill({
+      headers: tag ? { ETag: tag } : {},
+      json: { ...value, jobs: rows.map((row) => row?.job) },
+    });
   }
   if (path.startsWith("/api/v1/bench/jobs/")) {
+    if (url.search !== "?view=job") unexpected.push(path + url.search);
     detailReads++;
     activeDetails++;
     peakDetails = Math.max(peakDetails, activeDetails);
@@ -122,7 +132,10 @@ await page.route("**/api/v1/**", async (route) => {
     const id = decodeURIComponent(path.slice("/api/v1/bench/jobs/".length));
     if (failCondition && id === "legacy-3")
       return route.fulfill({ status: 503, json: { error: "Explicit condition read failure" } });
+    if (failCondition && id === "legacy-4")
+      return route.fulfill({ json: { job: saved.get("recent")?.job } });
     const value = saved.get(id);
+    if (id === "legacy-4" && value) return route.fulfill({ json: { job: value.job } });
     return value
       ? route.fulfill({ json: { ...value, summary: [] } })
       : route.fulfill({ status: 404, json: { error: "Missing fixture job" } });
@@ -196,14 +209,19 @@ try {
   const legacyIds = Array.from({ length: 12 }, (_, i) => `legacy-${i}`);
   await page.goto(`${base}/bench/compare?jobs=${legacyIds.join(",")}`);
   await page.getByRole("alert").filter({ hasText: "Explicit condition read failure" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "legacy-4: The returned evaluation" }).waitFor();
   assert(peakDetails <= 6);
+  assert.equal(detailReads, legacyIds.length);
   assert.equal(await page.locator("table.matrix tbody tr").count(), 5);
   failCondition = false;
   await page.getByRole("button", { name: "Retry evaluation conditions", exact: true }).click();
-  await page.getByText("Evaluation conditions", { exact: false }).first().waitFor();
+  await page
+    .getByRole("link", { name: saved.get("legacy-4")?.job.spec.name, exact: true })
+    .waitFor();
+  assert.equal(detailReads, 2 * legacyIds.length);
   assert(peakDetails <= 6);
   checks.push(
-    "Legacy comparison replies load saved conditions with at most six concurrent reads and retry failures without hiding valid comparison results",
+    "Legacy comparisons accept Job-only and full replies, reject mismatched IDs and retry with at most six concurrent reads while keeping valid results",
   );
   legacy = false;
   await page.goto(`${base}/bench/compare?jobs=older,missing`);
@@ -240,6 +258,136 @@ try {
   assert.equal(comparisons, prior);
   checks.push(
     "Excessive URL selections require explicit correction before fetching, and empty selection has a usable choose-evaluations action",
+  );
+
+  // The display key of the later Sweep changes when the earlier one is removed.
+  const ids = ["older", "legacy-0", "legacy-1", "legacy-2"];
+  for (const id of ids) {
+    const record = saved.get(id);
+    assert(record);
+    record.job.spec.name = id === "legacy-0" || id === "legacy-1" ? "Sweep" : id;
+  }
+  const compare = `${base}/bench/compare?jobs=${ids.slice(0, 3).join(",")}`;
+  await page.goto(compare);
+  const baseline = page.getByRole("combobox", { name: "Baseline" });
+  const target = page.getByRole("combobox", { name: "Compare with" });
+  const filter = page.getByRole("combobox", { name: "Tasks" });
+  const matrix = page.locator("table.matrix");
+  const delta = page.locator(".comparison-counts");
+  await baseline.selectOption("legacy-1/reference");
+  assert.equal(await target.inputValue(), "older/reference");
+  await target.selectOption("Sweep/reference");
+  assert.equal(new URL(page.url()).searchParams.get("targetJob"), "legacy-0");
+  await target.selectOption("older/reference");
+  await filter.selectOption("regressed");
+  assert.match(await delta.innerText(), /-100\.0 pt/);
+  const remove = page.getByRole("button", { name: "Remove legacy-0 from comparison" });
+  await remove.click();
+  await matrix.getByText("one", { exact: true }).waitFor();
+  assert.equal(await baseline.inputValue(), "Sweep/reference");
+  assert.equal(await target.inputValue(), "older/reference");
+  assert.match(await delta.innerText(), /-100\.0 pt/);
+  assert.equal(new URL(page.url()).searchParams.get("baselineJob"), "legacy-1");
+  await page.goBack();
+  await remove.waitFor();
+  assert.equal(await baseline.inputValue(), "legacy-1/reference");
+  await page.goForward();
+  await remove.waitFor({ state: "hidden" });
+  await baseline.selectOption("older/reference");
+  assert.equal(await target.inputValue(), "Sweep/reference");
+  assert.match(await delta.innerText(), /\+100\.0 pt/);
+  await matrix.getByText("No tasks match these filters.").waitFor();
+  await page.goto(`${compare}&baselineJob=legacy-1&baselineMethod=missing`);
+  await page.getByRole("alert").filter({ hasText: "unavailable or identical" }).waitFor();
+  assert.equal(await matrix.count(), 0);
+  await page.getByRole("button", { name: "Use available setups" }).click();
+  await matrix.waitFor();
+  checks.push(
+    "A same-name removal and history traversal preserve direction; missing setups require an explicit reset",
+  );
+
+  const tasks = Array.from({ length: 2001 }, (_, i) => `sample-${String(i).padStart(4, "0")}`);
+  for (const id of ids) {
+    const record = saved.get(id);
+    const original = record?.trials[0];
+    assert(record && original?.outcome);
+    record.job.spec.tasks = tasks;
+    record.trials = tasks.map((task) => ({ ...original, id: `${id}.${task}`, task }));
+  }
+  revision = 1;
+  await page.goto(`${base}/bench/compare?jobs=${ids.join(",")}&change=improved`);
+  const pages = page.getByRole("navigation", { name: "Task pages" });
+  await pages.getByText("1–50 of 2001 tasks").waitFor();
+  const totals = await delta.innerText();
+  assert.match(totals, /2001 of 2001 tasks shared/);
+  assert.equal(await matrix.locator("tbody a").count(), 200);
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert(await pages.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await pages.getByRole("combobox").selectOption("41");
+  await pages.getByText("2001–2001 of 2001 tasks").waitFor();
+  assert.equal(await matrix.locator("tbody a").count(), 4);
+  assert.match(
+    (await matrix.locator("tbody a").first().getAttribute("href")) ?? "",
+    /task=sample-2000&method=reference/,
+  );
+  await page.reload();
+  await matrix.getByText("sample-2000").waitFor();
+  assert.equal(validators.at(-1), undefined);
+  const refresh = async (expected: number, action = "Refresh comparison") => {
+    const response = page.waitForResponse((r) => r.url().includes("/bench/compare?jobs="));
+    await status.getByRole("button", { name: action }).click();
+    assert.equal((await response).status(), expected);
+  };
+  const initialTime = await status.locator("time").getAttribute("datetime");
+  await refresh(304);
+  await page.waitForFunction(
+    (previous) =>
+      document
+        .querySelector('[aria-label="comparison read status"] time')
+        ?.getAttribute("datetime") !== previous,
+    initialTime,
+  );
+  const updatedTime = await status.locator("time").getAttribute("datetime");
+  failCompare = true;
+  await refresh(503);
+  await delta.getByText("Last loaded results").waitFor();
+  assert.equal(await status.locator("time").getAttribute("datetime"), updatedTime);
+  failCompare = false;
+  await refresh(304, "Retry comparison");
+  await delta.getByText("Current results").waitFor();
+  assert.equal(await status.getByRole("alert").count(), 0);
+  await matrix.getByText("sample-2000").waitFor();
+  assert.equal(await delta.innerText(), totals);
+  const search = page.getByRole("searchbox", { name: "Find task" });
+  await search.fill("SAMPLE-0002");
+  await matrix.getByText("sample-0002").waitFor();
+  assert.equal(await pages.count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get("page"), null);
+  assert.equal(await delta.innerText(), totals);
+  await filter.selectOption("regressed");
+  await matrix.getByText("No tasks match these filters.").waitFor();
+  assert.equal(await delta.innerText(), totals);
+  await search.clear();
+  await filter.selectOption("all");
+  await pages.getByText("1–50 of 2001 tasks").waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  checks.push(
+    "A 2,001-task comparison keeps one page of task links with full statistics, search and deep links at 320 px",
+  );
+  const changed = saved.get("legacy-0")?.trials[0];
+  assert(changed?.outcome);
+  changed.outcome = { ...changed.outcome, score: 0 };
+  revision++;
+  await refresh(200);
+  await filter.selectOption("unchanged");
+  await matrix.getByText("sample-0000").waitFor();
+  assert.equal(await matrix.locator("tbody a").count(), 4);
+  await page.getByRole("button", { name: "Remove legacy-2 from comparison" }).click();
+  await matrix.getByText("sample-0000").waitFor();
+  assert.equal(await matrix.locator("tbody a").count(), 3);
+  assert.equal(validators.at(-1), undefined);
+  checks.push(
+    "Conditional reads retain the last task and recover after failure. A new score replaces it and a selection change drops the validator",
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);

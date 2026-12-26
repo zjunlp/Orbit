@@ -13,20 +13,35 @@
   overflow-wrap: anywhere;
   font-size: var(--fs-base);
 }
+.settings-storage .card-b > section + section {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
 .settings-disk {
   display: flex;
   flex-wrap: wrap;
   gap: 12px 28px;
+  margin-top: 8px;
 }
 .settings-disk > div:first-child {
   flex: 1 1 320px;
   min-width: 0;
 }
-.settings-disk .btn {
+.settings-directory .btn {
   flex: none;
 }
-.settings-disk code {
+.settings-directory code {
+  min-width: 0;
   white-space: pre-wrap;
+}
+.settings-binding {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.settings-storage .settings-binding p {
+  margin-bottom: 0;
 }
 .settings-disk .num {
   line-height: var(--ctrl-sm);

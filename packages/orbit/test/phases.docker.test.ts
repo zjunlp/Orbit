@@ -1,18 +1,25 @@
 // Opt-in real Docker development checks; only this private daemon's labelled resources are used.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  type DisposableTempDir,
+  existsSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { solveVerdict } from "../src/bench/classify.ts";
 import { OrbitClient } from "../src/client/index.ts";
-import { orbitPaths } from "../src/config/paths.ts";
+import { type OrbitPaths, orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 import * as docker from "../src/executor/docker.ts";
 import { LABEL_PARENT } from "../src/executor/layout.ts";
 
-const home = mkdtempSync(join(tmpdir(), "orbit-phases-real-"));
-const paths = orbitPaths({ ORBIT_HOME: home });
-const image = "alpine:latest";
+let home: DisposableTempDir;
+let paths: OrbitPaths;
+const image = process.env.ORBIT_PHASE_IMAGE ?? "alpine:latest";
 let daemon: StartedDaemon;
 let client: OrbitClient;
 const start = async () => {
@@ -32,7 +39,11 @@ const output = (id: string, file: string) => join(paths.runs, id, "orbit", "outp
 const base = { image, root: true, network: false, resources: { gpus: 0, cpus: 1, memGB: 0.25 } };
 
 describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () => {
-  beforeAll(start);
+  beforeAll(() => {
+    home = mkdtempDisposableSync(join(tmpdir(), "orbit-phases-real-"));
+    paths = orbitPaths({ ORBIT_HOME: home.path });
+    return start();
+  });
   afterAll(async () => {
     if (client)
       for (const run of await client.list({ limit: 1000 })) {
@@ -42,7 +53,7 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
         }
       }
     await daemon?.stop();
-    rmSync(home, { recursive: true, force: true });
+    home?.remove();
   });
 
   it("reattaches during a non-idempotent finalize and keeps its evidence exactly once", async () => {
@@ -202,6 +213,40 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
     expect(existsSync(output(run.id, "late"))).toBe(false);
     expect(await docker.inspectContainer(done.containerId as string)).toBeNull();
   }, 60000);
+
+  it("records a paused service separately from a successful command and releases its lease", async () => {
+    const run = await client.submit({
+      ...base,
+      command: [
+        "sh",
+        "-c",
+        'touch "$ORBIT_OUTPUT/ready"; until test -f "$ORBIT_OUTPUT/finish"; do sleep 1; done',
+      ],
+      services: [{ name: "db", image, command: ["sleep", "300"], cpus: 0.25, memGB: 0.1 }],
+      dependsOn: ["db"],
+    });
+    await expect.poll(() => existsSync(output(run.id, "ready")), { timeout: 30_000 }).toBe(true);
+    const service = (await client.get(run.id)).services[0]?.containerId;
+    if (!service) throw new Error("missing test service");
+    expect(await docker.containersWithLabel(LABEL_PARENT, run.id)).toEqual([service]);
+    try {
+      execFileSync("docker", ["pause", service], { timeout: 10_000 });
+      expect(await docker.inspectContainer(service)).toMatchObject({
+        running: true,
+        status: "paused",
+      });
+    } finally {
+      writeFileSync(output(run.id, "finish"), "");
+    }
+    const done = await finish(run.id);
+    expect(done).toMatchObject({
+      state: "succeeded",
+      services: [{ failure: "paused", stopState: "done" }],
+      cleanup: "done",
+      lease: { state: "released" },
+    });
+    expect(await docker.inspectContainer(service)).toBeNull();
+  }, 90_000);
 
   it("finalizes a service after main exits, then stops dependencies in reverse order and removes volumes", async () => {
     const run = await client.submit({

@@ -40,7 +40,7 @@ export function parseCatalogFilters(specs: string[]): TaxonomyFilters {
   return result;
 }
 
-function searchText(entry: SupportedBenchmark): string {
+function searchText(entry: SupportedBenchmark, registrations: string[]): string {
   const labels = entry.taxonomyGroups.flatMap((group) => [
     group.label,
     ...Object.entries(group.taxonomy).flatMap(([field, values]) => [
@@ -56,6 +56,7 @@ function searchText(entry: SupportedBenchmark): string {
     entry.name,
     entry.description,
     ...entry.suites,
+    ...registrations,
     ...labels,
     ...entry.integrations.flatMap((i) => [i.id ?? "", i.name, i.scope, i.execution ?? ""]),
     entry.verification.detail,
@@ -91,21 +92,16 @@ export function selectCatalog(
           registrationNames: route.registrationNames ?? [],
         }
       : family;
+    let registrations = entry.registrationNames;
     if (options.execution) {
-      if (
-        !entry.integrations.some(
-          (r) =>
-            r.execution === options.execution &&
-            (!options.registered || (r.registrationNames ?? entry.registrationNames).length),
-        )
-      )
-        continue;
-    } else if (options.registered && !entry.registrationNames.length) continue;
-    if (
-      entry.taxonomyGroups.some((group) => taxonomyMatches(group.taxonomy, filters)) &&
-      words.every((word) => searchText(entry).includes(word))
-    )
-      supported.push(entry);
+      const matching = entry.integrations.filter((r) => r.execution === options.execution);
+      if (!matching.length) continue;
+      registrations = matching.flatMap((r) => r.registrationNames ?? entry.registrationNames);
+    }
+    if (options.registered && !registrations.length) continue;
+    if (!entry.taxonomyGroups.some((group) => taxonomyMatches(group.taxonomy, filters))) continue;
+    const text = words.length ? searchText(entry, registrations) : "";
+    if (words.every((word) => text.includes(word))) supported.push(entry);
   }
   const names = new Set(supported.flatMap((entry) => entry.registrationNames));
   return { supported, entries: catalog.entries.filter((entry) => names.has(entry.benchmark.name)) };
@@ -193,7 +189,10 @@ export function registerBenchCatalog(
   bench
     .command("catalog [family]")
     .description("discover supported benchmark families, separately from local registrations")
-    .option("--search <text>", "match all words across descriptions, routes and taxonomy labels")
+    .option(
+      "--search <text>",
+      "match all words across descriptions, routes, local names and taxonomy labels",
+    )
     .option(
       "--filter <field=value>",
       "taxonomy filter (repeatable; same field OR, different fields AND)",

@@ -2,6 +2,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -297,6 +298,21 @@ const catalogTasks = (count: number) =>
       reason: null,
     })),
   });
+
+it("shares the adapter call only for overlapping previews of the same registration", async () => {
+  const { bench, registry } = fixture();
+  const tasks = vi.spyOn(AdapterClient.prototype, "tasks").mockResolvedValue(catalogTasks(1));
+  const first = bench.taskList("fixture");
+  const compatibility = bench.benchmarkCompatibility("fixture");
+  registry.put({ ...bench.library.benchmark("fixture"), config: { version: "new" } });
+  tasks.mockResolvedValue(catalogTasks(2));
+  const [old, , current] = await Promise.all([first, compatibility, bench.taskList("fixture")]);
+  expect(old.tasks).toHaveLength(1);
+  expect(current.tasks).toHaveLength(2);
+  expect(tasks).toHaveBeenCalledTimes(2);
+  await bench.benchmarkCompatibility("fixture");
+  expect(tasks).toHaveBeenCalledTimes(3);
+});
 
 it.each(["config", "path", "adapter"] as const)(
   "invalidates a cached task list when the registration %s changes",
@@ -1216,9 +1232,109 @@ it.each(["solving", "verifying"] as const)(
   },
 );
 
+it("keeps interleaved Trial plans hot and evicts the least recently used Job", () => {
+  const { store, job } = fixture();
+  const plans = Array.from({ length: 17 }, (_, i) => ({
+    ...job,
+    id: `job-${i}`,
+    folder: `folder-${i}`,
+  }));
+  for (const plan of plans) store.putJob(plan);
+  const first = store.trialJob("job-0");
+  const second = store.trialJob("job-1");
+  for (const { id } of plans.slice(2, 16)) store.trialJob(id);
+  expect(store.trialJob("job-0")).toBe(first);
+  const last = store.trialJob("job-16");
+  expect(store.trialJob("job-1")).not.toBe(second);
+  expect(store.trialJob("job-0")).toBe(first);
+  store.putJob({ ...job, id: "job-0", folder: "moved" });
+  expect(store.jobFolder("job-0")).toBe("moved");
+  expect(store.trialJob("job-0")).not.toBe(first);
+  expect(store.trialJob("job-16")).toBe(last);
+  store.deleteJob("job-0");
+  expect(store.trialJob("job-0")).toBeNull();
+  expect(store.trialJob("job-16")).toBe(last);
+});
+
+it("keeps one large Trial plan without retaining other plans beyond the size budget", () => {
+  const { store, job } = fixture();
+  store.putJob(job);
+  const small = store.trialJob(job.id);
+  store.putJob({
+    ...job,
+    id: "large",
+    spec: { ...job.spec, options: { body: "a".repeat(4 * 1024 ** 2) } },
+  });
+  const large = store.trialJob("large");
+  expect(store.trialJob("large")).toBe(large);
+  expect(store.trialJob(job.id)).not.toBe(small);
+  expect(store.trialJob("large")).not.toBe(large);
+});
+
+it("shares a frozen Trial plan only while it is the latest committed Job", () => {
+  const { store, job, trial, paths } = fixture();
+  store.putJob(job);
+  const plan = store.trialJob(job.id);
+  expect(plan).toEqual(job);
+  expect(plan).toBe(store.trialJob(job.id));
+  expect(() => plan?.spec.methods.push({ name: "extra", agent: "empty" })).toThrow();
+  const method = plan?.spec.methods[0];
+  if (!method) throw new Error("Missing method");
+  expect(() => {
+    method.name = "mutated";
+  }).toThrow();
+  store.putTrial(trial);
+  expect(store.trialJob(job.id)).toBe(plan);
+  const reader = new Store(paths.db, { readOnly: true });
+  try {
+    expect(reader.trialJob(job.id)?.folder).toBe("");
+    expect(() =>
+      store.tx(() => {
+        store.putJob({ ...job, folder: "temporary" });
+        expect(store.trialJob(job.id)?.folder).toBe("temporary");
+        expect(store.jobFolder(job.id)).toBe("temporary");
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(store.trialJob(job.id)).toEqual(job);
+    const editable = store.getJob(job.id);
+    if (!editable) throw new Error("Missing Job");
+    editable.folder = "new";
+    expect(store.trialJob(job.id)?.folder).toBe("");
+    store.putJob(editable);
+    expect(store.trialJob(job.id)?.folder).toBe("new");
+    expect(reader.trialJob(job.id)?.folder).toBe("new");
+    store.deleteJob(job.id);
+    expect(store.trialJob(job.id)).toBeNull();
+    expect(store.jobFolder(job.id)).toBeNull();
+    expect(reader.trialJob(job.id)).toBeNull();
+  } finally {
+    reader.close();
+  }
+});
+
+it("keeps the event loop responsive and reads a bounded number of full plans during bulk cancellation", async () => {
+  const f = fixture();
+  const tasks = Array.from({ length: 192 }, (_, i) => `task-${i}`);
+  const job = { ...f.job, spec: { ...f.job.spec, tasks } };
+  f.store.tx(() => {
+    f.store.putJob(job);
+    for (const task of tasks) f.store.putTrial({ ...f.trial, task, id: `trial-${task}` });
+  });
+  const loads = vi.spyOn(f.store, "getJob");
+  const poll = setImmediate().then(() => f.store.hasOpenTrials(job.id));
+  await f.bench.cancel(job.id);
+  expect(await poll).toBe(true);
+  await expect.poll(() => f.store.hasOpenTrials(job.id)).toBe(false);
+  expect(loads.mock.calls.length).toBeLessThan(12);
+  expect(f.store.trials(job.id)).toHaveLength(tasks.length);
+  expect(f.store.trials(job.id).every((t) => t.outcome?.evaluation === "unknown")).toBe(true);
+});
+
 it("ignores ordinary run events before looking up trials, retaining tags and legacy groups", () => {
   const f = fixture();
-  const lookup = vi.spyOn(f.store, "trialsByRun");
+  const lookup = vi.spyOn(f.store, "trialIdsByRun");
+  const decode = vi.spyOn(f.store, "trialsByRun");
   for (let i = 0; i < 50; i++) f.runs.emit("change", { run: f.run });
   expect(lookup).not.toHaveBeenCalled();
   for (const spec of [
@@ -1227,6 +1343,7 @@ it("ignores ordinary run events before looking up trials, retaining tags and leg
   ])
     f.runs.emit("change", { run: { ...f.run, spec } });
   expect(lookup).toHaveBeenCalledTimes(2);
+  expect(decode).not.toHaveBeenCalled();
 });
 
 it("keeps floating-point metric accumulation identical to job details", () => {
@@ -1375,7 +1492,7 @@ process.stdin.on("end", () => {
       adapter: executable,
       resources,
       ...(adapter === "harbor"
-        ? { config: { runtime: "official", harborPython: "/fixture/python" } }
+        ? { config: { runtime: "official", harborPython: process.execPath } }
         : {}),
     });
     const job = await f.bench.submit({
@@ -1383,7 +1500,7 @@ process.stdin.on("end", () => {
       methods: [{ name: "empty", agent: "empty" }],
       timeoutMin: cli,
     });
-    await expect.poll(() => f.store.trials(job.id)[0]?.state).toBe("solving");
+    await expect.poll(() => f.store.trials(job.id)[0]?.state, { timeout: 5000 }).toBe("solving");
     const spec = f.submit.mock.calls[0]?.[0];
     if (spec && "requestId" in spec) throw new Error("Internal trial unexpectedly keyed");
     const effective = cli ?? taskTimeout ?? defaults;
@@ -2112,4 +2229,99 @@ it("returns saved comparison metadata while accepting older replies without it",
   expect(BenchCompare.parse(comparison).jobs).toEqual([f.job]);
   const { jobs: _jobs, ...legacy } = comparison;
   expect(BenchCompare.parse(legacy).jobs).toBeUndefined();
+});
+
+it("skips an unchanged comparison and invalidates it for each source of evidence", async () => {
+  const f = fixture();
+  const job = { ...f.job, state: "done" as const, endedAt: at };
+  const trial = Trial.parse({
+    ...f.trial,
+    state: "done",
+    endedAt: at,
+    solveRunId: f.run.id,
+    outcome: {
+      score: 0,
+      maxScore: 1,
+      execution: "succeeded",
+      evaluation: "valid",
+      cleanup: "done",
+      issues: [],
+    },
+  });
+  f.store.putJob(job);
+  f.store.putJob({ ...job, id: "other" });
+  f.store.putRun(f.run);
+  f.store.putTrial(trial);
+  const create = () =>
+    createApp({ token: "fixture", runs: f.runs, bench: f.bench, store: f.store } as AppDeps);
+  const app = create();
+  const compare = vi.spyOn(f.bench, "compare");
+  const read = (tag = "", jobs = "job,other", server = app) =>
+    server.request(`/api/v1/bench/compare?jobs=${jobs}`, {
+      headers: { authorization: "Bearer fixture", "If-None-Match": tag },
+    });
+  const fresh = async (tag = "", jobs?: string, server?: typeof app) => {
+    const res = await read(tag, jobs, server);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    const next = res.headers.get("etag") ?? "";
+    expect(next).toMatch(/^W\/"[^"]+"$/);
+    expect(next).not.toBe(tag);
+    return { tag: next, value: BenchCompare.parse(await res.json()) };
+  };
+  const first = await fresh();
+  expect(first.value.columns[0]?.tokenUsage?.recordedRuns).toBe(0);
+  for (const tag of [first.tag, `"other", ${first.tag.slice(2)}`]) {
+    const res = await read(tag);
+    expect(res.status).toBe(304);
+    expect(res.headers.get("etag")).toBe(first.tag);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    expect(await res.text()).toBe("");
+  }
+  expect(compare).toHaveBeenCalledTimes(1);
+  expect((await read("*")).status).toBe(304);
+  expect((await read("*", "missing")).status).toBe(404);
+  const denied = await app.request("/api/v1/bench/compare?jobs=job,other", {
+    headers: { "If-None-Match": first.tag },
+  });
+  expect(denied.status).toBe(401);
+  const reversed = await fresh(first.tag, "other,job");
+  expect(reversed.value.jobs?.map((j) => j.id)).toEqual(["other", "job"]);
+  await fresh(first.tag, undefined, create());
+  expect((await read(first.tag, "job,job")).status).toBe(400);
+  expect((await read(first.tag, "")).status).toBe(400);
+  f.store.putRun({
+    ...f.run,
+    tokens: {
+      input: 7,
+      output: 3,
+      calls: 2,
+      cachedInput: 1,
+      cacheWrite: null,
+      reasoning: null,
+      source: "session",
+    },
+  });
+  const usage = await fresh(first.tag);
+  expect(usage.value.columns[0]?.tokenUsage?.recordedRuns).toBe(1);
+  f.store.putTrial(Trial.parse({ ...trial, outcome: { ...trial.outcome, score: 1 } }));
+  const rescored = await fresh(usage.tag);
+  expect(rescored.value.rows).not.toEqual(first.value.rows);
+  f.store.putJob({ ...job, folder: "review" });
+  const moved = await fresh(rescored.tag);
+  expect(moved.value.jobs?.[0]?.folder).toBe("review");
+  const second = new DatabaseSync(f.paths.db);
+  try {
+    second
+      .prepare("UPDATE bench_jobs SET doc = json_set(doc, '$.folder', ?) WHERE id = ?")
+      .run("changed", job.id);
+  } finally {
+    second.close();
+  }
+  const external = await fresh(moved.tag);
+  expect(external.value.jobs?.[0]?.folder).toBe("changed");
+  f.store.deleteJob("other");
+  const missing = await read(external.tag);
+  expect(missing.status).toBe(404);
+  expect(missing.headers.has("etag")).toBe(false);
 });

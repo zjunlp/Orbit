@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import type { AfterPhase, AfterStatus, RunPhase, RunSpec } from "../../contracts/index.ts";
 import { nowIso } from "../../lib/ids.ts";
 import { writePrivateJson } from "../../lib/private-json.ts";
-import { realDirs } from "../../lib/safe-fs.ts";
+import { readRegular, realDirs } from "../../lib/safe-fs.ts";
 import { safeJoin } from "../../records/index.ts";
 import { type Control, sleep } from "../control.ts";
 import * as docker from "../docker.ts";
@@ -37,6 +37,12 @@ export class PhaseFailure extends Error {
 export class WatchStopped extends Error {}
 export function checkWatching(ctx: Pick<ExecutionHost, "stopped">): void {
   if (ctx.stopped) throw new WatchStopped("daemon stopped; phase remains resumable");
+}
+
+export class PreparationCancelled extends Error {}
+export function checkPreparing(ctx: Pick<ExecutionHost, "stopped">, ctl: Control): void {
+  checkWatching(ctx);
+  if (ctl.cancel) throw new PreparationCancelled("cancelled before start");
 }
 
 export interface PhaseStep {
@@ -215,7 +221,7 @@ export async function durableCommand(
   timeoutMs: number,
   options: {
     env?: Record<string, string>;
-    envFile?: string;
+    secretEnv?: Record<string, string>;
     deadline?: number;
     cancel?: () => boolean;
   } = {},
@@ -242,6 +248,7 @@ export async function durableCommand(
   const seconds = Math.max(0.001, (deadline - Date.now()) / 1000);
   // An atomic claim makes even a lost exec acknowledgement safe to retry.
   const st = await docker.inspectContainer(containerId);
+  checkWatching(ctx);
   if (!st?.running) throw new PhaseFailure("container disappeared or stopped");
   const query = () =>
     docker.execRead(containerId, [
@@ -250,6 +257,7 @@ export async function durableCommand(
       `d=${q}; if test -f "$d/exit"; then cat "$d/exit"; test ! -f "$d/timeout" || echo timeout; elif test -d "$d"; then echo pending; else echo absent; fi`,
     ]);
   const initial = await query();
+  checkWatching(ctx);
   if (initial.code !== 0) throw new PhaseFailure("container status is unavailable");
   if (initial.stdout.trim() === "absent") {
     if (options.cancel?.()) throw new PhaseFailure("run cancelled", "skipped");
@@ -259,12 +267,15 @@ export async function durableCommand(
       "-c",
       `test -w ${docker.shellJoin([parent])}`,
     ]);
+    checkWatching(ctx);
     if (writable !== 0) throw new PhaseFailure("durable command status directory is not writable");
-    const err = await docker.execDetached(
-      containerId,
-      ["sh", "-c", DURABLE_COMMAND, "sh", dir, String(seconds), ...command],
-      options.env ?? {},
-      options.envFile,
+    const err = await docker.withContainerEnv(ctx.paths, id, "after", options.secretEnv, (file) =>
+      docker.execDetached(
+        containerId,
+        ["sh", "-c", DURABLE_COMMAND, "sh", dir, String(seconds), ...command],
+        options.env ?? {},
+        file,
+      ),
     );
     if (err) throw new PhaseFailure(`cannot start ${key}: ${err}`);
   }
@@ -391,7 +402,6 @@ export async function runAfter(
   const legacy = run.after?.state === "running" && !existsSync(durableMarker);
   let startedAt = run.after?.startedAt ?? null;
   let status: AfterStatus;
-  const envFile = join(ctx.paths.tmp, `${id}.after.env`);
   try {
     const phaseDeadline = run.phases.find((p) => p.name === "finalize")?.deadlineAt;
     if (!startedAt && phaseDeadline && Date.now() >= Date.parse(phaseDeadline))
@@ -399,19 +409,24 @@ export async function runAfter(
     if (!startedAt) {
       for (const c of a.copy) {
         const error = await docker.copyToContainer(containerId, c.source, c.target);
+        checkWatching(ctx);
         if (error) throw new Error(`copy to ${c.target}: ${error}`);
       }
       if (a.network !== undefined && a.network !== run.spec.network) {
         const nets = await docker.containerNetworks(containerId);
+        checkWatching(ctx);
         if (!nets) throw new Error("cannot inspect container networks");
         if (a.network) {
           if (!(await docker.connectNetwork("bridge", containerId)))
             throw new Error("cannot connect network");
         } else
-          for (const n of nets)
+          for (const n of nets) {
+            checkWatching(ctx);
             if (!(await docker.disconnectNetwork(n, containerId)))
               throw new Error(`cannot disconnect ${n}`);
+          }
       }
+      checkWatching(ctx);
       writeFileSync(durableMarker, "1");
       startedAt = nowIso();
       setAfter(
@@ -423,7 +438,6 @@ export async function runAfter(
     }
     const secrets: Record<string, string> = {};
     for (const k of a.passEnv) if (process.env[k] !== undefined) secrets[k] = process.env[k];
-    if (Object.keys(secrets).length) docker.writeEnvFile(envFile, secrets);
     const deadline = Math.min(
       Date.parse(startedAt) + a.timeoutMin * 60_000,
       phaseDeadline ? Date.parse(phaseDeadline) : Infinity,
@@ -448,7 +462,7 @@ export async function runAfter(
     }
     code ??= await durableCommand(ctx, id, containerId, "after", a.command, a.timeoutMin * 60_000, {
       env: a.env,
-      ...(Object.keys(secrets).length ? { envFile } : {}),
+      secretEnv: secrets,
       deadline,
     });
     status = {
@@ -467,8 +481,6 @@ export async function runAfter(
       startedAt,
       endedAt: nowIso(),
     };
-  } finally {
-    rmSync(envFile, { force: true });
   }
   checkWatching(ctx);
   setAfter(
@@ -625,7 +637,7 @@ export function writePhaseScript(dir: string): void {
 /** A small integer file the phase scripts write, or null while it does not exist (yet). */
 export function readCode(file: string): number | null {
   try {
-    const n = Number.parseInt(readFileSync(file, "utf8").trim(), 10);
+    const n = Number.parseInt(readRegular(file, 128).trim(), 10);
     return Number.isFinite(n) ? n : null;
   } catch {
     return null;

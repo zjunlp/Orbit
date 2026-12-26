@@ -39,13 +39,14 @@ export function registerEvidenceRoutes(api: Hono, deps: AppDeps): void {
   api.post("/trajectory/export", async (c) => {
     const request = TrajectoryExportRequest.parse(await c.req.json());
     try {
+      const reports = exportReports(deps.store, request);
       const selected = request.include.includes("agent_trajectory")
-        ? selectTrajectories(deps.store, request)
+        ? selectTrajectories(deps.store, request, reports)
         : [];
       const samples = request.include.some((kind) => kind !== "agent_trajectory")
-        ? await exportSamples(
+        ? exportSamples(
             deps.store,
-            exportReports(deps.store, request),
+            reports,
             request,
             { ...sources, redactor: (run) => runs.redactor(run) },
             c.req.raw.signal,

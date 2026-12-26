@@ -1,9 +1,17 @@
-import type { Hono } from "hono";
+import { randomUUID } from "node:crypto";
+import type { Context, Hono } from "hono";
 import { scaffoldBenchmark } from "../../bench/adapters/scaffold.ts";
-import { BenchSubmissionConflict } from "../../bench/service.ts";
+import { BenchSubmissionConflict, JobDeletionConflict } from "../../bench/service.ts";
 import { BenchInitRequest } from "../../contracts/bench-init.ts";
-import type { BenchReport, PolicyList } from "../../contracts/index.ts";
+import type {
+  BenchCompare,
+  BenchJobDetail,
+  BenchReport,
+  BenchReportVersion,
+  PolicyList,
+} from "../../contracts/index.ts";
 import {
+  BenchDeleteJob,
   BenchJobFilter,
   BenchLabels,
   type Benchmark,
@@ -17,6 +25,24 @@ import { num } from "../http.ts";
 
 export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   const { bench, benchmarks } = deps;
+  const generation = randomUUID();
+  // Both views depend on stored Jobs, Trials and Runs. Never reuse a tag across daemons or views.
+  function snapshot(c: Context, key: string[], read: () => BenchJobDetail | BenchCompare) {
+    c.header("Cache-Control", "no-store");
+    if (deps.store.db.isTransaction) return c.json(read());
+    const tag = `"${contentDigest([generation, key, deps.store.readVersion()])}"`;
+    const condition = c.req.header("if-none-match");
+    const unchanged = condition
+      ?.split(",")
+      .some((value) => value.trim().replace(/^W\//, "") === tag);
+    if (unchanged) {
+      c.header("ETag", `W/${tag}`);
+      return c.body(null, 304);
+    }
+    const result = read();
+    c.header("ETag", `W/${tag}`);
+    return condition?.trim() === "*" ? c.body(null, 304) : c.json(result);
+  }
   api.post("/bench/init", async (c) =>
     c.json(await scaffoldBenchmark(deps.paths, BenchInitRequest.parse(await c.req.json())), 201),
   );
@@ -65,8 +91,9 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   );
   // `orbit pull`: the dataset catalog, pull previews and pull Runs.
   const pullRequest = async (req: Request) => {
-    const { ref, ...input } = (await req.json()) as { ref?: unknown };
-    if (typeof ref !== "string" || !ref) throw new UserError("ref is required");
+    const body = (await req.json()) as { ref?: unknown } | null;
+    if (typeof body?.ref !== "string" || !body.ref.trim()) throw new UserError("ref is required");
+    const { ref, ...input } = body;
     return { ref, input };
   };
   api.get("/datasets/catalog", (c) => c.json(bench.library.pulls.catalog()));
@@ -112,6 +139,9 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.json(await bench.calibrate(await c.req.json()), 201),
   );
   api.get("/bench/jobs", (c) => {
+    const view = c.req.query("view") ?? "full";
+    if (view !== "summary" && view !== "methods" && view !== "full")
+      throw new UserError("use view=summary, view=methods or view=full");
     const before = c.req.query("before");
     const filter = BenchJobFilter.parse({
       limit: num(c.req.query("limit"), 200),
@@ -119,6 +149,8 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
       search: c.req.query("search"),
       state: c.req.query("state"),
     });
+    if (view === "methods") return c.json(bench.jobMethods(filter.limit, filter));
+    if (view === "summary") return c.json(bench.jobSummaries(filter.limit, filter));
     return c.json(bench.jobs(filter.limit, filter));
   });
   api.post("/bench/jobs/check", async (c) =>
@@ -136,7 +168,18 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.header("Cache-Control", "no-store");
     return c.json(bench.submission(c.req.param("requestId")));
   });
-  api.get("/bench/jobs/:id", (c) => c.json(bench.job(c.req.param("id"))));
+  api.get("/bench/jobs/:id", (c) => {
+    const view = c.req.query("view") ?? "full";
+    const id = c.req.param("id");
+    if (view === "job") return c.json(bench.jobRecord(id));
+    const table = c.req.query("display") === "table";
+    if (view === "wait") {
+      c.header("Cache-Control", "no-store");
+      return c.json(bench.pollJob(id, table));
+    }
+    if (view !== "full") throw new UserError("use view=job, view=wait or view=full");
+    return snapshot(c, [table ? "table" : "detail", id], () => bench.job(id, table));
+  });
   api.get("/bench/jobs/:id/tasks-file", (c) => {
     c.header("Cache-Control", "no-store");
     return c.json(bench.taskFile(c.req.param("id")));
@@ -154,6 +197,12 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
     c.header("Cache-Control", "no-store");
     const id = c.req.param("id");
     const revision = c.req.query("revision");
+    const view = c.req.query("view");
+    if (view !== undefined) {
+      if (view !== "versions" || revision !== undefined)
+        throw new UserError("use view=versions without a revision to list report versions");
+      return c.json<{ reports: BenchReportVersion[] }>({ reports: bench.reportVersions(id) });
+    }
     if (revision === undefined)
       return c.json<{ reports: BenchReport[] }>({ reports: bench.reports(id) });
     if (
@@ -171,11 +220,21 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   api.post("/bench/jobs/:id/rescore", async (c) =>
     c.json(bench.rescore(c.req.param("id"), await c.req.json().catch(() => ({})))),
   );
+  api.post("/bench/jobs/:id/delete", async (c) => {
+    const expected = BenchDeleteJob.parse(await c.req.json());
+    try {
+      return c.json(await bench.deleteJob(c.req.param("id"), expected));
+    } catch (error) {
+      if (error instanceof JobDeletionConflict) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  });
   api.delete("/bench/jobs/:id", async (c) => c.json(await bench.deleteJob(c.req.param("id"))));
   api.get("/bench/usage", (c) =>
     c.json(bench.usage((c.req.query("jobs") ?? "").split(",").filter(Boolean))),
   );
-  api.get("/bench/compare", (c) =>
-    c.json(bench.compare((c.req.query("jobs") ?? "").split(",").filter(Boolean))),
-  );
+  api.get("/bench/compare", (c) => {
+    const ids = (c.req.query("jobs") ?? "").split(",").filter(Boolean);
+    return snapshot(c, ["compare", ...ids], () => bench.compare(ids));
+  });
 }

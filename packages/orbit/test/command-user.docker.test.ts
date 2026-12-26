@@ -1,15 +1,15 @@
 // Opt-in real Docker check; only this private daemon's labelled resources are touched.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { type DisposableTempDir, mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import { OrbitClient } from "../src/client/index.ts";
-import { orbitPaths } from "../src/config/paths.ts";
+import { type OrbitPaths, orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
 
-const home = mkdtempSync(join(tmpdir(), "orbit-command-user-"));
-const paths = orbitPaths({ ORBIT_HOME: home });
+let home: DisposableTempDir;
+let paths: OrbitPaths;
 let daemon: StartedDaemon;
 let client: OrbitClient;
 const finish = async (id: string) => {
@@ -24,6 +24,8 @@ const finish = async (id: string) => {
 
 describe.runIf(process.env.ORBIT_E2E === "1")("real command account isolation", () => {
   beforeAll(async () => {
+    home = mkdtempDisposableSync(join(tmpdir(), "orbit-command-user-"));
+    paths = orbitPaths({ ORBIT_HOME: home.path });
     daemon = await startDaemon(paths, { port: 0, tickMs: 100 });
     client = new OrbitClient({ url: daemon.url, token: daemon.token, pid: process.pid });
   });
@@ -36,7 +38,7 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real command account isolation", 
         }
       }
     await daemon?.stop();
-    rmSync(home, { recursive: true, force: true });
+    home?.remove();
   });
   it("writes readable evidence as nobody and keeps independent verification as root", async () => {
     const run = await finish(
@@ -116,7 +118,7 @@ p.mkdir(); (p/'identity').write_text(str(os.getuid()))
         {
           name: "fixture",
           adapter: "harbor",
-          path: home,
+          path: home.path,
           config: {},
           env: {},
           passEnv: ["TEST_GRADER_KEY"],
@@ -131,6 +133,7 @@ p.mkdir(); (p/'identity').write_text(str(os.getuid()))
       const run = await finish((await client.submit(spec)).id);
       expect(run).toMatchObject({ state: "succeeded", cleanup: "done" });
       expect(run.after?.state).toBe("succeeded");
+      expect(readdirSync(paths.tmp)).toEqual([]);
       expect(
         readFileSync(join(paths.runs, run.id, "orbit/output/after/tmp/credential-checked"), "utf8"),
       ).toBe("passed");

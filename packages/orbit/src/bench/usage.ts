@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type BenchJob,
-  type BenchJobDetail,
   type BenchUsageRow,
   isAgentMethod,
   isTerminal,
+  type ReportRun,
   type ResourceOverride,
   type Run,
   type Trial,
@@ -58,7 +58,7 @@ export function usageRow(
   task: string,
   requested: ResourceOverride,
   runs: Run[],
-  sharedRunIds?: ReadonlySet<string>,
+  sharedRuns?: Pick<ReadonlySet<string>, "has">,
 ): BenchUsageRow {
   const hasServices = runs.some(
     (r) => (r.spec.services?.length ?? 0) > 0 || (r.services?.length ?? 0) > 0,
@@ -70,7 +70,7 @@ export function usageRow(
   const gpuMeasured = gpuTotalMeasured.filter((r) => perCardPeak(r) !== null);
   const maxMinutes = max(runs.map(durationMinutes));
   const timeouts = runs.filter(timedOut);
-  const hasSharedSolve = runs.some((r) => sharedSolve(r) || sharedRunIds?.has(r.id));
+  const hasSharedSolve = runs.some((r) => sharedSolve(r) || sharedRuns?.has(r.id));
   const row: BenchUsageRow = {
     task,
     runs: measured.length,
@@ -216,7 +216,7 @@ function usageSetup(job: BenchJob) {
 }
 
 export function usageRows(
-  jobs: BenchJobDetail[],
+  jobs: { job: BenchJob; trials: Iterable<Trial> }[],
   getRun: (id: string) => Run | null,
 ): BenchUsageRow[] {
   const first = jobs[0]?.job;
@@ -228,16 +228,22 @@ export function usageRows(
         `cannot combine usage for jobs ${first.id} and ${job.id}: benchmark or frozen execution setup differs; run orbit bench usage for each setup separately`,
       );
   const runs = new Map<string, Map<string, Run>>();
-  const sharedRunIds = new Set<string>();
+  const sharedRuns = new Map<string, Run | null>();
   for (const d of jobs) {
     // Only Agent methods show what a task needs; oracle and empty runs say nothing about it.
     const agents = new Set(d.job.spec.methods.filter(isAgentMethod).map((m) => m.name));
+    if (!agents.size) continue;
     for (const t of d.trials) {
       if (!agents.has(t.method)) continue;
       for (const { solveRunId: id, batch } of [...(t.priorAttempts ?? []), t]) {
-        const r = id ? getRun(id) : null;
-        if (!r || !isTerminal(r.state)) continue;
-        if (batch && batch.plan.members.length > 1) sharedRunIds.add(r.id);
+        if (!id) continue;
+        let r = sharedRuns.get(id);
+        if (r === undefined) {
+          const run = getRun(id);
+          r = run && isTerminal(run.state) ? run : null;
+          if (batch && batch.plan.members.length > 1) sharedRuns.set(id, r);
+        }
+        if (!r) continue;
         const own = runs.get(t.task) ?? new Map<string, Run>();
         own.set(r.id, r);
         runs.set(t.task, own);
@@ -264,7 +270,7 @@ export function usageRows(
         timeoutMin: s.timeoutMin,
       },
       own,
-      sharedRunIds,
+      sharedRuns,
     );
     row.notes.unshift(
       `Request baseline: latest finished solve Run ${latest.id} (created ${latest.createdAt})`,
@@ -278,7 +284,7 @@ export function usageRows(
 }
 
 /** Selected and prior solve attempts, shared batch runs counted once. */
-export function solveRuns(trials: Trial[], getRun: (id: string) => Run | null): Run[] {
+export function solveRuns(trials: Trial[], getRun: (id: string) => ReportRun | null): ReportRun[] {
   const ids = new Set(
     trials
       .flatMap((t) => [t.solveRunId, ...(t.priorAttempts ?? []).map((a) => a.solveRunId)])

@@ -1,5 +1,5 @@
 // Real RunService, SQLite and image watchdog. Docker is a test executable in a temporary home.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 
 const fixtures: { home: string; store: Store; runs: RunService }[] = [];
+const resourcesPerRun = { cpus: 1, memGB: 1 };
 afterEach(async () => {
   for (const f of fixtures.splice(0)) {
     await f.runs.stop();
@@ -55,7 +56,9 @@ esac
   vi.stubEnv("PATH", home);
   vi.stubEnv("ORBIT_IMAGE_DEADLINE_MIN", "0.002");
   vi.spyOn(docker, "imageExists").mockImplementation(async (image) => image === "main");
-  vi.spyOn(docker, "imageId").mockResolvedValue("main-id");
+  vi.spyOn(docker, "imageId").mockImplementation(async (image) =>
+    image === "main" ? "main-id" : null,
+  );
   vi.spyOn(docker, "removeContainer").mockResolvedValue(true);
   vi.spyOn(docker, "containersWithLabel").mockResolvedValue([]);
   vi.spyOn(docker, "networksWithLabel").mockResolvedValue([]);
@@ -70,10 +73,11 @@ esac
     runs.submit({
       image: "main",
       command: ["true"],
+      resources: resourcesPerRun,
       volumes: ["data"],
       services: [{ name: "db", ...(op === "pull" ? { image: "db:1" } : { dockerfile }) }],
     });
-  return { runs, paths, store, submit };
+  return { runs, paths, store, submit, dockerfile, home };
 }
 
 function expectNoStart() {
@@ -101,7 +105,12 @@ it.each(["pull", "build"] as const)(
       `docker ${op} stopped after 0.002 min`,
     );
     expectNoStart();
-    expect(docker.volumesWithLabel).toHaveBeenCalledWith(expect.any(String), id);
+    expect(docker.volumesWithLabel).toHaveBeenCalledWith(
+      expect.any(String),
+      id,
+      expect.any(String),
+      expect.stringMatching(/^\d+$/),
+    );
     expect(store.activeLeases()).toEqual([]);
   },
 );
@@ -146,5 +155,136 @@ it.each([0, docker.IMAGE_TIMEOUT])(
     });
     expectNoStart();
     expect(store.activeLeases()).toEqual([]);
+  },
+);
+
+function controlledBuild() {
+  const f = fixture();
+  const done = Promise.withResolvers<number | string>();
+  const build = vi.spyOn(docker, "buildImage").mockImplementation((_df, _dir, _tag, _log, opts) => {
+    opts?.signal?.addEventListener("abort", () => done.reject(opts.signal?.reason));
+    return done.promise;
+  });
+  const submit = (file = f.dockerfile) =>
+    f.runs.submit({ dockerfile: file, command: ["true"], resources: resourcesPerRun });
+  const started = () => expect.poll(() => build.mock.calls.length).toBe(1);
+  const joined = (id: string, owner: string) =>
+    expect
+      .poll(() => f.runs.events(id).some((e) => e.message.includes(`build log in Run ${owner}`)))
+      .toBe(true);
+  return { ...f, done, build, submitMain: submit, started, joined };
+}
+
+it("keeps the build owner leased until the last interested Run cancels", async () => {
+  const { runs, store, build, submit, started, joined } = controlledBuild();
+  const first = await submit("build");
+  await started();
+  const second = await submit("build");
+  await joined(second.id, first.id);
+  const signal = build.mock.calls[0]?.[4]?.signal;
+  await runs.cancel(first.id);
+  expect(signal?.aborted).toBe(false);
+  expect(store.activeLeases()).toHaveLength(2);
+  await runs.cancel(second.id);
+  expect(signal?.aborted).toBe(true);
+  for (const { id } of [first, second]) {
+    expect(await runs.waitDone(id)).toMatchObject({
+      state: "cancelled",
+      cleanup: "done",
+      lease: { state: "released" },
+    });
+  }
+  expect(build).toHaveBeenCalledOnce();
+  expectNoStart();
+});
+
+it("detaches a cancelled waiter, propagates a shared error and permits a new attempt", async () => {
+  const { done, runs, build, submitMain, started, joined } = controlledBuild();
+  const first = await submitMain();
+  await started();
+  const second = await submitMain();
+  await joined(second.id, first.id);
+  await runs.cancel(second.id);
+  expect(await runs.waitDone(second.id)).toMatchObject({ state: "cancelled", cleanup: "done" });
+  expect(build.mock.calls[0]?.[4]?.signal?.aborted).toBe(false);
+  const third = await submitMain();
+  await joined(third.id, first.id);
+  done.resolve(9);
+  for (const { id } of [first, third])
+    expect(await runs.waitDone(id)).toMatchObject({
+      state: "failed",
+      reason: "docker build failed with exit code 9",
+      cleanup: "done",
+    });
+  expect(build).toHaveBeenCalledOnce();
+  build.mockResolvedValueOnce(8);
+  const retry = await submitMain();
+  expect((await runs.waitDone(retry.id)).reason).toBe("docker build failed with exit code 8");
+  expect(build).toHaveBeenCalledTimes(2);
+  expectNoStart();
+});
+
+it("rechecks a waiting Run's own copy before accepting the owner's image", async () => {
+  const { done, runs, build, submitMain, started, joined, home } = controlledBuild();
+  const other = join(home, "other", "context");
+  mkdirSync(other, { recursive: true });
+  const file = join(other, "Dockerfile");
+  writeFileSync(file, "FROM scratch\n");
+  const first = await submitMain();
+  await started();
+  const second = await submitMain(file);
+  await joined(second.id, first.id);
+  await runs.cancel(first.id);
+  writeFileSync(file, "FROM scratch\nLABEL changed=yes\n");
+  done.resolve(`sha256:${"a".repeat(64)}`);
+  expect((await runs.waitDone(first.id)).state).toBe("cancelled");
+  expect(await runs.waitDone(second.id)).toMatchObject({
+    state: "failed",
+    reason: expect.stringContaining("context changed while waiting"),
+    cleanup: "done",
+  });
+  expect(build).toHaveBeenCalledOnce();
+  expectNoStart();
+});
+
+it("builds independently when ignore rules prevent a complete context fingerprint", async () => {
+  const { done, runs, home, build, submitMain } = controlledBuild();
+  writeFileSync(join(home, "context", ".dockerignore"), "cache\n");
+  const both = await Promise.all([submitMain(), submitMain()]);
+  await expect.poll(() => build.mock.calls.length).toBe(2);
+  done.resolve(3);
+  for (const { id } of both) expect((await runs.waitDone(id)).state).toBe("failed");
+  expectNoStart();
+});
+
+it.each(["pull", "build"] as const)(
+  "closes a running %s and disposes staging on shutdown",
+  async (op) => {
+    const { runs, paths, home, submit } = fixture();
+    vi.stubEnv("ORBIT_IMAGE_DEADLINE_MIN", "1");
+    writeFileSync(
+      join(home, "docker"),
+      `#!/bin/sh
+case "$1" in
+  pull|build)
+    trap 'echo finished; exit 0' TERM
+    echo preparing
+    while true; do /bin/sleep 1; done ;;
+esac
+`,
+    );
+    const { id } = await submit(op);
+    const dirs = runDirs(paths, id);
+    const log = () => readFileSync(dirs.log, "utf8");
+    await expect.poll(log).toContain("preparing");
+    await runs.stop();
+    expect(log()).toContain("finished");
+    expect(readdirSync(dirs.root).some((name) => name.startsWith(".docker-build-"))).toBe(false);
+    expect(runs.get(id)).toMatchObject({
+      state: "starting",
+      cleanup: "pending",
+      lease: { state: "active" },
+    });
+    expectNoStart();
   },
 );

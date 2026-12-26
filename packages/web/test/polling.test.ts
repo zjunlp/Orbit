@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { type PollOptions, visiblePolling } from "../src/lib/polling.ts";
+import { evaluationPollMs, evaluationProgress } from "../src/pages/bench/evaluation-detail.ts";
+import { conversationJob } from "./fixtures/conversation.ts";
 
 class Visibility extends EventTarget {
   visibilityState: DocumentVisibilityState = "visible";
@@ -9,6 +11,53 @@ class Visibility extends EventTarget {
   }
 }
 afterEach(() => vi.useRealTimers());
+
+it("separates rescores from cancellation and advances the report generation on completion", () => {
+  const detail = conversationJob();
+  const trial = detail.trials[0];
+  if (!trial?.outcome) throw new Error("Missing scored trial");
+  const { outcome, endedAt, verifyRunId } = trial;
+  const scoring = { outcome, endedAt, verifyRunId };
+  detail.job.state = "cancelled";
+  expect(evaluationProgress(detail)).toMatchObject({ active: 0, generation: 2, busy: false });
+  trial.state = "verifying";
+  trial.history = [scoring];
+  expect(evaluationProgress(detail)).toMatchObject({
+    counts: { pending: 0, solving: 0, verifying: 1, done: 1 },
+    generation: -1,
+    active: 1,
+    stopping: false,
+    busy: true,
+  });
+  trial.history = [{ ...scoring, automaticRetry: true }];
+  expect(evaluationProgress(detail).stopping).toBe(true);
+  trial.state = "done";
+  trial.priorAttempts = [{ outcome, verifyRunId, solveRunId: null, history: [] }];
+  expect(evaluationProgress(detail)).toMatchObject({ active: 0, generation: 4, stopping: false });
+  detail.job.reportDue = { reason: "rescore" };
+  expect(evaluationProgress(detail)).toMatchObject({ active: 0, generation: -1, busy: true });
+});
+
+it("slows settled evaluation reads, including fixed report evidence, and detects rechecks", () => {
+  const detail = conversationJob();
+  const intervals = () => {
+    const progress = evaluationProgress(detail);
+    return [evaluationPollMs(progress, false), evaluationPollMs(progress, true)];
+  };
+  expect(intervals()).toEqual([30_000, 60_000]);
+  detail.job.state = "running";
+  expect(intervals()).toEqual([5_000, 15_000]);
+  detail.job.state = "done";
+  detail.job.reportDue = { reason: "rescore" };
+  expect(intervals()).toEqual([5_000, 15_000]);
+  delete detail.job.reportDue;
+  const trial = detail.trials.at(-1);
+  if (!trial) throw new Error("Missing trial");
+  trial.state = "solving";
+  expect(intervals()).toEqual([5_000, 15_000]);
+  trial.state = "done";
+  expect(intervals()).toEqual([30_000, 60_000]);
+});
 
 it("pauses scheduled polling while hidden and refreshes once on return", () => {
   vi.useFakeTimers();

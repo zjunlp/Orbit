@@ -5,7 +5,12 @@ import { Link } from "../../components/ui.tsx";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import type { TaxonomyFilters } from "../../lib/taxonomy.ts";
 import { TaxonomyTags } from "./Catalog.tsx";
-import { comparisonProfile, comparisonProfileKey, EXECUTION_LABELS } from "./comparison-model.ts";
+import {
+  comparisonProfile,
+  comparisonProfileKey,
+  EXECUTION_LABELS,
+  preparationHref,
+} from "./comparison-model.ts";
 import "./comparison.css";
 
 export function BenchmarkComparison({
@@ -180,10 +185,7 @@ export function BenchmarkComparison({
                   <p className="muted">
                     Registration alone does not establish readiness or calibration.
                   </p>
-                  <Link
-                    className="btn sm"
-                    href={`/benchmarks?mode=resources&family=${encodeURIComponent(entry.id)}`}
-                  >
+                  <Link className="btn sm" href={preparationHref(entry, query.get("execution"))}>
                     Prepare resources
                   </Link>
                 </td>

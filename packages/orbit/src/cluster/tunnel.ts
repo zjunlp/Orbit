@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, lstatSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { SshHost, WorkerSession } from "../contracts/index.ts";
 import { fileSha256 } from "../lib/content-digest.ts";
+import { packageLayout } from "../lib/package.ts";
 import { NodeClient } from "./client.ts";
 import { ssh, sshArgs } from "./ssh.ts";
 
@@ -15,21 +16,47 @@ export interface WorkerLink {
 
 const ROOT = '"$HOME/.cache/orbit/worker"';
 
-async function cache(host: string, path: string, kind: "node" | "worker.mjs"): Promise<string> {
+export async function cacheWorkerFile(
+  host: string,
+  path: string,
+  kind: "node" | "worker.mjs",
+): Promise<string> {
   const hash = await fileSha256(path);
-  const file = `${ROOT}/${hash}-${kind}`;
-  const check = `test "$(sha256sum ${file} 2>/dev/null | cut -d " " -f1)" = ${hash}`;
-  if ((await ssh(host, `${check} && echo present || echo absent`)).trim().endsWith("present"))
-    return file;
+  const name = `${hash}-${kind}`;
+  const file = `${ROOT}/${name}`;
+  const guard = `valid_cache() {
+  case "$HOME" in /*) ;; *) return 1 ;; esac
+  for dir in "$HOME/.cache/orbit" ${ROOT}; do
+    [ ! -L "$dir" ] && { [ ! -e "$dir" ] || [ -d "$dir" ]; } || return 1
+  done
+  [ ! -L ${file} ] && { [ ! -e ${file} ] || [ -f ${file} ]; }
+}`;
+  const probe = `${guard}
+if ! valid_cache; then echo conflict
+elif [ ${kind === "node" ? "-x" : "-r"} ${file} ] && [ "$(sha256sum < ${file} | cut -d ' ' -f1)" = ${hash} ]; then echo present
+else echo absent
+fi`;
+  const status = (await ssh(host, probe)).trim().split("\n").at(-1);
+  if (status === "present") return file;
+  if (status !== "absent")
+    throw new Error(
+      `Check the remote HOME and ~/.cache/orbit/worker/${name}. Expected real directories and a regular cache file without links.`,
+    );
+  // Anchor the temporary name and its cleanup to the same directory even if it moves.
   const script = `set -eu
 umask 077
+${guard}
+valid_cache
 mkdir -p ${ROOT}
-tmp=$(mktemp ${ROOT}/upload.XXXXXXXX)
+cd ${ROOT}
+tmp=$(mktemp ./upload.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 test "$(sha256sum "$tmp" | cut -d ' ' -f1)" = ${hash}
 chmod 700 "$tmp"
-mv -f "$tmp" ${file}`;
+valid_cache
+test . -ef ${ROOT}
+mv -fT "$tmp" ${name}`;
   const child = spawn("ssh", [...sshArgs(host), script], {
     stdio: ["pipe", "ignore", "ignore"],
     timeout: 180000,
@@ -57,13 +84,24 @@ function freePort(): Promise<number> {
   });
 }
 
+export function workerEntry(moduleFile?: string): string {
+  const { dist } = packageLayout(moduleFile);
+  const entry = join(dist, "worker.mjs");
+  try {
+    if (!lstatSync(dist).isDirectory()) throw new Error("Expected a build directory");
+    const worker = lstatSync(entry);
+    if (!worker.isFile() || !worker.size) throw new Error("Expected a built worker");
+    return entry;
+  } catch (cause) {
+    throw new Error(`Worker is missing or incomplete at ${entry}. Rebuild or reinstall Orbit.`, {
+      cause,
+    });
+  }
+}
+
 export async function openWorker(host: string, arch: string): Promise<WorkerLink> {
   SshHost.parse(host);
-  const entry = [
-    join(import.meta.dirname, "worker.mjs"),
-    join(import.meta.dirname, "../../dist/worker.mjs"),
-  ].find((p) => existsSync(p));
-  if (!entry) throw new Error("Build Orbit before adding execution servers");
+  const entry = workerEntry();
   const system = (
     await ssh(
       host,
@@ -78,8 +116,8 @@ export async function openWorker(host: string, arch: string): Promise<WorkerLink
       arch !== ({ x64: "x86_64", arm64: "aarch64" } as Record<string, string>)[process.arch])
   )
     throw new Error("Install Node 24.18+ (24.x) on this server");
-  const node = system ? "node" : await cache(host, process.execPath, "node");
-  const worker = await cache(host, entry, "worker.mjs");
+  const node = system ? "node" : await cacheWorkerFile(host, process.execPath, "node");
+  const worker = await cacheWorkerFile(host, entry, "worker.mjs");
   const response = await ssh(host, `ORBIT_NODE=${host} ${node} ${worker} __worker`, 30000).catch(
     () => {
       throw new Error(

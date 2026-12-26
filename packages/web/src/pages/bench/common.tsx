@@ -9,7 +9,7 @@ export function calState(e: CatalogEntry): CalState {
   return r.calibrated ? "passed" : "failed";
 }
 
-export const jobLabel = (j: BenchJob) => j.spec.name ?? j.id;
+export const jobLabel = (j: { id: string; spec: { name?: string } }) => j.spec.name ?? j.id;
 
 const JOB_STATE: Record<BenchJob["state"], { label: string; color: string }> = {
   running: { label: "Running", color: "var(--st-running)" },

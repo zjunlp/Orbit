@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname } from "node:path";
+import { text as readText } from "node:stream/consumers";
 import type { Command } from "commander";
-import { parse, stringify } from "yaml";
 import { BenchSubmissionProtocolError, type OrbitClient } from "../client/index.ts";
 import {
   type BenchJob,
@@ -15,14 +15,16 @@ import {
   inFolder,
   isAgentMethod,
 } from "../contracts/index.ts";
+import { shellQuote } from "../contracts/naming.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import type { Print } from "./auth.ts";
+import { benchJobPages } from "./bench-jobs.ts";
 import {
-  benchJobPages,
   requireAgentVersionChecks,
   requireIdentityChecks,
   requireStructureChecks,
-} from "./bench-jobs.ts";
+} from "./bench-submission.ts";
+import { collect, outputFile, resolveCliPath } from "./options.ts";
 
 const HEADER =
   "# Orbit experiment config: what these evaluations ran with and how to rerun them.\n# Rerun on a node with the same registrations: orbit bench rerun <file> [--check]\n";
@@ -50,8 +52,12 @@ export function formatExperiment(config: ExperimentConfig): string {
   return lines.join("\n");
 }
 
-export function readExperiment(file: string): ExperimentConfig {
-  const text = readFileSync(file === "-" ? 0 : resolve(file), "utf8");
+export async function readExperiment(file: string): Promise<ExperimentConfig> {
+  const { parse } = await import("yaml");
+  const text =
+    file === "-"
+      ? await readText(process.stdin)
+      : readFileSync(resolveCliPath(file, "input"), "utf8");
   return ExperimentConfig.parse(parse(text));
 }
 
@@ -165,7 +171,7 @@ async function exportExperiment(c: OrbitClient, ids: string[]) {
       setup.add(command);
     }
   }
-  if (!config) throw new Error("name jobs (orbit bench jobs) or --folder");
+  if (!config) throw new Error("no jobs in the selected folder");
   return { ...config, setup: [...setup] };
 }
 
@@ -180,7 +186,11 @@ export function registerExperiment(
       "export what evaluations ran with (benchmark, dataset versions, tasks, Agent releases) and how to rerun them",
     )
     .option("-f, --folder <path>", "every job filed in this folder (subfolders included)")
-    .option("-o, --output <file>", "write to a file (.yaml/.yml or .json) instead of stdout")
+    .option(
+      "-o, --output <file>",
+      "write to a file (.yaml/.yml or .json) instead of stdout",
+      outputFile,
+    )
     .option("--format <format>", "yaml (default), json or text", "yaml")
     .option("--json", "same as --format json")
     .action(
@@ -188,45 +198,52 @@ export function registerExperiment(
         ids: string[],
         o: { folder?: string; output?: string; format: string; json?: boolean },
       ) => {
-        const c = await client();
-        if (o.folder) {
-          const folder = Folder.parse(o.folder.replace(/\/+$/, ""));
-          for await (const page of benchJobPages(c, { limit: 1000 }))
-            for (const job of page.jobs) if (inFolder(job.folder, folder)) ids.push(job.id);
-        }
-        const config = await exportExperiment(c, ids);
+        if (!["yaml", "json", "text"].includes(o.format))
+          throw new Error("--format must be yaml, json or text");
         const format = o.json
           ? "json"
           : o.output && extname(o.output) === ".json"
             ? "json"
             : o.format;
-        if (!["yaml", "json", "text"].includes(format))
-          throw new Error("--format must be yaml, json or text");
+        const folder = o.folder ? Folder.parse(o.folder.replace(/\/+$/, "")) : undefined;
+        if (!ids.length && folder === undefined)
+          throw new Error("name jobs (orbit bench jobs) or --folder");
+        const c = await client();
+        if (folder !== undefined) {
+          for await (const page of benchJobPages(c, { limit: 1000 }))
+            for (const job of page.jobs) if (inFolder(job.folder, folder)) ids.push(job.id);
+        }
+        const config = await exportExperiment(c, ids);
         const text =
           format === "json"
             ? `${JSON.stringify(config, null, 2)}\n`
             : format === "text"
               ? `${formatExperiment(config)}\n`
-              : HEADER + stringify(config, { lineWidth: 0 });
-        if (!o.output) {
+              : HEADER + (await import("yaml")).stringify(config, { lineWidth: 0 });
+        if (o.output === undefined) {
           process.stdout.write(text);
           return;
         }
-        writeFileSync(resolve(o.output), text, { mode: 0o644 });
-        console.error(`${formatExperiment(config)}\n\nWrote ${resolve(o.output)}`);
+        writeFileSync(o.output, text, { mode: 0o644 });
+        const warnings = config.jobs.reduce((sum, job) => sum + job.warnings.length, 0);
+        console.error(`Wrote ${o.output} · jobs ${config.jobs.length} · warnings ${warnings}`);
+        if (format !== "text") {
+          const file = o.output.startsWith("-") ? `./${o.output}` : o.output;
+          console.error(shellQuote(["orbit", "bench", "rerun", file, "--check"]));
+        }
       },
     );
 
   bench
     .command("rerun <file>")
-    .description("rerun evaluations from an exported experiment config (- reads stdin)")
-    .option(
-      "--job <id>",
-      "only these exported jobs (repeatable)",
-      (v, p: string[]) => [...p, v],
-      [],
+    .description(
+      "submit a new batch from an experiment config (- reads stdin). Preview with --check",
     )
-    .option("--strict", "also require the exact method identities (same CLI bytes and endpoint)")
+    .option("--job <id>", "only these exported jobs (repeatable)", collect, [])
+    .option(
+      "--strict",
+      "require exact method identities (CLI bytes and endpoint). Preview with --check",
+    )
     .option("--check", "check tasks, methods and pins on the daemon without creating jobs")
     .option(
       "--resume <token>",
@@ -246,18 +263,19 @@ export function registerExperiment(
           resume?: string;
         },
       ) => {
-        const config = readExperiment(file);
-        const jobs = o.job.length ? config.jobs.filter((j) => o.job.includes(j.id)) : config.jobs;
-        const selected = new Set(jobs.map((j) => j.id));
-        const missing = o.job.filter((id) => !selected.has(id));
-        if (missing.length) throw new Error(`no exported job matches ${missing.join(", ")}`);
         if (o.resume !== undefined && o.check)
           throw new Error("--resume cannot be combined with --check");
-        if (selected.size !== jobs.length) throw new Error("duplicate exported job ID");
         const folder = Folder.parse(o.folder ?? "");
         const batch = BenchSubmissionRequestId.parse(
           o.resume === undefined ? randomUUID() : o.resume.split(".")[0],
         );
+        const config = await readExperiment(file);
+        const requested = new Set(o.job);
+        const jobs = requested.size ? config.jobs.filter((j) => requested.has(j.id)) : config.jobs;
+        const selected = new Set(jobs.map((j) => j.id));
+        const missing = o.job.filter((id) => !selected.has(id));
+        if (missing.length) throw new Error(`no exported job matches ${missing.join(", ")}`);
+        if (selected.size !== jobs.length) throw new Error("duplicate exported job ID");
         const requests = jobs.map((job) => ({
           source: job.id,
           body: rerunBody(job, Boolean(o.strict), rerunRequestId(batch, job.id)),
@@ -268,7 +286,7 @@ export function registerExperiment(
         const c = await client();
         const health = await c.health();
         for (const { body } of requests) {
-          requireAgentVersionChecks(health, body.methods);
+          if (body.methods.some((m) => m.agentVersion)) requireAgentVersionChecks(health);
           if (body.expectedIdentities) requireIdentityChecks(health);
           if (body.workload?.structure) requireStructureChecks(health);
           if (

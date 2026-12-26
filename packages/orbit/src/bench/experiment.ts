@@ -2,6 +2,7 @@
 // methods and Agent releases of finished or running evaluations, with a resubmission that reruns
 // them. Everything comes from what the job froze at submission; credentials never appear.
 import {
+  type BenchJob,
   type BenchJobDetail,
   BenchJobSubmission,
   type Benchmark,
@@ -11,7 +12,9 @@ import {
   type ExperimentJob,
   type ExperimentMethod,
   isCliMethod,
+  type Trial,
 } from "../contracts/index.ts";
+import { shellQuote } from "../contracts/naming.ts";
 import { HOST_PACKAGES, releaseOf } from "../harness/versions.ts";
 import { jobRevision } from "./hub.ts";
 import { supportedBenchmarks } from "./library/benchmarks/index.ts";
@@ -58,8 +61,7 @@ export function datasetsOf(b: Benchmark, datasets: Dataset[]): ExperimentDataset
   return [...found.values()];
 }
 
-function methodsOf(detail: BenchJobDetail, warnings: string[]): ExperimentMethod[] {
-  const { job } = detail;
+function methodsOf(job: BenchJob, warnings: string[]): ExperimentMethod[] {
   return job.spec.methods.map((m) => {
     const rev = jobRevision(job, m.name);
     const cli = isCliMethod(m);
@@ -97,11 +99,8 @@ function methodsOf(detail: BenchJobDetail, warnings: string[]): ExperimentMethod
 }
 
 /** The same tasks, sample plan, settings and Agent releases, guarded by the benchmark content. */
-function rerunOf(detail: BenchJobDetail, methods: ExperimentMethod[]) {
-  const { job, trials } = detail;
+function rerunOf(job: BenchJob, methods: ExperimentMethod[], tasks: string[]) {
   const s = job.spec;
-  const ran = [...new Set(trials.map((t) => t.task))];
-  const tasks = s.tasks.length ? s.tasks : ran;
   return BenchJobSubmission.parse({
     ...(s.name ? { name: s.name } : {}),
     ...(s.workload ? { workload: s.workload } : {}),
@@ -129,7 +128,9 @@ function rerunOf(detail: BenchJobDetail, methods: ExperimentMethod[]) {
   });
 }
 
-function experimentJob(detail: BenchJobDetail): ExperimentJob {
+type ExportDetail = Pick<BenchJobDetail, "job" | "summary"> & { trials?: Trial[] };
+
+function experimentJob(detail: ExportDetail): ExperimentJob {
   const { job } = detail;
   const b = job.benchmarkSnapshot;
   const warnings: string[] = [];
@@ -144,10 +145,11 @@ function experimentJob(detail: BenchJobDetail): ExperimentJob {
       `Benchmark content was not pinned${job.benchmarkContentIssue ? `: ${job.benchmarkContentIssue}` : ""}; a rerun cannot prove it reads the same data.`,
     );
   if (job.source?.dirty) warnings.push("The benchmark checkout had uncommitted changes.");
-  const methods = methodsOf(detail, warnings);
-  const ids = job.spec.tasks.length
-    ? job.spec.tasks
-    : [...new Set(detail.trials.map((t) => t.task))];
+  const methods = methodsOf(job, warnings);
+  const ids =
+    !job.spec.tasks.length && detail.trials
+      ? [...new Set(detail.trials.map((t) => t.task))]
+      : job.spec.tasks;
   return {
     id: job.id,
     ...(job.spec.name ? { name: job.spec.name } : {}),
@@ -189,24 +191,35 @@ function experimentJob(detail: BenchJobDetail): ExperimentJob {
       metrics: Object.fromEntries(Object.entries(r.metrics).map(([k, v]) => [k, v?.mean ?? null])),
       ...(r.official ? { official: { metric: r.official.metric, value: r.official.value } } : {}),
     })),
-    rerun: rerunOf(detail, methods),
+    rerun: rerunOf(job, methods, ids),
     warnings,
   };
 }
 
 export function experimentConfig(
-  details: BenchJobDetail[],
+  details: Iterable<ExportDetail>,
   orbit: { version: string; node: string; exportedAt: string },
 ): ExperimentConfig {
-  const jobs = details.map(experimentJob);
+  const jobs = Array.from(details, experimentJob);
   const families = new Set(supportedBenchmarks([]).map((f) => f.id));
   const setup = new Set<string>();
   for (const job of jobs) {
-    for (const d of job.datasets)
-      if (d.source)
-        setup.add(
-          `orbit pull ${d.source.ref}@${d.source.catalog ? d.source.version : (Object.values(d.source.resources)[0]?.resolved ?? d.source.version)}${d.name && d.name !== d.source.ref ? ` --name ${d.name}` : ""}`,
-        );
+    for (const { name, source } of job.datasets) {
+      if (!source) continue;
+      const resources = Object.values(source.resources);
+      const direct = source.catalog ? undefined : resources[0];
+      const args = ["orbit", "pull"];
+      if (direct?.kind === "file") {
+        args.push(source.ref);
+        if (direct.sha256) args.push("--sha256", direct.sha256);
+      } else {
+        args.push(`${source.ref}@${direct?.resolved ?? source.version}`);
+      }
+      if (name && name !== source.ref) args.push("--name", name);
+      const hf = resources.find((r) => r.kind === "huggingface");
+      for (const pattern of hf?.includes ?? []) args.push("--include", pattern);
+      setup.add(shellQuote(args));
+    }
     for (const m of job.methods)
       if (m.agentVersion && Object.hasOwn(HOST_PACKAGES, m.agent))
         setup.add(
@@ -218,7 +231,9 @@ export function experimentConfig(
         `orbit bench prepare ${family}${job.benchmark.registration === family ? "" : ` --name ${job.benchmark.registration}`}   # unless ${job.benchmark.registration} is registered`,
       );
   }
-  setup.add("orbit bench rerun <this file>   # --check first; --strict also pins exact identities");
+  setup.add(
+    "orbit bench rerun CONFIG_FILE --check   # replace CONFIG_FILE with your YAML or JSON export. --strict pins exact identities",
+  );
   return ExperimentConfig.parse({
     kind: "orbit.experiment",
     schemaVersion: 1,

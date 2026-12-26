@@ -5,6 +5,7 @@ import {
   type BenchRescoreInput,
   type BenchRescoreResult,
   type CalibrationReport,
+  type CalibrationRun,
   calibrationExecutionEnd,
   calibrationReport,
   calibrationRunsClean,
@@ -12,6 +13,7 @@ import {
   type Trial,
   trialRunIds,
 } from "../contracts/index.ts";
+import { StorageUnavailable, UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import type { RunService } from "../runs/service.ts";
 import type { Store } from "../store/index.ts";
@@ -32,11 +34,34 @@ export function ownedRuns(
   runs: RunService,
   job: BenchJob,
   trials: Trial[],
-): Map<string, Run | null> {
-  const owned = new Map(trials.flatMap(trialRunIds).map((id) => [id, runs.get(id)] as const));
+): Map<string, CalibrationRun | null> {
+  const owned = new Map<string, CalibrationRun | null>();
+  const include = (run: Run) => {
+    const { id, state, cleanup, endedAt, stopRequested, lease, spec } = run;
+    owned.set(id, {
+      id,
+      state,
+      cleanup,
+      endedAt,
+      stopRequested,
+      lease: lease && { state: lease.state },
+      spec: {
+        tags: { batch_attempt: spec.tags.batch_attempt },
+        params: { batchDigest: spec.params.batchDigest },
+        resources: { gpus: spec.resources.gpus },
+        services: spec.services.map(({ name }) => ({ name })),
+      },
+    });
+  };
   // Older daemons could persist a Run before linking it to its Trials.
-  for (const run of runs.storeList({ group: benchGroup(job.id), limit: 100_000 }))
-    if (run.spec.tags.job === job.id) owned.set(run.id, run);
+  for (const run of runs.groupRuns(benchGroup(job.id), job.id)) include(run);
+  for (const t of trials)
+    for (const id of trialRunIds(t))
+      if (!owned.has(id)) {
+        const run = runs.get(id);
+        if (run) include(run);
+        else owned.set(id, null);
+      }
   return owned;
 }
 
@@ -51,6 +76,7 @@ export function policyDeadline(job: BenchJob): number | null {
 export class CalibrationLifecycle {
   private readonly deps: CalibrationDeps;
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly completions = new Map<string, () => void>();
 
   constructor(deps: CalibrationDeps) {
     this.deps = deps;
@@ -66,18 +92,25 @@ export class CalibrationLifecycle {
   /** Expire a policy check when its budget runs out. */
   arm(job: BenchJob): void {
     const deadline = policyDeadline(job);
-    if (deadline === null || this.deps.stopped() || this.timers.has(job.id)) return;
-    const timer = setTimeout(
-      () => {
-        this.timers.delete(job.id);
-        void this.expire(job.id).catch((e) =>
-          this.deps.log?.(`calibration budget ${job.id}: ${e.message}`),
-        );
-      },
-      Math.max(1, deadline - Date.now()),
-    );
-    timer.unref();
-    this.timers.set(job.id, timer);
+    if (deadline !== null) this.scheduleBudget(job.id, Math.max(1, deadline - Date.now()));
+  }
+
+  private retryDelay(activity: string, previous: number, error: unknown): number {
+    if (!previous) this.deps.log?.(`${activity}: ${String(error)}. Retrying.`);
+    return previous ? Math.min(15_000, previous * 2) : 1_000;
+  }
+
+  private scheduleBudget(id: string, delay: number, retry = false): void {
+    if (this.deps.stopped() || this.timers.has(id)) return;
+    const timer = setTimeout(() => {
+      this.timers.delete(id);
+      void this.expire(id).catch((error) => {
+        if (this.deps.stopped()) return;
+        const wait = this.retryDelay(`calibration budget ${id}`, retry ? delay : 0, error);
+        this.scheduleBudget(id, wait, true);
+      });
+    }, delay);
+    this.timers.set(id, timer.unref());
   }
 
   disarm(id: string): void {
@@ -88,6 +121,8 @@ export class CalibrationLifecycle {
   stop(): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    for (const cancel of this.completions.values()) cancel();
+    this.completions.clear();
   }
 
   /** Settle a stored job and expire it if its budget ran out while the daemon was down. */
@@ -105,21 +140,55 @@ export class CalibrationLifecycle {
     if (!stored) return;
     const job = this.settle(stored);
     const deadline = policyDeadline(job);
-    if (deadline === null || Date.now() < deadline) return;
+    if (deadline === null) return;
+    if (Date.now() < deadline) return this.arm(job);
     if (!job.calibrationExpiredAt) {
       job.calibrationExpiredAt = nowIso();
       this.deps.store.putJob(job);
     }
     await this.deps.cancel(id);
-    if (!this.deps.store.hasOpenTrials(id)) this.afterTrials(id);
+    this.afterTrials(id);
+  }
+
+  /** Defer until the finishing Trial is no longer busy. Coalesce Run and report notifications. */
+  deferAfterTrials(id: string): void {
+    if (this.deps.stopped() || this.completions.has(id)) return;
+    const handle = setImmediate(() => this.afterTrials(id));
+    this.completions.set(id, () => clearImmediate(handle));
+  }
+
+  /** Live policy checks have a budget timer. Cancelled checks can outlive that timer. */
+  onRun(id: string, running: boolean): void {
+    if (
+      this.timers.has(id) ||
+      (!running && this.deps.store.trialJob(id)?.spec.calibration?.mode === "policy")
+    )
+      this.deferAfterTrials(id);
+  }
+
+  afterTrials(id: string): void {
+    this.complete(id, 0);
+  }
+
+  private complete(id: string, retry: number): void {
+    this.completions.get(id)?.();
+    this.completions.delete(id);
+    if (this.deps.stopped()) return;
+    try {
+      this.finish(id);
+    } catch (error) {
+      const delay = this.retryDelay(`calibration ${id}`, retry, error);
+      const timer = setTimeout(() => this.complete(id, delay), delay).unref();
+      this.completions.set(id, () => clearTimeout(timer));
+    }
   }
 
   /** A calibration job's trials have all ended: rescore it once from saved evidence, then finish. */
-  afterTrials(id: string): void {
-    if (this.deps.stopped()) return;
+  private finish(id: string): void {
+    if (this.deps.store.hasOpenTrials(id)) return;
     const job = this.deps.store.getJob(id);
     const c = job?.spec.calibration;
-    if (!job || !c || this.deps.store.hasOpenTrials(id)) return;
+    if (!job || !c) return;
     if (c.mode === "policy" && this.settle(job).calibrationExecutionEndedAt) return;
     if (job.reportDue || job.rescore?.state === "done") return;
     const done = (note?: string) => {
@@ -144,21 +213,21 @@ export class CalibrationLifecycle {
     }
     try {
       const first = c.mode === "policy" ? this.deps.store.trials(id)[0]?.id : undefined;
-      const r = this.deps.store.tx(() => {
+      this.deps.store.tx(() => {
         job.rescore = { state: "started" };
         this.deps.store.putJob(job);
-        return this.deps.rescore(id, first ? { trials: [first] } : {});
-      });
-      if (r.skipped.length) {
+        const r = this.deps.rescore(id, first ? { trials: [first] } : {});
+        if (!r.skipped.length) return;
         const fresh = this.deps.store.getJob(id) ?? job;
         fresh.rescore = {
           state: fresh.rescore?.state ?? "started",
           note: `${r.skipped.length} trial(s) not rescored: ${r.skipped[0]?.reason}`,
         };
         this.deps.store.putJob(fresh);
-      }
+      });
     } catch (e) {
-      done(`rescore refused: ${(e as Error).message}`);
+      if (!(e instanceof UserError) || e instanceof StorageUnavailable) throw e;
+      done(`rescore refused: ${e.message}`);
     }
   }
 
@@ -181,14 +250,16 @@ export class CalibrationLifecycle {
         Date.parse(job.createdAt) + (job.spec.calibration.budgetMin as number) * 60_000;
       if (Date.parse(ended) > deadline && !job.calibrationExpiredAt)
         job.calibrationExpiredAt = ended;
-      this.disarm(job.id);
       changed = true;
     }
     if (!job.endedAt && !this.deps.store.hasOpenTrials(job.id) && calibrationRunsClean(runs)) {
       job.endedAt = nowIso();
       changed = true;
     }
-    if (changed) this.deps.store.putJob(job);
+    if (changed) {
+      this.deps.store.putJob(job);
+      this.deps.store.afterCommit(() => this.disarm(job.id));
+    }
     return job;
   }
 }

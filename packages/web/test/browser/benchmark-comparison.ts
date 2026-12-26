@@ -1,13 +1,10 @@
 // Browser interactions with explicitly synthetic HTTP metadata; no real backend evaluation.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { chromium } from "playwright-core";
+import { browserFixture } from "../fixtures/browser.ts";
 
-const base = process.env.ORBIT_WEB_URL ?? "http://127.0.0.1:4193";
-const output = resolve(process.env.ORBIT_BROWSER_OUTPUT ?? `${tmpdir()}/orbit-comparison-browser`);
-await mkdir(output, { recursive: true });
+await using resources = new AsyncDisposableStack();
+const { base, browser, output } = await browserFixture(resources, "comparison");
 const supported = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"].map((name) => ({
   id: name.toLowerCase(),
   name: `${name} fixture`,
@@ -30,10 +27,6 @@ const supported = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"].map((name) => (
   },
   registrationNames: name === "Alpha" ? ["synthetic-a", "synthetic-b"] : [],
 }));
-const browser = await chromium.launch({
-  ...(process.env.ORBIT_CHROMIUM_PATH ? { executablePath: process.env.ORBIT_CHROMIUM_PATH } : {}),
-  args: ["--no-sandbox"],
-});
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
 page.setDefaultTimeout(10000);
@@ -148,5 +141,5 @@ try {
     "passed: synthetic HTTP comparison selection, keyboard, hidden selections, profile reload, four-family limit, invalid shared IDs, clearing, and narrow table-only scrolling",
   );
 } finally {
-  await browser.close();
+  await context.close();
 }

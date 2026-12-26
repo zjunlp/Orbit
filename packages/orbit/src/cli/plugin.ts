@@ -1,8 +1,8 @@
-import { existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { realpathSync, statSync } from "node:fs";
 import { Argument, type Command } from "commander";
 import { exec } from "../lib/exec.ts";
 import { VERSION } from "../lib/version.ts";
+import { resolveCliPath } from "./options.ts";
 
 type Agent = "claude" | "codex" | "dsh" | "pi";
 const labels: Record<Agent, string> = {
@@ -58,14 +58,22 @@ export function registerPlugin(program: Command): void {
       const marketplace = agent === "claude" || agent === "codex";
       const input = opts.source ?? (marketplace ? "zjunlp/Orbit" : `@zjunlp/orbit@${VERSION}`);
       if (!input.trim() || input.startsWith("-")) throw new Error("Invalid plugin source");
-      const local = existsSync(input);
-      if (!local && /^(?:\.{1,2}\/|\/|~\/)/.test(input)) {
+      const uri = /^[a-z][a-z0-9+.-]*:/i.test(input);
+      const candidate = resolveCliPath(input, "input");
+      const local =
+        opts.source !== undefined && !uri
+          ? statSync(candidate, { throwIfNoEntry: false })
+          : undefined;
+      if (!local && /^(?:\.{1,2}\/|\/)/.test(candidate)) {
         throw new Error(`Plugin source does not exist: ${input}`);
       }
-      const source = local ? resolve(input) : input;
-      if (local && agent !== "dsh" && !statSync(source).isDirectory()) {
-        throw new Error(`${labels[agent]} needs a source directory; unpack the tarball first`);
+      if (local && !local.isDirectory()) {
+        if (agent !== "dsh") {
+          throw new Error(`${labels[agent]} needs a source directory; unpack the tarball first`);
+        }
+        if (!local.isFile()) throw new Error("Plugin source must be a directory or regular file");
       }
+      const source = local ? realpathSync.native(candidate) : input;
 
       if (agent === "claude" || agent === "codex") {
         const verb = agent === "claude" ? "install" : "add";
@@ -89,10 +97,7 @@ export function registerPlugin(program: Command): void {
         ]);
       } else {
         await run(agent, ["install", "--help"], true);
-        await run(agent, [
-          "install",
-          local || source.startsWith("npm:") ? source : `npm:${source}`,
-        ]);
+        await run(agent, ["install", local || uri ? source : `npm:${source}`]);
       }
       console.log(
         `Orbit plugin installed. Restart ${labels[agent]}${opts.profile ? ` (profile ${opts.profile})` : ""} to load orbit and orbit-bench.`,

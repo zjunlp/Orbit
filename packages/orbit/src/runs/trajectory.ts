@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { type AtifSource, type AtifTrajectory, isTerminal } from "../contracts/index.ts";
+import type { Redactor } from "../lib/redact.ts";
 import { trajectoryTokens } from "../sessions/tokens.ts";
 import {
   loadAgentTrajectory,
@@ -9,12 +10,11 @@ import {
   trajectoryDigest,
   trajectorySummary,
 } from "../sessions/trajectory.ts";
+import { changingRunFiles } from "./cleanup.ts";
 import type { RunContext } from "./context.ts";
 
-type Context = Pick<RunContext, "dirs" | "mustGet" | "redactor" | "save" | "store">;
-
 export async function runTrajectory(
-  ctx: Context,
+  ctx: RunContext,
   id: string,
   rebuild: boolean,
   finalized: boolean,
@@ -63,14 +63,17 @@ export async function runTrajectory(
     }
   }
   const canSave = isTerminal(run.state) && (run.cleanup === "done" || finalized);
-  const trajectory = canSave
-    ? await saveTrajectory(dirs.root, result, previous, (text) => ctx.redactor(run).apply(text))
-    : result.trajectory;
-  if (canSave) {
-    const fresh = ctx.mustGet(id);
-    fresh.trajectory = trajectorySummary(trajectory);
-    fresh.tokens = fresh.spec.warm ? null : trajectoryTokens(trajectory);
-    ctx.save(fresh, "trajectory", rebuild ? "trajectory rebuilt" : "trajectory generated");
-  }
+  if (!canSave) return result.trajectory;
+  using _size = changingRunFiles(ctx, id);
+  // Resolve the profile once, after saveTrajectory has finished loading media.
+  let redactor: Redactor | undefined;
+  const trajectory = await saveTrajectory(dirs.root, result, previous, (text) => {
+    redactor ??= ctx.redactor(run);
+    return redactor.apply(text);
+  });
+  const fresh = ctx.mustGet(id);
+  fresh.trajectory = trajectorySummary(trajectory);
+  fresh.tokens = fresh.spec.warm ? null : trajectoryTokens(trajectory);
+  ctx.save(fresh, "trajectory", rebuild ? "trajectory rebuilt" : "trajectory generated");
   return trajectory;
 }

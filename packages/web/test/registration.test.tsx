@@ -17,7 +17,14 @@ it("enforces a UTF-8 byte limit including multibyte text", () => {
   expect(() => parseDefinition(" ".repeat(DEFINITION_LIMIT + 1))).toThrow("1 MiB");
 });
 it("requires explicit check and registration, including tutorial-prefilled definitions", () => {
-  const html = renderToStaticMarkup(<RegistrationForm definition={definition} />);
+  const html = renderToStaticMarkup(
+    <RegistrationForm
+      text={JSON.stringify(definition)}
+      setText={vi.fn()}
+      registering={false}
+      setRegistering={vi.fn()}
+    />,
+  );
   expect(html).toContain("Checking invokes the adapter");
   expect(html).toContain("Paths refer to the daemon machine");
   expect(html).toContain("Check definition");

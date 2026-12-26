@@ -36,7 +36,9 @@ export function Explorer({
   const [view, setView] = useState<View>({ from: startMs, to: endMs });
   const [cursor, setCursor] = useState(Math.floor(startMs + (endMs - startMs) / 2));
   const [selected, setSelected] = useState<ScheduleRun>();
-  const [first, setFirst] = useState(0);
+  const [manualFirst, setFirst] = useState<number>();
+  const selectedLane = selected && index.byRun.get(selected.id);
+  const first = manualFirst ?? Math.floor((selectedLane ?? 0) / pageSize) * pageSize;
   const [limits, setLimits] = useState(false);
   const [compact, setCompact] = useState(index.lanes.length > 24);
   const kinds = useMemo(() => {
@@ -57,13 +59,21 @@ export function Explorer({
   function seek(t: number, lane?: number) {
     const time = clamp(t, startMs, endMs - 1);
     setCursor(time);
-    if (lane !== undefined) setSelected(index.spanAt(lane, time)?.run);
+    if (lane !== undefined) {
+      setSelected(index.spanAt(lane, time)?.run);
+      setFirst(first);
+    }
     if (time < view.from || time >= view.to) setView(centered(time, length, trace));
   }
   function select(run: ScheduleRun) {
     setSelected(run);
-    const lane = index.byRun.get(run.id);
-    if (lane !== undefined) setFirst(Math.floor(lane / pageSize) * pageSize);
+    setFirst(index.byRun.has(run.id) ? undefined : first);
+  }
+  function changeFilters(next: Filters) {
+    setSelected(selected && matchingRuns([selected], next)[0]);
+    setFirst(undefined);
+    setFilters(next);
+    setLimits(false);
   }
   function focus(
     run: ScheduleRun,
@@ -118,18 +128,7 @@ export function Explorer({
           Limits
         </button>
       </div>
-      {showFilters && (
-        <FilterBar
-          trace={source}
-          filters={filters}
-          change={(next) => {
-            setSelected(undefined);
-            setFirst(0);
-            setFilters(next);
-            setLimits(false);
-          }}
-        />
-      )}
+      {showFilters && <FilterBar trace={source} filters={filters} change={changeFilters} />}
       {!!count && (
         <div className="sc-info">
           <b>
@@ -142,11 +141,7 @@ export function Explorer({
           <button
             type="button"
             className="sc-longest sc-unfilter"
-            onClick={() => {
-              setFirst(0);
-              setSelected(undefined);
-              setFilters({});
-            }}
+            onClick={() => changeFilters({})}
           >
             Show all runs
           </button>
@@ -160,7 +155,7 @@ export function Explorer({
             const form = new FormData(e.currentTarget);
             const capacity = Number(form.get("capacity")) || undefined;
             const maxStarting = Number(form.get("maxStarting")) || undefined;
-            setFirst(0);
+            setFirst(undefined);
             update({ ...source, capacity, maxStarting });
             setLimits(false);
           }}
@@ -319,6 +314,7 @@ export function Explorer({
                   setView(longest);
                   setCursor(longest.from + Math.floor((longest.to - longest.from) / 2));
                   setSelected(undefined);
+                  setFirst(first);
                 }}
               >
                 Longest at S below C · {duration(longest.to - longest.from)} ↗

@@ -3,8 +3,7 @@
 // node's store.
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname } from "node:path";
 import {
   type AtifSource,
   CLUSTER_PROTOCOL,
@@ -14,18 +13,21 @@ import {
   type NodeStatus,
   type RemoteSubmit,
   type Run,
-  type RunEvent,
+  TERMINAL_STATES,
 } from "../contracts/index.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { verifyInputs } from "../lib/input-pins.ts";
+import { RegistryError } from "../lib/private-json.ts";
 import type { DispatchResult, RemoteNode, RemotePlacement } from "../runs/placement.ts";
 import type { RunService } from "../runs/service.ts";
 import type { RemoteSync, Store } from "../store/index.ts";
 import { packBundle, treeHash } from "../workspace/bundle.ts";
 import type { DatasetRegistry } from "../workspace/datasets.ts";
+import { snapshotDockerfile } from "../workspace/snapshot.ts";
 import { type NodeClient, NodeError } from "./client.ts";
 import { SshConnection } from "./connection.ts";
+import { type MirrorFile, type MirrorRecords, mirrorRecords } from "./record-mirror.ts";
 import { type NodeEntry, NodeRegistry } from "./registry.ts";
 import { retainSolveOutput } from "./solve-output.ts";
 import { createWorkerApp, MAX_RAW_CHUNK } from "./worker.ts";
@@ -49,8 +51,11 @@ interface Seen {
   info: NodeInfo | null;
 }
 
-/** Chunks fetched per file per sync pass (so one large log cannot starve the others). */
+/** Bound event pages and file chunks so one Run cannot monopolize a sync pass. */
 const MAX_CHUNKS_PER_PASS = 16;
+/** Each transfer may buffer a 4 MiB range or stage a solve archive. */
+const MAX_SYNC_TRANSFERS = 8;
+const terminalKinds = new Set<string>(TERMINAL_STATES);
 
 export class ClusterService implements RemotePlacement {
   private readonly deps: ClusterDeps;
@@ -63,6 +68,11 @@ export class ClusterService implements RemotePlacement {
   private readonly token = randomBytes(32).toString("hex");
   private timers: NodeJS.Timeout[] = [];
   private syncing: Promise<void> | null = null;
+  private readonly syncBatch = new Map<string, RemoteSync>();
+  private stopping = false;
+  private readonly mirrors = new Map<string, ReturnType<typeof mirrorRecords>>();
+  private readonly syncIssues = new Map<string, string>();
+  private registryIssue?: string;
 
   constructor(deps: ClusterDeps) {
     this.deps = deps;
@@ -70,17 +80,21 @@ export class ClusterService implements RemotePlacement {
   }
 
   async start(): Promise<void> {
+    this.stopping = false;
     this.heartbeat();
     this.timers.push(setInterval(() => this.heartbeat(), this.deps.heartbeatMs ?? 3000));
     this.timers.push(setInterval(() => void this.syncAll(), this.deps.syncMs ?? 1000));
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     await Promise.all([...this.refreshing.values(), this.syncing]);
     for (const link of this.links.values()) link.close();
     this.links.clear();
+    this.mirrors.clear();
+    this.syncIssues.clear();
   }
 
   workerToken(): string {
@@ -103,8 +117,31 @@ export class ClusterService implements RemotePlacement {
     return client;
   }
 
+  /** Pause remote admission and heartbeats without losing node registrations or local work. */
+  private availableEntries(): NodeEntry[] {
+    try {
+      const entries = this.registry.list();
+      this.registryIssue = undefined;
+      return entries;
+    } catch (error) {
+      if (!(error instanceof RegistryError)) throw error;
+      if (this.registryIssue !== error.message) {
+        console.error(`orbit cluster: ${error.message}`);
+        this.registryIssue = error.message;
+      }
+      for (const name of this.seen.keys()) this.markOffline(name, error.message);
+      return [];
+    }
+  }
+
+  private hasWorker(): boolean {
+    for (const node of this.seen.values()) if (node.mode === "execute") return true;
+    return false;
+  }
+
   nodes(): RemoteNode[] {
-    return this.nodeStatus()
+    if (!this.hasWorker()) return [];
+    return this.statuses(this.availableEntries())
       .filter((s) => s.mode === "execute")
       .map((s) => ({
         name: s.name,
@@ -117,7 +154,11 @@ export class ClusterService implements RemotePlacement {
   }
 
   nodeStatus(): NodeStatus[] {
-    return this.registry.list().map((e) => {
+    return this.statuses(this.registry.list());
+  }
+
+  private statuses(entries: NodeEntry[]): NodeStatus[] {
+    return entries.map((e) => {
       const s = this.seen.get(e.name);
       return {
         name: e.name,
@@ -186,7 +227,7 @@ export class ClusterService implements RemotePlacement {
   }
 
   private heartbeat(): void {
-    for (const e of this.registry.list()) {
+    for (const e of this.availableEntries()) {
       if (!e.host || this.refreshing.has(e.name)) continue;
       const name = e.name;
       const link = this.links.get(name) ?? new SshConnection(e.host, this.deps.link);
@@ -224,8 +265,16 @@ export class ClusterService implements RemotePlacement {
   // ---- RemotePlacement ----
 
   async dispatch(run: Run): Promise<DispatchResult> {
+    // A new handoff invalidates this pass's lookup, even on a retry to the same worker.
+    this.syncBatch.delete(run.id);
     const entry = this.registry.get(run.node);
     if (!entry) return { ok: false, kind: "rejected", message: "node is not registered" };
+    const withdrawn = () => this.stopping || this.deps.store.getSync(run.id)?.cancel;
+    const unsent = {
+      ok: false,
+      kind: "unreachable",
+      message: "withdrawn before submission",
+    } as const;
     this.dispatching.add(run.id);
     try {
       let c: NodeClient;
@@ -246,6 +295,7 @@ export class ClusterService implements RemotePlacement {
         this.markOffline(entry.name, err.message);
         return { ok: false, kind: "unreachable", message: err.message };
       }
+      if (withdrawn()) return unsent;
       let prepared: { input: RemoteSubmit; bundles: Map<string, string> };
       try {
         prepared = await this.prepare(run);
@@ -254,11 +304,14 @@ export class ClusterService implements RemotePlacement {
       }
       let packing: ReturnType<typeof packBundle> | null = null;
       try {
-        for (const [hash, dir] of prepared.bundles)
+        for (const [hash, dir] of prepared.bundles) {
+          if (withdrawn()) return unsent;
           if (!(await c.hasBundle(hash))) {
+            if (withdrawn()) return unsent;
             packing = packBundle(dir);
             await c.putBundle(hash, packing);
           }
+        }
       } catch (e) {
         const err = e as NodeError;
         // Packing failed here (e.g. files changed while read): not the node's fault.
@@ -274,6 +327,8 @@ export class ClusterService implements RemotePlacement {
         }
         return { ok: false, kind: "rejected", message: `code upload: ${err.message}` };
       }
+      // A cancellation after submit must still wait for a worker reply or mirror reconciliation.
+      if (withdrawn()) return unsent;
       if (this.links.get(entry.name)?.client !== c)
         return { ok: false, kind: "unreachable", message: "Worker disconnected before submission" };
       try {
@@ -307,9 +362,8 @@ export class ClusterService implements RemotePlacement {
     let dockerfile: RemoteSubmit["dockerfile"] = null;
     const df = run.spec.dockerfile;
     if (df) {
-      const rel = run.code ? relative(run.code.repo, df) : null;
-      if (workspace && rel && !rel.startsWith("..") && existsSync(join(ws, rel)))
-        dockerfile = { bundle: workspace, path: rel };
+      const rel = snapshotDockerfile(run, ws);
+      if (workspace && rel) dockerfile = { bundle: workspace, path: rel };
       else dockerfile = { bundle: await add(dirname(df)), path: basename(df) };
     }
     const agentBundle = run.spec.agentBundle ? await add(run.spec.agentBundle) : null;
@@ -347,55 +401,146 @@ export class ClusterService implements RemotePlacement {
   // ---- mirroring ----
 
   syncAll(): Promise<void> {
-    this.syncing ??= (async () => {
-      try {
-        const open = this.deps.store.openSyncs().filter((s) => !this.dispatching.has(s.runId));
-        await Promise.all(
-          open.map((s) =>
-            this.syncOne(s).catch((e) => {
-              if (e instanceof NodeError && e.status === null) this.markOffline(s.node, e.message);
-              else console.error(`orbit cluster: sync ${s.runId}:`, (e as Error).message);
-            }),
-          ),
-        );
-      } finally {
+    if (this.stopping) return this.syncing ?? Promise.resolve();
+    this.syncing ??= this.syncOpen()
+      .catch((error) => this.syncIssue("", error))
+      .finally(() => {
+        this.syncBatch.clear();
         this.syncing = null;
-      }
-    })();
+      });
     return this.syncing;
   }
 
-  private async syncOne(sync: RemoteSync): Promise<void> {
-    const entry = this.registry.get(sync.node);
-    if (!entry || !this.seen.get(sync.node)?.online || !this.links.get(sync.node)?.client) return;
+  private syncIssue(id: string, error: unknown): void {
+    const message = (error instanceof Error ? error.message : "record transfer failed").slice(
+      0,
+      512,
+    );
+    if (this.syncIssues.get(id) !== message) {
+      this.syncIssues.set(id, message);
+      console.error(`orbit cluster: sync ${id || "records"}:`, message);
+    }
+  }
+
+  private async syncOpen(): Promise<void> {
+    const batch = this.syncBatch;
+    for (const sync of this.deps.store.openSyncs()) batch.set(sync.runId, sync);
+    for (const id of this.mirrors.keys()) if (!batch.has(id)) this.mirrors.delete(id);
+    for (const id of this.syncIssues.keys()) if (!batch.has(id)) this.syncIssues.delete(id);
+    // A pending dispatch may settle while earlier transfers occupy all slots.
+    for (const id of this.dispatching) batch.delete(id);
+    if (!batch.size) return;
+    const entries = new Map(this.availableEntries().map((e) => [e.name, e]));
+    if (!entries.size) return;
+    const queue = batch.values();
+    const drain = async () => {
+      for (const sync of queue) {
+        if (this.stopping) return;
+        const entry = entries.get(sync.node);
+        if (!entry || !this.seen.get(sync.node)?.online || !this.links.get(sync.node)?.client)
+          continue;
+        try {
+          await this.syncOne(sync, entry);
+          this.syncIssues.delete(sync.runId);
+        } catch (error) {
+          if (batch.get(sync.runId) !== sync) continue;
+          if (error instanceof NodeError && error.status === null)
+            this.markOffline(sync.node, error.message);
+          else this.syncIssue(sync.runId, error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(batch.size, MAX_SYNC_TRANSFERS) }, drain));
+  }
+
+  private async syncOne(pending: RemoteSync, entry: NodeEntry): Promise<void> {
     const c = this.client(entry);
-    const remote = await c.run(sync.runId);
+    const superseded = () => this.syncBatch.get(pending.runId) !== pending;
+    let trajectoryAtRead = this.deps.store.getRun(pending.runId)?.trajectory;
+    let remote = await c.run(pending.runId);
+    if (superseded()) return;
+    const sync = this.deps.store.getSync(pending.runId);
+    if (!sync || sync.done || sync.node !== pending.node) return;
     if (!remote) {
       if (sync.confirmed)
         this.deps.runs.loseRemote(sync.runId, `${sync.node} no longer has the run`);
       else this.deps.runs.requeueRemote(sync.runId, `${sync.node} did not receive the run`);
       return;
     }
+    if (remote.id !== sync.runId) throw new Error("worker returned a different Run");
+    // Cleanup may append records after the current page. Only a clean initial read can close this pass.
+    const initiallyClean = isTerminal(remote.state) && remote.cleanup === "done";
     if (sync.cancel && !isTerminal(remote.state)) await c.cancel(sync.runId).catch(() => {});
-    const dirs = this.deps.runs.dirs(sync.runId);
-    let events: RunEvent[];
+    using scope = new DisposableStack();
+    let records: MirrorRecords;
+    let run: Run | undefined;
     try {
-      events = await c.events(sync.runId, sync.eventSeq);
-      // Consume recovery events after their reset, before transfers that may fail.
-      if (events.some((e) => e.kind === "recovered") && existsSync(dirs.log))
-        truncateSync(dirs.log, 0);
+      const open = this.mirrors.get(sync.runId) ?? mirrorRecords(this.deps.runs, sync.runId);
+      this.mirrors.set(sync.runId, open);
+      records = open(scope);
+      let after = sync.eventSeq;
+      let previousThrough: number | undefined;
+      for (let batch = 1; ; batch++) {
+        const { events, next, through } = await c.events(sync.runId, after);
+        if (superseded()) return;
+        if (previousThrough !== undefined && (through === undefined || through < previousThrough))
+          throw new Error("worker event range moved backwards");
+        previousThrough = through;
+        let last = after;
+        let terminal: string | undefined;
+        let trajectory = false;
+        for (const event of events) {
+          if (event.runId !== sync.runId)
+            throw new Error("worker returned events for a different Run");
+          if (event.seq <= last) throw new Error("worker events are out of order");
+          if (terminalKinds.has(event.kind)) terminal = event.kind;
+          if (event.kind === "trajectory") trajectory = true;
+          last = event.seq;
+        }
+        if (
+          next != null &&
+          (next !== last || last === after || through === undefined || last >= through)
+        )
+          throw new Error("worker returned an invalid event cursor");
+        if (next == null && through !== undefined && last !== through)
+          throw new Error("worker returned an incomplete event page");
+        // State and events are separate reads. Publish a terminal event with its matching Run.
+        if ((terminal && terminal !== remote.state) || trajectory) {
+          const before = this.deps.store.getRun(sync.runId)?.trajectory;
+          const latest = await c.run(sync.runId);
+          if (superseded()) return;
+          if (!latest || latest.id !== sync.runId || (terminal && latest.state !== terminal))
+            throw new Error("worker state does not match the event page");
+          remote = latest;
+          trajectoryAtRead = before;
+        }
+        // Apply each recovery reset before committing the corresponding worker cursor.
+        if (events.some((e) => e.kind === "recovered")) records.log.reset();
+        run = this.deps.runs.applyRemote(sync.runId, remote, events, trajectoryAtRead);
+        if (next == null) break;
+        if (batch >= MAX_CHUNKS_PER_PASS || this.stopping) return;
+        after = next;
+      }
     } catch (error) {
-      this.deps.runs.applyRemote(sync.runId, remote, []);
+      if (superseded()) return;
+      if (!run) this.deps.runs.applyRemote(sync.runId, remote, [], trajectoryAtRead);
       throw error;
     }
-    const run = this.deps.runs.applyRemote(sync.runId, remote, events);
-    const logDone = await this.pull(c, sync.runId, "log", dirs.log);
-    const metricsDone = await this.pull(c, sync.runId, "metrics", dirs.metrics);
-    if (isTerminal(remote.state) && remote.cleanup === "done" && logDone && metricsDone) {
+    const logDone = await this.pull(c, sync.runId, "log", records.log);
+    const metricsDone = await this.pull(c, sync.runId, "metrics", records.metrics);
+    if (
+      initiallyClean &&
+      isTerminal(remote.state) &&
+      remote.cleanup === "done" &&
+      logDone &&
+      metricsDone
+    ) {
       const output = run.spec.solveInputs
-        ? await retainSolveOutput(c, run.id, dirs.output)
+        ? await retainSolveOutput(c, run.id, records.output, records.checkParent)
         : undefined;
+      records.check();
       this.deps.runs.completeRemoteSync(sync.runId, output);
+      this.mirrors.delete(sync.runId);
     }
   }
 
@@ -404,24 +549,20 @@ export class ClusterService implements RemotePlacement {
     c: NodeClient,
     id: string,
     kind: "log" | "metrics",
-    file: string,
+    file: MirrorFile,
   ): Promise<boolean> {
-    let offset = existsSync(file) ? statSync(file).size : 0;
     for (let i = 0; i < MAX_CHUNKS_PER_PASS; i++) {
+      const offset = file.size;
       const r = await c.raw(id, kind, offset, MAX_RAW_CHUNK);
       if (!r) return false;
       // Missing files (including legacy zero-size replies) must not erase retained evidence.
       if (r.exists === false || (r.size === 0 && r.exists === undefined)) return true;
       if (r.size < offset) {
-        truncateSync(file, 0);
-        offset = 0;
+        file.reset();
         continue;
       }
-      if (r.data.length > 0) {
-        appendFileSync(file, r.data);
-        offset += r.data.length;
-      }
-      if (offset >= r.size) return true;
+      if (r.data.length > 0) file.append(r.data);
+      if (file.size >= r.size) return true;
       if (r.data.length === 0) return false;
     }
     return false;

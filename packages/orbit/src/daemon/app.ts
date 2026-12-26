@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -19,6 +18,7 @@ import {
 } from "../contracts/index.ts";
 import type { FeishuBots } from "../feishu/index.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
+import { httpErrorReporter } from "../lib/errors.ts";
 import { sameSecret, tokenMatches } from "../lib/tokens.ts";
 import { VERSION } from "../lib/version.ts";
 import type { Notifier, NotifyStore } from "../notify/index.ts";
@@ -102,6 +102,7 @@ export function createApp(deps: AppDeps, worker?: Hono): Hono {
   registerClusterRoutes(api, deps);
   registerSettingsRoutes(api, deps);
   registerBenchRoutes(api, deps);
+  api.all("*", (c) => c.json({ error: "not found" }, 404));
 
   app.route(API_PREFIX, api);
   if (worker) {
@@ -130,15 +131,41 @@ export function createApp(deps: AppDeps, worker?: Hono): Hono {
         : "/",
     );
   });
-  if (deps.webDir && existsSync(deps.webDir)) {
+  if (deps.webDir) {
     const root = deps.webDir;
-    app.use("/assets/*", serveStatic({ root }));
-    app.get("*", serveStatic({ root, path: "index.html" }));
-  } else {
-    app.get("/", (c) => c.text("Orbit Web UI is not built. Run `pnpm build` in the repository."));
+    app.get(
+      "/assets/*",
+      async (c, next) => {
+        await next();
+        // Vite changes the URL whenever the content of a chunk, font or icon changes.
+        if (
+          (c.res.status === 200 || c.res.status === 206) &&
+          /^\/assets\/[\w.-]+-[\w-]{8}\.(?:css|js|png|woff2)$/.test(c.req.path)
+        ) {
+          c.res.headers.set("cache-control", "private, max-age=31536000, immutable");
+        }
+      },
+      serveStatic({ root }),
+      (c) => c.notFound(),
+    );
+    const index = serveStatic({ root, path: "index.html" });
+    app.get("*", (c, next) => {
+      // Package upgrades replace the hashed assets referenced by this entry.
+      c.header("cache-control", "no-cache");
+      return index(c, next);
+    });
   }
+  app.get("*", (c) => {
+    if (c.req.path.startsWith("/assets/")) return c.notFound();
+    c.header("cache-control", "no-store");
+    return c.text(
+      "Orbit Web UI is not built or is incomplete. Reinstall Orbit or run `pnpm build` in the source checkout, then restart the daemon.",
+      503,
+    );
+  });
 
-  app.onError((err, c) => errorResponse(c, err));
+  const report = httpErrorReporter("orbit HTTP");
+  app.onError((err, c) => errorResponse(c, err, report));
   return app;
 }
 

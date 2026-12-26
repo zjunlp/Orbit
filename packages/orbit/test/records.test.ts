@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,11 +15,15 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { StorageUnavailable } from "../src/lib/errors.ts";
 import { Redactor } from "../src/lib/redact.ts";
 import {
+  dirBytes,
   downsample,
   listArtifacts,
+  logFile,
   outputFile,
+  readDiff,
   readLog,
   readMetrics,
   readOutputLog,
@@ -28,7 +33,185 @@ import {
 const dir = mkdtempSync(join(tmpdir(), "orbit-records-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+describe("directory measurements", () => {
+  it("distinguishes missing and empty directories and counts link metadata without traversing it", async () => {
+    const root = join(dir, "size");
+    expect(await dirBytes(root)).toBeNull();
+    mkdirSync(root);
+    expect(await dirBytes(root)).toBe(0);
+    const file = join(root, "测试");
+    writeFileSync(file, "sample");
+    expect(await dirBytes(file)).toBe(6);
+    writeFileSync(Buffer.concat([Buffer.from(`${root}/`), Buffer.of(0xff)]), "raw");
+    const link = join(root, "loop");
+    symlinkSync(root, link);
+    expect(await dirBytes(root)).toBe(9 + lstatSync(link).size);
+  });
+
+  it("bounds parallel metadata reads and drains a failed batch before releasing its directory", async () => {
+    const root = join(dir, "batch");
+    mkdirSync(root);
+    for (let i = 0; i < 513; i++) writeFileSync(join(root, `item-${i}`), "test");
+    let active = 0;
+    let peak = 0;
+    let fail = true;
+    const original = fs.lstat;
+    const spy = vi.spyOn(fs, "lstat").mockImplementation(async (path, options) => {
+      if (fail && String(path).endsWith("/item-97"))
+        throw Object.assign(new Error("fixture read failure"), { code: "ENOENT" });
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        return await original(path, options);
+      } finally {
+        active--;
+      }
+    });
+    syncBuiltinESMExports();
+    try {
+      await expect(dirBytes(root)).rejects.toThrow(StorageUnavailable);
+      expect(active).toBe(0);
+      fail = false;
+      expect(await dirBytes(root)).toBe(513 * 4);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(64);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it.each(["before", "after"])("rejects a link swap %s opening a child directory", async (when) => {
+    const root = join(dir, `swap-${when}`);
+    const child = join(root, "sub");
+    const outside = join(dir, `outside-${when}`);
+    mkdirSync(child, { recursive: true });
+    mkdirSync(outside);
+    writeFileSync(join(child, "safe"), "inside");
+    writeFileSync(join(outside, "private"), "outside");
+    const swap = () => {
+      renameSync(child, `${child}.old`);
+      symlinkSync(outside, child);
+    };
+    const original = fs.open;
+    const stats = vi.spyOn(fs, "lstat");
+    const spy = vi.spyOn(fs, "open").mockImplementation(async (path, flags, mode) => {
+      if (!String(path).endsWith("/sub")) return original(path, flags, mode);
+      if (when === "before") swap();
+      const handle = await original(path, flags, mode);
+      if (when === "after") swap();
+      return handle;
+    });
+    syncBuiltinESMExports();
+    try {
+      await expect(dirBytes(root)).rejects.toThrow(StorageUnavailable);
+      expect(lstatSync(child).isSymbolicLink()).toBe(true);
+      expect(stats.mock.calls.some(([path]) => String(path).endsWith("/private"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+      stats.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+});
+
 describe("records", () => {
+  it("refuses links and non-regular files for all Run record reads", async () => {
+    const source = join(dir, "original");
+    const link = join(dir, "link-to-record");
+    writeFileSync(source, "fixture");
+    symlinkSync(source, link);
+    for (const read of [
+      (file: string) => readLog(file, 0, 1024, true),
+      logFile,
+      readMetrics,
+      readDiff,
+    ]) {
+      await expect(read(link)).rejects.toThrow("symbolic link");
+      await expect(read(dir)).rejects.toThrow("regular file");
+    }
+    expect(await readDiff(join(dir, "not-written"))).toEqual({ patch: "", truncated: false });
+    expect(await logFile(join(dir, "not-written"))).toBeNull();
+  });
+
+  it("downloads only the initial log bytes after append and replacement", async () => {
+    const path = join(dir, "growing-download");
+    const text = "中文 log\n".repeat(20_000);
+    writeFileSync(path, text);
+    const file = await logFile(path);
+    expect(file?.size).toBe(Buffer.byteLength(text));
+    appendFileSync(path, "later");
+    renameSync(path, `${path}.old`);
+    writeFileSync(path, "replacement");
+    expect(await new Response(file?.body).text()).toBe(text);
+    expect(await new Response((await logFile(path))?.body).text()).toBe("replacement");
+  });
+
+  it("keeps running log downloads redacted across chunks and withholds the unfinished tail", async () => {
+    const path = join(dir, "redacted-download");
+    const secret = "synthetic-passphrase";
+    const prefix = "a".repeat(64 * 1024 - 5);
+    writeFileSync(path, `${prefix + secret}\n${"b".repeat(40)}${secret.slice(0, 7)}`);
+    const file = await logFile(path, undefined, new Redactor([secret]));
+    const body = await new Response(file?.body).text();
+    expect(body).toContain(`${prefix}[redacted]\n`);
+    expect(body).not.toContain(secret.slice(0, 7));
+  });
+
+  it("limits oversized code diffs to a five MiB prefix", async () => {
+    const path = join(dir, "large-diff");
+    const limit = 5 * 1024 ** 2;
+    writeFileSync(path, `${"x".repeat(limit)}tail`);
+    const result = await readDiff(path);
+    expect(result.truncated).toBe(true);
+    expect(result.patch).toHaveLength(limit);
+    expect(result.patch.endsWith("tail")).toBe(false);
+    writeFileSync(path, "small\n");
+    expect(await readDiff(path)).toEqual({ patch: "small\n", truncated: false });
+    writeFileSync(path, `${"x".repeat(limit - 2)}甲\n`);
+    const partial = await readDiff(path);
+    expect(partial.truncated).toBe(true);
+    expect(partial.patch).toHaveLength(limit - 2);
+    expect(partial.patch.endsWith("x")).toBe(true);
+  });
+
+  it("flags incomplete Git output without confusing source code with a marker", async () => {
+    const path = join(dir, "incomplete-diff");
+    const marker = "# orbit: diff incomplete: git exited with 1\n";
+    writeFileSync(path, `diff --git a/a b/a\n@@ -0,0 +1,2 @@\n+${marker}+example\u2028${marker}`);
+    expect((await readDiff(path)).truncated).toBe(false);
+    writeFileSync(path, `\n${marker}`);
+    expect(await readDiff(path)).toEqual({ patch: `\n${marker}`, truncated: true });
+  });
+
+  it("keeps live downloads and log windows aligned before a split Unicode character", async () => {
+    const path = join(dir, "unicode-live");
+    const redactor = new Redactor(["abcdefgh", "abcdefgh123456"]);
+    writeFileSync(path, `可见🚀abcdefgh123456/🧪${"z".repeat(12)}`);
+    const page = await readLog(path, 0, 1024, false, redactor);
+    expect(page.text).toBe("可见🚀[redacted]/");
+    const file = await logFile(path, undefined, redactor);
+    expect(await new Response(file?.body).text()).toBe(page.text);
+  });
+
+  it("makes progress with byte limits narrower than a single complete UTF-8 character", async () => {
+    const path = join(dir, "unicode-small");
+    writeFileSync(path, "你🚀a");
+    let offset = 0;
+    for (const char of ["你", "🚀", "a"]) {
+      const page = await readLog(path, offset, 1, true);
+      expect(page.text).toBe(char);
+      expect(page.next).toBe(offset + Buffer.byteLength(char));
+      offset = page.next;
+    }
+    appendFileSync(path, Buffer.from("🚀").subarray(0, 2));
+    expect(await readLog(path, offset, 1, false)).toMatchObject({
+      next: offset,
+      text: "",
+      eof: false,
+    });
+  });
+
   it("reads logs in chunks without splitting UTF-8 characters", async () => {
     const f = join(dir, "log.txt");
     writeFileSync(f, "ab中文\nline2\n");
@@ -241,28 +424,37 @@ describe("records", () => {
     expect(await outputFile(root, "sub/file")).toBeNull();
   });
 
-  it.each(["complete", "cancel", "abort"])("closes the output descriptor on %s", async (action) => {
-    const file = join(dir, `close-${action}`);
-    writeFileSync(file, action === "complete" ? "data" : Buffer.alloc(1024 * 1024));
-    const openCount = () =>
-      readdirSync("/proc/self/fd").filter((fd) => {
-        try {
-          return readlinkSync(`/proc/self/fd/${fd}`) === file;
-        } catch {
-          return false;
+  it.each(["complete", "cancel", "abort"])(
+    "closes output and log descriptors on %s",
+    async (action) => {
+      for (const kind of ["output", "log", "redacted"]) {
+        const name = `close-${kind}-${action}`;
+        const file = join(dir, name);
+        writeFileSync(file, action === "complete" ? "data" : Buffer.alloc(1024 * 1024));
+        const openCount = () =>
+          readdirSync("/proc/self/fd").filter((fd) => {
+            try {
+              return readlinkSync(`/proc/self/fd/${fd}`) === file;
+            } catch {
+              return false;
+            }
+          }).length;
+        const abort = new AbortController();
+        const result =
+          kind === "output"
+            ? await outputFile(dir, name, abort.signal)
+            : await logFile(file, abort.signal, kind === "redacted" ? new Redactor([]) : undefined);
+        expect(result).not.toBeNull();
+        if (action === "complete") expect(await new Response(result?.body).text()).toBe("data");
+        else if (action === "cancel") await result?.body.cancel();
+        else {
+          abort.abort();
+          await expect(new Response(result?.body).text()).rejects.toThrow();
         }
-      }).length;
-    const abort = new AbortController();
-    const result = await outputFile(dir, `close-${action}`, abort.signal);
-    expect(result).not.toBeNull();
-    if (action === "complete") expect(await new Response(result?.body).text()).toBe("data");
-    else if (action === "cancel") await result?.body.cancel();
-    else {
-      abort.abort();
-      await expect(new Response(result?.body).text()).rejects.toThrow();
-    }
-    await expect.poll(openCount).toBe(0);
-  });
+        await expect.poll(openCount).toBe(0);
+      }
+    },
+  );
 
   it("serves nothing for a request aborted before the file is opened", async () => {
     writeFileSync(join(dir, "aborted-early"), Buffer.alloc(1024));

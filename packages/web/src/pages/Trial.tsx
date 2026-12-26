@@ -16,6 +16,7 @@ import { sampleLabel } from "@zjunlp/orbit/naming";
 import { Fragment, useMemo } from "react";
 import { ExportMenu } from "../components/ExportMenu.tsx";
 import { ReadStatus } from "../components/ReadStatus.tsx";
+import { useEvaluationDetail } from "./bench/evaluation-detail.ts";
 import {
   binaryResult,
   evidenceHref,
@@ -29,19 +30,12 @@ import {
   sortSamples,
 } from "./bench/inspection.ts";
 import { useReports } from "./bench/reports.tsx";
+import { useRescore } from "./bench/rescore.tsx";
 import "./bench/inspection.css";
-import { IconAlert } from "../components/icons.tsx";
+import { IconAlert, IconRefresh } from "../components/icons.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { Empty, Link, Loading, StateBadge, toast, useNow } from "../components/ui.tsx";
-import {
-  api,
-  type BenchJob,
-  type Outcome,
-  type Review,
-  type Run,
-  type Scoring,
-  type Trial,
-} from "../lib/api.ts";
+import { api, type BenchJob, type Outcome, type Review, type Run, type Trial } from "../lib/api.ts";
 import {
   dateTime,
   duration,
@@ -49,7 +43,6 @@ import {
   formatResourceUsage,
   isActive,
   runDuration,
-  runPath,
   shortId,
 } from "../lib/format.ts";
 import { useHotkeys } from "../lib/hotkeys.ts";
@@ -84,7 +77,7 @@ function useRunOnce(id: string | null) {
   const live = useRun(id ?? "");
   const status = useAsync(
     async (signal) => {
-      if (id && !live) await loadRun(id, signal);
+      if (id && !live && !(await loadRun(id, signal))) throw new Error("Run no longer available.");
     },
     [id, !!live],
     { resetKey: id },
@@ -112,39 +105,57 @@ function TrialMetrics({ o, metrics }: { o: Outcome | null; metrics: MetricDef[] 
   );
 }
 
-export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }) {
-  const d = useAsync(
-    async (signal) => ({
-      ...(await api.benchJob(jobId, signal)),
-      receivedAt: new Date().toISOString(),
-    }),
-    [jobId],
-    {
-      poll: true,
-      pollMs: 5000,
-      resetKey: jobId,
-    },
-  );
+function useTrialReview(jobId: string) {
   const loc = useLocation();
+  const d = useEvaluationDetail(jobId, loc.query.has("report"));
   const { requested, report, notice } = useReports(jobId, loc.query);
   const job = d.data?.job;
+  const trials = d.data?.trials;
   const rows = useMemo(
     () =>
-      d.data && (requested === null || report)
-        ? reviewRows(d.data.job, d.data.trials, report?.metric ?? SCORE, report)
+      job && trials && (requested === null || report)
+        ? reviewRows(job, trials, report?.metric ?? SCORE, report)
         : [],
-    [d.data, requested, report],
+    [job, trials, requested, report],
   );
-  const row = rows.find((r) => r.id === trialId);
+  return { jobId, loc, d, requested, report, notice, rows };
+}
+
+export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }) {
+  // Keep the job poll and selected revision across adjacent trials. Only evidence and actions reset.
+  const review = useTrialReview(jobId);
+  return <TrialView key={trialId} trialId={trialId} {...review} />;
+}
+
+function TrialView({
+  jobId,
+  trialId,
+  loc,
+  d,
+  requested,
+  report,
+  notice,
+  rows,
+}: ReturnType<typeof useTrialReview> & { trialId: string }) {
+  const rescore = useRescore(jobId, d.reload, trialId);
+  const job = d.data?.job;
+  const search = loc.query.toString();
+  const position = useMemo(
+    () => job && trialPosition(job, rows, trialId, new URLSearchParams(search)),
+    [job, rows, trialId, search],
+  );
+  const row = position?.row;
   const trial = row?.trial;
   const solveRead = useRunOnce(trial?.solveRunId ?? null);
   const verifyRead = useRunOnce(trial?.verifyRunId ?? null);
   const solve = solveRead.run,
     verify = verifyRead.run;
-  const back = reviewHref(jobId, loc.query);
+  const back = reviewHref(jobId, loc.query, undefined, position?.page);
   const review = trial?.outcome?.review ?? null;
+  const rechecking = !trial?.outcome && !!trial?.history.at(-1)?.outcome.review;
   const plan = useMemo(() => reviewTabs(review?.files ?? []), [review]);
   const tabs: TabDef[] = useMemo(() => {
+    if (rechecking) return [{ key: "verification", label: "Verification" }, ...ALWAYS_TABS];
     if (!review) return LEGACY_TABS;
     const own = (i: number): TabDef => ({
       key: `f${i}`,
@@ -159,7 +170,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
     if (Object.keys(review.details).length || extraFields(review, REVIEW_FIELDS).length)
       out.push({ key: "details", label: "Details" });
     return [...out, ...ALWAYS_TABS];
-  }, [review, plan]);
+  }, [review, plan, rechecking]);
   // A saved file link follows the file between Evidence and its own tab.
   const requestedTab = loc.query.get("tab");
   const requestedFile = Number(loc.query.get("file") ?? Number.NaN);
@@ -200,8 +211,21 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         <Link href={back}>Back to the report</Link>
       </>
     );
-  const scope = filterRows(rows, job, loc.query);
-  const navigation = <TrialNavigation job={job} rows={scope} trialId={trialId} />;
+  const navigation = (
+    <>
+      <button
+        type="button"
+        className="btn sm"
+        aria-label="Refresh trial"
+        title="Refresh trial"
+        onClick={d.reload}
+        disabled={d.loading}
+      >
+        <IconRefresh size={14} className={d.loading ? "spin" : ""} />
+      </button>
+      {position && <TrialNavigation {...position} />}
+    </>
+  );
   if (!trial)
     return (
       <>
@@ -210,6 +234,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         </TopBar>
         <div className="page">
           <div className="page-pad col">
+            {d.error && <ReadStatus state={d} label="evaluation" />}
             <h1 className="page-title">{row?.task ?? "Trial not found"}</h1>
             {report && (
               <strong>
@@ -252,29 +277,25 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
   const replay = review?.files.some(isReplay) ?? false;
   const binary = binaryResult(row, job);
   const rescoreLabel = evidence ? "Recheck evidence" : "Rescore";
-  const rescore = async () => {
-    if (
-      !confirm(
-        evidence
-          ? "Check the saved evidence again? This does not rerun the Agent or restore the browser. The previous result remains in the history."
-          : "Score this trial again? A new verify run is started from the saved solve output; the Agent is not rerun and the current score is kept in the history.",
-      )
-    )
-      return;
-    try {
-      const r = await api.benchRescore(jobId, { trials: [trial.id] });
-      toast(
-        r.trials.length
-          ? evidence
-            ? "Rechecking evidence"
-            : "Rescoring"
-          : (r.skipped[0]?.reason ?? "Not rescored"),
-      );
-      d.reload();
-    } catch (e) {
-      toast((e as Error).message);
-    }
-  };
+  const active = d.data.progress.active > 0;
+  const showRescore =
+    !report &&
+    job.state !== "running" &&
+    trial.state === "done" &&
+    job.capabilities?.rescore !== "none";
+  // A missing Run read does not prove the solve never started. Batches may have episode evidence.
+  const noSolveOutput =
+    showRescore &&
+    !active &&
+    job.capabilities?.rescore === "score" &&
+    !trial.batch &&
+    trial.verifyRunId === null &&
+    trial.history.length === 0 &&
+    o?.evaluation === "invalid" &&
+    !o.review &&
+    !o.episode &&
+    ((trial.solveRunId === null && o.execution === "skipped") ||
+      (solve?.state === "failed" && solve.startedAt === null));
 
   return (
     <>
@@ -310,23 +331,32 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
               Adjust configuration
             </button>
           )}
-        {!report &&
-          job.state !== "running" &&
-          trial.state === "done" &&
-          job.capabilities?.rescore !== "none" && (
-            <button
-              type="button"
-              className="btn sm"
-              onClick={rescore}
-              title={
-                evidence
+        {noSolveOutput && (
+          <Link
+            className="btn sm"
+            href={`/bench/new?from=${encodeURIComponent(job.id)}`}
+            title="Review the full evaluation in a new draft"
+          >
+            Reuse setup
+          </Link>
+        )}
+        {showRescore && !noSolveOutput && (
+          <button
+            type="button"
+            className="btn sm"
+            disabled={active || rescore.pending || d.loading || !!d.error}
+            onClick={() => void rescore.submit(evidence, 1)}
+            title={
+              active
+                ? "Wait until all trials finish"
+                : evidence
                   ? "Check saved evidence without rerunning the environment"
                   : "Verify and score again from the saved solve output"
-              }
-            >
-              {rescoreLabel}
-            </button>
-          )}
+            }
+          >
+            {rescoreLabel}
+          </button>
+        )}
         {report ? (
           <Link
             className="btn sm"
@@ -343,6 +373,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         {navigation}
       </TopBar>
       {d.error && <ReadStatus state={d} label="evaluation" />}
+      {!report && rescore.notice}
       {notice}
       {[solveRead, verifyRead].map((s, i) =>
         s.error ? (
@@ -406,6 +437,12 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
             <span>{(o?.issues ?? trial.issues).join(" · ")}</span>
           </div>
         )}
+        {noSolveOutput && (
+          <p className="muted">
+            The solve never started, so there is no output to rescore. Reuse setup opens a draft
+            with all tasks and configurations.
+          </p>
+        )}
         <details className="disclosure" open={!replay}>
           <summary>Execution details</summary>
           <div className="trial-timeline">
@@ -421,7 +458,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
               <PhaseCard label="Verify" run={verify} trial={trial} now={now} />
             )}
           </div>
-          {trial.history.length > 0 && <ScoringHistory history={trial.history} />}
+          {trial.history.length > 0 && <ScoringHistory trial={trial} query={loc.query} />}
         </details>
       </div>
       <nav className="tabs">
@@ -442,7 +479,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
         ))}
       </nav>
       <div className="page" style={{ display: "flex", flexDirection: "column" }}>
-        <RunReportQuery.Provider value={report ? reviewRunQuery(loc.query, trial) : undefined}>
+        <RunReportQuery.Provider value={reviewRunQuery(loc.query, trial)}>
           <TabBody
             key={`${trial.id}/${report?.revision ?? "live"}/${trial.solveRunId}/${trial.verifyRunId}`}
             tab={tab}
@@ -452,6 +489,7 @@ export function TrialPage({ jobId, trialId }: { jobId: string; trialId: string }
             review={review}
             solve={solve}
             verify={verify}
+            runErrors={{ solve: solveRead.error, verify: verifyRead.error }}
             evidence={plan.rest}
             evidenceFile={Number.isInteger(evidenceFile) ? evidenceFile : null}
           />
@@ -479,22 +517,33 @@ function TabBody(props: {
   review: Review | null;
   solve: Run | undefined;
   verify: Run | undefined;
+  runErrors: Record<"solve" | "verify", string | null>;
   evidence: number[];
   evidenceFile: number | null;
 }) {
   const { tab, trial, job, review, solve, verify } = props;
   const trialContext = { job: job.id, trial: trial.id, report: props.report };
-  const notStarted = (phase: string) => (
-    <Empty title={`No ${phase} run`}>
-      {trial.state === "done" ? `This trial has no ${phase} run.` : `Waiting for the ${phase} run.`}
-    </Empty>
-  );
+  const missingRun = (phase: "solve" | "verify") => {
+    if (phase === "solve" ? trial.solveRunId : trial.verifyRunId)
+      return props.runErrors[phase] ? (
+        <Empty title={`Could not load ${phase} run`}>Retry the failed request above.</Empty>
+      ) : (
+        <Loading what={`Loading ${phase} run`} />
+      );
+    return (
+      <Empty title={`No ${phase} run`}>
+        {trial.state === "done"
+          ? `This trial has no ${phase} run.`
+          : `Waiting for the ${phase} run.`}
+      </Empty>
+    );
+  };
   const file = /^f(\d+)$/.exec(tab);
   if (file && review) {
     const f = review.files[Number(file[1])];
     if (!f) return <Empty title="No such file" />;
     const run = f.phase === "solve" ? solve : verify;
-    if (!run) return notStarted(f.phase);
+    if (!run) return missingRun(f.phase);
     const View = FILE_VIEWS[resolveKind(f).kind];
     return (
       <View
@@ -515,14 +564,16 @@ function TabBody(props: {
         review={review}
         indexes={props.evidence}
         selected={props.evidenceFile}
+        missingRun={missingRun}
         solve={solve}
         verify={verify}
       />
     );
   if (tab === "details" && review) return <DetailsView review={review} />;
   if (tab === "config") return <TrialConfiguration job={job} trial={trial} />;
-  if (tab === "report") return solve ? <ReportView run={solve} /> : notStarted("solve");
-  if (tab === "judge") return verify ? <GraderView run={verify} /> : notStarted("verify");
+  if (tab === "verification") return <Loading what="Waiting for verification" />;
+  if (tab === "report") return solve ? <ReportView run={solve} /> : missingRun("solve");
+  if (tab === "judge") return verify ? <GraderView run={verify} /> : missingRun("verify");
   if (tab === "session")
     return solve ? (
       <TrajectoryTab
@@ -531,9 +582,10 @@ function TabBody(props: {
         trialContext={{ ...trialContext, adopted: trial }}
       />
     ) : (
-      notStarted("solve")
+      missingRun("solve")
     );
-  if (tab === "outputs") return <OutputsView solve={solve} verify={verify} />;
+  if (tab === "outputs")
+    return <OutputsView solve={solve} verify={verify} missingRun={missingRun} />;
   return <Empty title="Unknown tab" />;
 }
 
@@ -714,11 +766,11 @@ function verificationText(v: NonNullable<Trial["verification"]>): string {
 }
 
 /** Earlier scorings of the same solve run, newest first; each links to its verify run. */
-function ScoringHistory({ history }: { history: Scoring[] }) {
+function ScoringHistory({ trial, query }: { trial: Trial; query: URLSearchParams }) {
   return (
     <div className="scorings">
       <span className="faint">Earlier scorings</span>
-      {[...history].reverse().map((h, i) => (
+      {[...trial.history].reverse().map((h, i) => (
         <span key={h.verifyRunId ?? String(i)} className="row" style={{ gap: 6 }}>
           <span className={`chip ${evalClass(h.outcome.evaluation)}`}>{h.outcome.evaluation}</span>
           <span className="num">
@@ -726,7 +778,7 @@ function ScoringHistory({ history }: { history: Scoring[] }) {
             <span className="faint"> / {fmtScore(h.outcome.maxScore)}</span>
           </span>
           {h.verifyRunId ? (
-            <Link className="chip link mono" href={runPath(h.verifyRunId)}>
+            <Link className="chip link mono" href={reviewRunHref(h.verifyRunId, query, trial)}>
               verify
             </Link>
           ) : (
@@ -767,6 +819,7 @@ function PhaseCard(props: {
       </div>
     );
   const u = run.usage;
+  const stopping = isActive(run.state) && run.stopRequested === "cancel";
   return (
     <Link className="card phase" href={reviewRunHref(run.id, query, trial)} title={run.id}>
       <div className="row" style={{ gap: 8 }}>
@@ -783,14 +836,28 @@ function PhaseCard(props: {
           Run use: {formatResourceUsage(run)}
         </div>
         {u?.oomKilled ? "Out of memory" : ""}
-        {run.reason ? ` · ${run.reason}` : ""}
+        {stopping ? (
+          <div>Cancel requested · Cleanup {run.cleanup}</div>
+        ) : run.reason ? (
+          ` · ${run.reason}`
+        ) : (
+          ""
+        )}
       </div>
     </Link>
   );
 }
 
 /** Every output of both runs, through the run page's file browser. */
-function OutputsView({ solve, verify }: { solve: Run | undefined; verify: Run | undefined }) {
+function OutputsView({
+  solve,
+  verify,
+  missingRun,
+}: {
+  solve: Run | undefined;
+  verify: Run | undefined;
+  missingRun: (phase: "solve" | "verify") => React.ReactNode;
+}) {
   const loc = useLocation();
   const phase = loc.query.get("phase") === "verify" ? "verify" : "solve";
   const run = phase === "verify" ? verify : solve;
@@ -815,9 +882,19 @@ function OutputsView({ solve, verify }: { solve: Run | undefined; verify: Run | 
           ))}
         </div>
       </div>
-      {run ? <ArtifactsTab run={run} artifacts={a.data} /> : <Empty title={`No ${phase} run`} />}
+      {run ? (
+        <ArtifactsTab run={run} artifacts={a.data} error={a.error} reload={a.reload} />
+      ) : (
+        missingRun(phase)
+      )}
     </div>
   );
+}
+
+function failedVerdict(o: Pick<Outcome, "execution" | "score">, scoreKind?: string) {
+  if (o.execution === "failed" || o.execution === "cancelled" || o.execution === "skipped")
+    return true;
+  return o.score === null || (scoreKind === "binary" && o.score <= 0);
 }
 
 /**
@@ -825,16 +902,8 @@ function OutputsView({ solve, verify }: { solve: Run | undefined; verify: Run | 
  * evaluation was invalid or unknown, its solve run did not complete, it has no score, or a binary
  * task scored zero. A partial score on a continuous metric is a weak result, not a failure.
  */
-export const failedTrial = (t: Trial, scoreKind?: string) => {
-  if (t.state !== "done") return false;
-  const o = t.outcome;
-  if (!o) return true;
-  if (o.evaluation !== "valid") return true;
-  if (o.execution === "failed" || o.execution === "cancelled" || o.execution === "skipped")
-    return true;
-  if (o.score === null) return true;
-  return scoreKind === "binary" && o.score <= 0;
-};
+export const failedTrial = (t: Trial, scoreKind?: string) =>
+  t.state === "done" && (t.outcome?.evaluation !== "valid" || failedVerdict(t.outcome, scoreKind));
 
 /** The previous and next trial of the job (by task, method, seed) and the next failed one. */
 export function neighbours(
@@ -848,43 +917,57 @@ export function neighbours(
 
 function inOrder<T extends { id: string }>(rows: T[], id: string, failed: (x: T) => boolean) {
   const i = rows.findIndex((t) => t.id === id);
-  const other = i < 0 ? [] : [...rows.slice(i + 1), ...rows.slice(0, i)];
+  let nextFailure: T | undefined;
+  for (let step = 1; i >= 0 && step < rows.length; step++) {
+    const candidate = rows[(i + step) % rows.length] as T;
+    if (failed(candidate)) {
+      nextFailure = candidate;
+      break;
+    }
+  }
   return {
     prev: i > 0 ? rows[i - 1] : undefined,
     next: i >= 0 ? rows[i + 1] : undefined,
-    nextFailure: other.find(failed),
+    nextFailure,
     index: i,
   };
 }
 
-function TrialNavigation({
-  job,
-  rows,
-  trialId,
-}: {
-  job: BenchJob;
-  rows: ReviewRow[];
-  trialId: string;
-}) {
-  const { query } = useLocation();
-  const nav = inOrder(rows, trialId, (row) =>
-    row.trial
-      ? failedTrial(row.trial, job.capabilities?.scoreKind)
-      : row.evaluation === "invalid" ||
-        row.evaluation === "unknown" ||
-        binaryResult(row, job) === false,
-  );
+function trialPosition(job: BenchJob, all: ReviewRow[], trialId: string, query: URLSearchParams) {
+  const rows = filterRows(all, job, query);
+  // A retry can move the open Trial out of the filter. Retain its position for navigation only.
+  const outside =
+    rows !== all && !rows.some((r) => r.id === trialId) && all.some((r) => r.id === trialId);
+  const visible = outside ? new Set(rows) : null;
+  const ordered = visible ? all.filter((r) => r.id === trialId || visible.has(r)) : rows;
+  const kind = job.capabilities?.scoreKind;
+  const nav = inOrder(ordered, trialId, (row) => {
+    if (!row.published && row.trial) return failedTrial(row.trial, kind);
+    if (row.evaluation !== "valid") return row.evaluation !== "pending";
+    return row.verdict ? failedVerdict(row.verdict, kind) : binaryResult(row, job) === false;
+  });
   const tasks = query.get("view") === "matrix" ? [...new Set(rows.map((r) => r.task))] : null;
-  const path = (t: ReviewRow) => {
-    const i = tasks ? tasks.indexOf(t.task) : rows.indexOf(t);
-    return reviewHref(job.id, query, t, Math.floor(i / pageSize) + 1);
+  const pageFor = (t: ReviewRow, index?: number) => {
+    const i = tasks ? tasks.indexOf(t.task) : (index ?? rows.indexOf(t));
+    return Math.floor(i / pageSize) + 1;
   };
+  const row = ordered[nav.index];
+  const page = row && !outside ? pageFor(row, nav.index) : undefined;
+  const path = (t: ReviewRow) => reviewHref(job.id, query, t, pageFor(t));
+  return { row, page, nav, count: rows.length, outside, path };
+}
+
+function TrialNavigation({ nav, count, outside, path }: ReturnType<typeof trialPosition>) {
   return (
     <span className="trial-nav" title="Within the selected version and filters">
-      {nav.index >= 0 && (
-        <small>
-          {nav.index + 1} / {rows.length}
-        </small>
+      {outside ? (
+        <small role="status">Outside filters · {count} matching</small>
+      ) : (
+        nav.index >= 0 && (
+          <small>
+            {nav.index + 1} / {count}
+          </small>
+        )
       )}
       <TrialLink path={path} t={nav.prev} label="‹ Prev" keyHint="[" />
       <TrialLink path={path} t={nav.next} label="Next ›" keyHint="]" />

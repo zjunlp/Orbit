@@ -649,12 +649,14 @@ describe("evidence queries", () => {
     };
     const flags = JSON.parse(await run(["job", "--outcome", "fail", "--json"]));
     expect(tasks(flags)).toEqual(["partial", "zero"]);
-    const stdin = JSON.parse(
-      await run(["--input", "-", "--json"], JSON.stringify({ job: "job", outcome: "fail" })),
-    );
-    expect(stdin).toEqual(flags);
+    const args = ["--input", "-", "--json"];
+    const input = JSON.stringify({ job: "job", outcome: "fail", limit: 1 });
+    expect(JSON.parse(await run([...args, "--limit", "2"], input))).toEqual(flags);
+    const first = JSON.parse(await run(args, input));
+    const next = JSON.parse(await run([...args, "--cursor", first.nextCursor], input));
+    expect(tasks(next)).toEqual(["zero"]);
     const text = await run(["job", "--include", "agent_trajectory", "--limit", "1"]);
-    expect(text).toMatch(/Next page: --cursor /);
+    expect(text).toMatch(/^Next page: --cursor \S+ --report 1$/);
     expect(print.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(
       /Job job · report r1 · score · 4\/4 samples/,
     );

@@ -1,7 +1,7 @@
 // Terminal input: typed confirmation for irreversible commands (as GitHub asks for a repository's
 // name; without a terminal only an explicit `--yes` proceeds), and secrets read from stdin.
-import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
+import { text as readText } from "node:stream/consumers";
 
 export async function confirmTyped(what: string, expected: string, yes?: boolean): Promise<void> {
   if (yes) return;
@@ -23,7 +23,7 @@ export async function confirmTyped(what: string, expected: string, yes?: boolean
  */
 export async function readStdinSecret(prompt: string): Promise<string> {
   const stdin = process.stdin;
-  if (!stdin.isTTY) return readFileSync(0, "utf8").trim();
+  if (!stdin.isTTY) return (await readText(stdin)).trim();
   process.stderr.write(`${prompt} (input hidden, Enter to finish): `);
   stdin.setRawMode(true);
   stdin.resume();

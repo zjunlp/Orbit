@@ -1,4 +1,4 @@
-import type { BenchReport, ReportEntry } from "@zjunlp/orbit/contracts";
+import type { BenchReport, ReportEntry, SamplePlan } from "@zjunlp/orbit/contracts";
 import { adoptedScoring, frozenCleanup, metricValue, SCORE } from "@zjunlp/orbit/metrics";
 import { planRank, sampleOrder } from "@zjunlp/orbit/naming";
 import type { BenchJob, MethodSummary, Trial } from "../../lib/api.ts";
@@ -84,6 +84,17 @@ function evidence(t: Trial | undefined, e: ReportEntry, method: string, metric: 
       endedAt: scoring.endedAt,
     },
   };
+}
+
+export function reportEvidence(report: BenchReport, trials: Trial[], id: string): Evidence {
+  for (const method of report.methods) {
+    const entry = method.entries.find((e) => e.trial === id);
+    if (entry) {
+      const trial = trials.find((t) => t.id === id && t.jobId === report.jobId);
+      return evidence(trial, entry, method.method, report.metric);
+    }
+  }
+  return {};
 }
 
 export function reportSummary(report: BenchReport): MethodSummary[] {
@@ -175,24 +186,38 @@ export function hasIssue(row: ReviewRow) {
 }
 
 export function filterRows(rows: ReviewRow[], job: BenchJob, q: URLSearchParams) {
+  return filterResults(filterSamples(rows, q), job, q.get("result"));
+}
+
+export function filterSamples(rows: ReviewRow[], q: URLSearchParams) {
   const method = q.get("method"),
     seed = q.get("seed"),
     task = q.get("task"),
-    search = q.get("q")?.trim().toLowerCase();
-  const filter = q.get("result");
+    query = q.get("q")?.trim(),
+    search = query?.toLowerCase();
+  if (!method && !seed && !task && !search) return rows;
+  return rows.filter(
+    (row) =>
+      (!method || row.method === method) &&
+      (!seed || (row.sampleRef ?? String(row.seed)) === seed) &&
+      (!task || row.task === task) &&
+      (!search ||
+        row.task.toLowerCase().includes(search) ||
+        row.id === query ||
+        row.solveRunId === query ||
+        row.verifyRunId === query),
+  );
+}
+
+export function filterResults(rows: ReviewRow[], job: BenchJob, filter: string | null) {
+  if (!filter || filter === "all") return rows;
   return rows.filter((row) => {
-    if (
-      (method && row.method !== method) ||
-      (seed && (row.sampleRef ?? String(row.seed)) !== seed) ||
-      (task && row.task !== task) ||
-      (search && !row.task.toLowerCase().includes(search))
-    )
-      return false;
     switch (filter) {
       case "unfinished":
         return binaryResult(row, job) === false;
       case "invalid":
-        return row.evaluation === "invalid";
+      case "unknown":
+        return row.evaluation === filter;
       case "issues":
         return hasIssue(row);
       case "active":
@@ -206,7 +231,7 @@ export function filterRows(rows: ReviewRow[], job: BenchJob, q: URLSearchParams)
 export const pageSize = 50;
 export function resultPage(rows: ReviewRow[], q: URLSearchParams) {
   const matrix = q.get("view") === "matrix";
-  const tasks = [...new Set(rows.map((t) => t.task))];
+  const tasks = matrix ? [...new Set(rows.map((t) => t.task))] : [];
   const count = matrix ? tasks.length : rows.length;
   const pages = Math.max(1, Math.ceil(count / pageSize));
   const page = Math.min(Math.max(1, Math.floor(Number(q.get("page"))) || 1), pages);
@@ -223,9 +248,60 @@ export function resultPage(rows: ReviewRow[], q: URLSearchParams) {
   };
 }
 
+export function matrixListHref(job: string, query: URLSearchParams, task: string, method: string) {
+  const next = reviewQuery(query, 1);
+  next.set("view", "list");
+  next.set("task", task);
+  next.set("method", method);
+  return reviewHref(job, next);
+}
+
+export const samplePageSize = 100;
+export function sampleChoices(
+  items: SamplePlan["items"],
+  selected: string,
+  search: string,
+  page: number,
+) {
+  const needle = search.trim().toLowerCase();
+  const matches = needle
+    ? items.filter((s) =>
+        `${s.taskId} ${s.initialStateId} ${s.repetition} ${s.sampleId}`
+          .toLowerCase()
+          .includes(needle),
+      )
+    : items;
+  const pages = Math.max(1, Math.ceil(matches.length / samplePageSize));
+  const current = Math.min(page, pages - 1);
+  const start = current * samplePageSize;
+  const choices = matches.slice(start, start + samplePageSize);
+  const end = start + choices.length;
+  // Keep deep links and the active filter visible when browsing another page or search.
+  if (selected && !choices.some((s) => s.sampleId === selected)) {
+    const active = items.find((s) => s.sampleId === selected);
+    if (active) choices.unshift(active);
+  }
+  return { choices, current, pages, start, end, count: matches.length };
+}
+
+export const invalidReportVersion =
+  "Invalid report version. Choose a single positive revision number.";
+
+export function reportSelection(query: URLSearchParams) {
+  const requested = query.get("report");
+  const invalid =
+    requested !== null &&
+    (query.getAll("report").length !== 1 ||
+      !/^[1-9]\d*$/.test(requested) ||
+      !Number.isSafeInteger(Number(requested)));
+  return { requested, invalid, revision: invalid ? null : requested };
+}
+
 export function reviewQuery(source: URLSearchParams, page?: number) {
   const q = new URLSearchParams();
-  for (const key of ["report", "result", "method", "seed", "task", "q", "view", "metric", "page"]) {
+  // Leave duplicates visible to the report picker until the reviewer chooses a version.
+  for (const revision of source.getAll("report")) q.append("report", revision);
+  for (const key of ["result", "method", "seed", "task", "q", "view", "metric", "page"]) {
     const value = source.get(key);
     if (value !== null) q.set(key, value);
   }
@@ -236,23 +312,29 @@ export function reviewQuery(source: URLSearchParams, page?: number) {
   return q;
 }
 
-export function reviewHref(job: string, source: URLSearchParams, row?: ReviewRow, page?: number) {
+export function reviewHref(
+  job: string,
+  source: URLSearchParams,
+  row?: Pick<ReviewRow, "id">,
+  page?: number,
+) {
   const q = reviewQuery(source, page);
   return (row ? trialPath(job, row.id) : jobPath(job)) + (q.size ? `?${q}` : "");
 }
 
-/** A shared solve may have several owners and several scores. Its tags cannot pin a review. */
-export function reviewRunQuery(source: URLSearchParams, trial?: Pick<Trial, "jobId" | "id">) {
-  if (!source.has("report")) return new URLSearchParams();
+/** A shared solve's tags name only the first trial, even when reviewing current results. */
+export function reviewRunQuery(source: URLSearchParams, trial?: Trial, run = trial?.solveRunId) {
+  const shared = trial?.batch && trial.batch.plan.members.length > 1 && run === trial.solveRunId;
   const q = reviewQuery(source);
+  if (trial && !shared && !q.size) return;
   q.set("job", trial?.jobId ?? source.get("job") ?? "");
   q.set("trial", trial?.id ?? source.get("trial") ?? "");
   return q;
 }
 
 export function reviewRunHref(id: string, source: URLSearchParams, trial: Trial) {
-  const q = reviewRunQuery(source, trial);
-  return runPath(id) + (q.size ? `?${q}` : "");
+  const q = reviewRunQuery(source, trial, id);
+  return runPath(id) + (q ? `?${q}` : "");
 }
 
 export function evidenceHref(source: URLSearchParams, href: string) {

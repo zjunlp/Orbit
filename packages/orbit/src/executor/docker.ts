@@ -1,24 +1,38 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  appendFileSync,
   closeSync,
+  constants,
   createWriteStream,
-  type Dirent,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import type { DoctorCheck } from "../contracts/index.ts";
+import { finished } from "node:stream/promises";
+import { type OrbitPaths, stateDirectoryIssue } from "../config/paths.ts";
+import type { DoctorCheck, Run } from "../contracts/index.ts";
+import { shellQuote as shellJoin } from "../contracts/naming.ts";
+import { stagedDirectories } from "../lib/creation.ts";
 import { exec } from "../lib/exec.ts";
+import { pinInput } from "../lib/input-pins.ts";
 import type { Redactor } from "../lib/redact.ts";
-import { ensurePrivateDir, writePrivateFile } from "../lib/safe-fs.ts";
+import { openPrivateAppend, readRegular } from "../lib/safe-fs.ts";
 
-import { LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "./layout.ts";
+import { LABEL_ATTEMPT, LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "./layout.ts";
+import { killGroup, procStart } from "./process/group.ts";
 
 /** How GPUs are passed to containers: CDI devices (preferred) or the legacy `--gpus` flag. */
 export type GpuMode = "cdi" | "gpus";
@@ -135,6 +149,8 @@ export interface ContainerSpec {
 
 export interface ContainerStatus {
   id: string;
+  status?: string;
+  owner?: { home?: string; run?: string; attempt?: string };
   createdAt?: string;
   startedAt?: string;
   running: boolean;
@@ -147,9 +163,15 @@ export interface ContainerStatus {
   pid: number;
 }
 
-/** Build the `docker run` argument list. Pure, for testing. */
+/** Build all create-time options for a Run or service. */
 export function runArgs(s: ContainerSpec): string[] {
-  const args = ["run", "-d", ...(s.init === false ? [] : ["--init"]), "--name", s.name];
+  const args = [
+    "create",
+    "--pull=never",
+    ...(s.init === false ? [] : ["--init"]),
+    "--name",
+    s.name,
+  ];
   for (const [k, v] of Object.entries(s.labels)) args.push("--label", `${k}=${v}`);
   if (s.gpuIds.length > 0 && s.gpuMode === "cdi") {
     for (const id of s.gpuIds) args.push("--device", `nvidia.com/gpu=${id}`);
@@ -227,9 +249,7 @@ export function runArgs(s: ContainerSpec): string[] {
   return args;
 }
 
-/** POSIX shell words for `--health-cmd`, which Docker runs with `/bin/sh -c`. */
-export const shellJoin = (argv: string[]) =>
-  argv.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(" ");
+export { shellJoin };
 
 /** `--mount` is parsed as CSV: quote a field holding a comma or a quote. */
 const csvField = (f: string) => (/[",]/.test(f) ? `"${f.replace(/"/g, '""')}"` : f);
@@ -249,49 +269,78 @@ async function docker(args: string[], timeoutMs = 60_000) {
   return exec("docker", args, { timeoutMs });
 }
 
-/**
- * Image tag for a Dockerfile build: the hash covers the Dockerfile and the build context's file list
- * (path, size, mtime), so changed context files rebuild the image.
- */
-export function dockerfileTag(dockerfile: string, context: string, project: string): string {
-  const h = createHash("sha256").update(readFileSync(dockerfile));
-  for (const line of contextListing(context)) h.update(`${line}\n`);
-  const hash = h.digest("hex").slice(0, 12);
+function buildTag(project: string, key: string): string {
   const name =
     project
       .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^[-.]+/, "") || "project";
-  return `orbit-local/${name}:${hash}`;
+      .slice(0, 128)
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "project";
+  return `orbit-local/${name}:${key}`;
 }
 
-const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__"]);
+const BUILD_LABEL = "orbit.build";
 
-function contextListing(root: string, limit = 50_000): string[] {
-  const out: string[] = [];
-  const walk = (dir: string) => {
-    let entries: Dirent[] = [];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const e of entries) {
-      if (out.length >= limit) return;
-      const p = join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name)) walk(p);
-        continue;
-      }
-      try {
-        const st = statSync(p);
-        out.push(`${relative(root, p)} ${st.size} ${Math.floor(st.mtimeMs)}`);
-      } catch {}
-    }
+/** An unreviewed context gets a stable output name, never an Orbit cache hit. */
+export async function planBuild(
+  dockerfile: string,
+  context: string,
+  project: string,
+  options: { source?: string; hostNetwork?: boolean } = {},
+) {
+  const fingerprint = () => dockerfileTag(dockerfile, context, project, options.hostNetwork);
+  const tag = await fingerprint();
+  if (!tag) {
+    const origin = JSON.stringify([options.source ?? [dockerfile, context], !!options.hostNetwork]);
+    const hash = createHash("sha256").update(origin).digest("hex").slice(0, 24);
+    return { tag: buildTag(project, `local-${hash}`), cached: null };
+  }
+  const result = await inspectImage(
+    tag,
+    `{{.Id}} {{index .Config.Labels "${BUILD_LABEL}"}}`,
+    "Docker build cache",
+  );
+  const [id, label] = result?.split(" ") ?? [];
+  const cached = id && /^sha256:[a-f0-9]{64}$/.test(id) && label === tag ? id : null;
+  return {
+    tag,
+    cached,
+    unchanged: async () => (await fingerprint()) === tag,
   };
-  walk(root);
-  return out;
+}
+
+/** Return null to let Docker handle a context we cannot fully fingerprint. */
+export async function dockerfileTag(
+  dockerfile: string,
+  context: string,
+  project: string,
+  hostNetwork = false,
+): Promise<string | null> {
+  try {
+    const root = await realpath(context);
+    const df = await realpath(dockerfile);
+    // Leave ignore rules to Docker. Do not read excluded data or repository internals.
+    for (const file of [
+      join(root, ".dockerignore"),
+      `${dockerfile}.dockerignore`,
+      join(root, ".git"),
+    ])
+      if (lstatSync(file, { throwIfNoEntry: false })) return null;
+    const budget = { entries: 0, bytes: 0 };
+    const options = {
+      maxEntries: 50_000,
+      maxBytes: 512 * 1024 ** 2,
+      preserveTree: true,
+      rejectHardLinks: true,
+    };
+    const recipe = await pinInput(df, budget, options);
+    const tree = await pinInput(root, budget, options);
+    const key = [relative(root, df), recipe.digest, tree.digest, hostNetwork];
+    const hash = createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 24);
+    return buildTag(project, `v2-${hash}`);
+  } catch {
+    return null;
+  }
 }
 
 /** Read-only Docker metadata; this does not prove that a particular bind mount is writable. */
@@ -347,10 +396,33 @@ export async function imageExists(image: string): Promise<boolean> {
   return (await imageId(image)) !== null;
 }
 
+/** A failed lookup must not authorize a pull, a rebuild or a checkpoint overwrite. */
+async function inspectImage(
+  image: string,
+  format: string,
+  subject: string,
+): Promise<string | null> {
+  const r = await docker(["image", "inspect", "--format", format, image]);
+  if (r.code === 0) return r.stdout.trim();
+  if (
+    r.code === 1 &&
+    /^(?:error(?: response from daemon)?:\s*)?no such (?:image|object):/im.test(r.stderr)
+  )
+    return null;
+  const reason = r.code === 124 ? "timed out" : `exit ${r.code}`;
+  throw new Error(`cannot inspect ${subject} (${reason}). Check Docker and retry.`);
+}
+
+async function inspectImageId(image: string, subject: string): Promise<string | null> {
+  const id = await inspectImage(image, "{{.Id}}", subject);
+  if (id !== null && !/^sha256:[a-f0-9]{64}$/.test(id))
+    throw new Error(`cannot inspect ${subject} (invalid image ID)`);
+  return id;
+}
+
 /** Content id (`sha256:…`) of a local image, or null when it is not present. */
-export async function imageId(image: string): Promise<string | null> {
-  const r = await docker(["image", "inspect", "--format", "{{.Id}}", image]);
-  return r.code === 0 ? r.stdout.trim() || null : null;
+export function imageId(image: string): Promise<string | null> {
+  return inspectImageId(image, "Docker image");
 }
 
 /** The image's configured `PATH`, or null when it sets none. */
@@ -378,34 +450,219 @@ export function envFileText(env: Record<string, string>): string {
     .join("");
 }
 
-export function writeEnvFile(file: string, env: Record<string, string>): void {
-  const text = envFileText(env);
-  ensurePrivateDir(dirname(file));
-  writePrivateFile(file, text);
+type EnvPhase = "main" | "after";
+type EnvPaths = Pick<OrbitPaths, "home" | "openedHome" | "tmp" | "openedTmp">;
+type LegacyEnv = (file: string, text: string) => boolean;
+
+function envDirectory(paths: EnvPaths, create = false): boolean {
+  const issue = stateDirectoryIssue(paths);
+  if (issue) throw new Error(issue);
+  const { tmp } = paths;
+  let dir = lstatSync(tmp, { bigint: true, throwIfNoEntry: false });
+  if (paths.openedHome && (dir && `${dir.dev}:${dir.ino}`) !== paths.openedTmp)
+    throw new Error(
+      `${tmp}: temporary directory changed. Restore the original directory and retry`,
+    );
+  if (!dir) {
+    if (!create) return false;
+    mkdirSync(tmp, { mode: 0o700 });
+    dir = lstatSync(tmp, { bigint: true });
+  }
+  if (!dir.isDirectory() || Number(dir.uid) !== process.getuid?.() || (dir.mode & 0o022n) !== 0n)
+    throw new Error(`${tmp}: expected a private directory owned by the current user`);
+  if (paths.openedHome) paths.openedTmp ??= `${dir.dev}:${dir.ino}`;
+  return true;
+}
+
+/** Preserve the process handoff path while making new inputs identifiable across restarts. */
+function envInput(paths: EnvPaths, id: string, phase: EnvPhase | "process") {
+  if (!/^[\w.-]+$/.test(id)) throw new Error("invalid Run ID for temporary environment");
+  const file = join(paths.tmp, phase === "process" ? `${id}.env` : `.orbit-${id}.${phase}.env`);
+  // The Docker command keeps an open descriptor. A process can outlive the daemon.
+  const marker = ({ dev, ino }: { dev: bigint; ino: bigint }) =>
+    phase === "process"
+      ? `# Orbit process environment v1 ${id} ${dev}:${ino}\n`
+      : `# Orbit container environment v1 ${id} ${phase}\n`;
+  const remove = (ownerFd?: number, legacy?: LegacyEnv): boolean => {
+    if (!envDirectory(paths)) return true;
+    const st = lstatSync(file, { throwIfNoEntry: false, bigint: true });
+    if (!st) return true;
+    if (
+      !st.isFile() ||
+      Number(st.uid) !== process.getuid?.() ||
+      st.nlink !== 1n ||
+      (st.mode & 0o777n) !== 0o600n
+    )
+      return false;
+    const fd =
+      ownerFd ?? openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      // A late callback must leave a replacement from a restarted daemon alone.
+      const opened = fstatSync(fd, { bigint: true });
+      if (opened.dev !== st.dev || opened.ino !== st.ino) return false;
+      if (ownerFd === undefined) {
+        const expected = marker(opened);
+        const first = Buffer.alloc(expected.length);
+        if (
+          readSync(fd, first, 0, first.length, 0) !== first.length ||
+          first.toString() !== expected
+        ) {
+          if (!legacy || opened.size > 65_536n) return false;
+          const bytes = Buffer.alloc(Number(opened.size));
+          if (readSync(fd, bytes) !== bytes.length || !legacy(file, bytes.toString())) return false;
+        }
+      }
+      envDirectory(paths);
+      const current = lstatSync(file, { bigint: true });
+      if (current.dev !== st.dev || current.ino !== st.ino || current.ctimeNs !== st.ctimeNs)
+        return false;
+      unlinkSync(file);
+      return true;
+    } finally {
+      if (ownerFd === undefined) closeSync(fd);
+    }
+  };
+  const dispose = (fd: number) => {
+    try {
+      remove(fd);
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const create = (env: Record<string, string>) => {
+    const text = envFileText(env);
+    envDirectory(paths, true);
+    const fd = openSync(file, "wx", 0o600);
+    try {
+      envDirectory(paths);
+      const opened = fstatSync(fd, { bigint: true });
+      if (opened.nlink !== 1n) throw new Error("temporary environment has other links");
+      fchmodSync(fd, 0o600);
+      writeFileSync(fd, marker(opened) + text);
+      return fd;
+    } catch (error) {
+      dispose(fd);
+      throw error;
+    }
+  };
+  return { file, create, dispose, remove };
+}
+
+/** A process may create child containers until its group exits, even across daemon restarts. */
+export function writeProcessEnv(
+  paths: EnvPaths,
+  id: string,
+  env: Record<string, string>,
+): string | null {
+  if (!Object.keys(env).length) return null;
+  const input = envInput(paths, id, "process");
+  closeSync(input.create(env));
+  return input.file;
+}
+
+function localInput(run: Run): boolean {
+  return (
+    !run.remote && !(run.state === "cancelled" && !run.lease && !run.startedAt && !run.transcript)
+  );
+}
+
+export function clearProcessEnv(paths: EnvPaths, run: Run, legacy: LegacyEnv): boolean {
+  if (!localInput(run) || !run.spec.auth) return true;
+  return envInput(paths, run.id, "process").remove(undefined, legacy);
+}
+
+/** Keep the private input only while the Docker CLI needs it. */
+export async function withContainerEnv<T>(
+  paths: EnvPaths,
+  id: string,
+  phase: EnvPhase,
+  env: Record<string, string> | undefined,
+  start: (file?: string) => Promise<T>,
+): Promise<T> {
+  if (!env || !Object.keys(env).length) return start();
+  const input = envInput(paths, id, phase);
+  const fd = input.create(env);
+  try {
+    return await start(input.file);
+  } finally {
+    input.dispose(fd);
+  }
+}
+
+/** Only recover marked inputs of this local Docker Run, never a directory-wide sweep. */
+export function clearContainerEnv(paths: EnvPaths, run: Run): boolean {
+  if (run.spec.backend !== "docker" || !localInput(run)) return true;
+  try {
+    const main =
+      !(run.spec.auth || run.spec.passEnv.length) || envInput(paths, run.id, "main").remove();
+    const after = !run.spec.after?.passEnv.length || envInput(paths, run.id, "after").remove();
+    return main && after;
+  } catch {
+    return false;
+  }
 }
 
 /** Exit code of a stopped image build or pull (the run reports why it gave up). */
 export const IMAGE_TIMEOUT = 124;
 
-/** `docker build`, streaming output to `logFile`; stops after `timeoutMs` and resolves 124. */
-export function buildImage(
+/** Return the immutable image ID on success or the build exit code on failure. */
+export async function buildImage(
   dockerfile: string,
   context: string,
   tag: string,
   logFile: string,
-  opts: { hostNetwork?: boolean; timeoutMs?: number } = {},
-) {
+  opts: {
+    hostNetwork?: boolean;
+    timeoutMs?: number;
+    unchanged?: () => Promise<boolean>;
+    signal?: AbortSignal;
+  } = {},
+): Promise<number | string> {
+  opts.signal?.throwIfAborted();
   const net = opts.hostNetwork ? ["--network", "host"] : [];
-  return spawnToLog(
-    ["build", ...net, "-f", dockerfile, "-t", tag, context],
+  using scope = new DisposableStack();
+  const temp = mkdtempSync(join(dirname(logFile), ".docker-build-"));
+  stagedDirectories(scope).reserve(temp);
+  const file = join(temp, "image");
+  const code = await spawnToLog(
+    [
+      "build",
+      ...net,
+      "-f",
+      dockerfile,
+      "--label",
+      `${BUILD_LABEL}=${tag}`,
+      "--iidfile",
+      file,
+      context,
+    ],
     logFile,
     opts.timeoutMs,
+    opts.signal,
   );
+  opts.signal?.throwIfAborted();
+  if (code !== 0) return code;
+  const id = readRegular(file, 128).trim();
+  if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("docker build returned no image ID");
+  if (opts.unchanged && !(await opts.unchanged()))
+    throw new Error(
+      "Docker build context changed before the image could be tagged. Retry the Run.",
+    );
+  opts.signal?.throwIfAborted();
+  const result = await docker(["image", "tag", id, tag]);
+  if (result.code !== 0)
+    throw new Error(`docker image tag failed for ${tag}: ${result.stderr.trim()}`);
+  return id;
 }
 
 /** `docker pull`, streaming progress to `logFile`; stops after `timeoutMs` and resolves 124. */
-export function pullImage(image: string, logFile: string, timeoutMs?: number): Promise<number> {
-  return spawnToLog(["pull", image], logFile, timeoutMs);
+export function pullImage(
+  image: string,
+  logFile: string,
+  timeoutMs?: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  return spawnToLog(["pull", image], logFile, timeoutMs, signal);
 }
 
 /**
@@ -417,32 +674,88 @@ export function imageDeadlineMs(): number {
   return (Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60_000;
 }
 
-function spawnToLog(args: string[], logFile: string, timeoutMs?: number): Promise<number> {
-  const fd = openSync(logFile, "a");
-  return new Promise<number>((resolve) => {
+/** Verify the opened file before appending or truncating a previous replay. */
+function openLog(file: string, offset?: number): number {
+  const { fd, stat } = openPrivateAppend(file);
+  try {
+    if (offset !== undefined) ftruncateSync(fd, Math.min(offset, Number(stat.size)));
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+export function appendLog(file: string, text: string): boolean {
+  try {
+    const fd = openLog(file);
     try {
-      const p = spawn("docker", args, { stdio: ["ignore", fd, fd] });
+      writeFileSync(fd, text);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function spawnToLog(
+  args: string[],
+  logFile: string,
+  timeoutMs?: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  signal?.throwIfAborted();
+  const fd = openLog(logFile);
+  return new Promise<number>((resolve, reject) => {
+    try {
+      // Docker CLI plugins can inherit the log descriptor. Stop them in the same group.
+      const detached = process.platform !== "win32";
+      const p = spawn("docker", args, { detached, stdio: ["ignore", fd, fd] });
+      const kill = (how: NodeJS.Signals) => {
+        if (detached && p.pid) killGroup(p.pid, how);
+        else p.kill(how);
+      };
+      let timer: NodeJS.Timeout | undefined;
       let forceStop: NodeJS.Timeout | undefined;
-      const timer = timeoutMs
-        ? setTimeout(() => {
-            appendFileSync(
-              logFile,
-              `[orbit] docker ${args[0]} stopped after ${timeoutMs / 60_000} min\n`,
-            );
-            forceStop = setTimeout(() => p.kill("SIGKILL"), 10_000).unref();
-            p.kill("SIGTERM");
-          }, timeoutMs)
-        : null;
-      timer?.unref();
-      p.on("error", () => {
-        if (timer) clearTimeout(timer);
-        resolve(127);
+      let failed = false;
+      const stop = () => {
+        if (forceStop) return;
+        clearTimeout(timer);
+        forceStop = setTimeout(() => kill("SIGKILL"), 10_000).unref();
+        kill("SIGTERM");
+      };
+      if (timeoutMs) {
+        const deadline = Date.now() + timeoutMs;
+        const arm = (ms: number) => {
+          timer = setTimeout(
+            () => {
+              if (ms > 2_147_483_647) return arm(deadline - Date.now());
+              appendLog(
+                logFile,
+                `[orbit] docker ${args[0]} stopped after ${timeoutMs / 60_000} min\n`,
+              );
+              stop();
+            },
+            Math.min(ms, 2_147_483_647),
+          ).unref();
+        };
+        arm(timeoutMs);
+      }
+      signal?.addEventListener("abort", stop, { once: true });
+      p.once("error", () => {
+        failed = true;
       });
-      p.on("close", (code) => {
-        if (timer) clearTimeout(timer);
+      p.once("close", (code) => {
+        signal?.removeEventListener("abort", stop);
+        clearTimeout(timer);
         clearTimeout(forceStop);
+        if (forceStop && detached && p.pid && procStart(p.pid) === null)
+          killGroup(p.pid, "SIGKILL");
+        if (signal?.aborted) return reject(signal.reason);
         // The CLI can handle SIGTERM and exit normally even after the deadline.
-        resolve(forceStop ? IMAGE_TIMEOUT : (code ?? 1));
+        resolve(forceStop ? IMAGE_TIMEOUT : failed ? 127 : (code ?? 1));
       });
     } finally {
       closeSync(fd);
@@ -450,13 +763,27 @@ function spawnToLog(args: string[], logFile: string, timeoutMs?: number): Promis
   });
 }
 
-export async function startContainer(spec: ContainerSpec): Promise<string> {
-  const r = await docker(runArgs(spec), 300_000);
-  if (r.code !== 0) {
-    const line = r.stderr.split("\n").find((l) => l.trim()) ?? `exit ${r.code}`;
-    throw new Error(`docker run failed: ${line.replace(/^docker: /, "").trim()}`);
+/** A late create can leave an idle container, but cannot run a command after its daemon exits. */
+export async function startContainer(
+  spec: ContainerSpec,
+  beforeStart: (id: string) => void,
+): Promise<string> {
+  const deadline = Date.now() + 300_000;
+  async function command(args: string[]) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(`docker ${args[0]} timed out`);
+    const r = await docker(args, remaining);
+    if (r.code !== 0) {
+      const line = r.stderr.split("\n").find((l) => l.trim()) ?? `exit ${r.code}`;
+      throw new Error(`docker ${args[0]} failed: ${line.replace(/^docker: /, "").trim()}`);
+    }
+    return r.stdout.trim();
   }
-  return r.stdout.trim();
+  const id = await command(runArgs(spec));
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("docker create returned an invalid container ID");
+  beforeStart(id);
+  await command(["start", id]);
+  return id;
 }
 
 /** Attempts of a read-only `docker inspect` that timed out (exit 124) before it counts as failed. */
@@ -471,13 +798,19 @@ export async function inspectContainer(idOrName: string): Promise<ContainerStatu
   for (let attempt = 1; r.code === 124 && attempt < INSPECT_ATTEMPTS; attempt++)
     r = await docker(args);
   if (r.code !== 0) {
-    if (/no such (object|container)/i.test(r.stderr)) return null;
+    if (
+      r.code === 1 &&
+      /^(?:error(?: response from daemon)?:\s*)?no such (?:object|container):/im.test(r.stderr)
+    )
+      return null;
     throw new Error(`docker inspect failed: ${r.stderr.trim().split("\n")[0] ?? `exit ${r.code}`}`);
   }
   const [c] = JSON.parse(r.stdout) as {
     Id: string;
     Created?: string;
+    Config?: { Labels?: Record<string, string> | null };
     State: {
+      Status?: string;
       StartedAt?: string;
       Running: boolean;
       ExitCode: number;
@@ -487,9 +820,17 @@ export async function inspectContainer(idOrName: string): Promise<ContainerStatu
     };
     HostConfig: { DeviceRequests: { DeviceIDs: string[] | null }[] | null };
   }[];
-  if (!c) return null;
+  if (!c?.Id || typeof c.State?.Running !== "boolean" || !Number.isInteger(c.State.ExitCode))
+    throw new Error("docker inspect returned an invalid container response");
+  const labels = c.Config?.Labels;
   return {
     id: c.Id,
+    status: c.State.Status,
+    owner: {
+      home: labels?.[LABEL_HOME],
+      run: labels?.[LABEL_RUN],
+      attempt: labels?.[LABEL_ATTEMPT],
+    },
     createdAt: c.Created,
     startedAt: c.State.StartedAt,
     running: c.State.Running,
@@ -512,47 +853,92 @@ export async function waitContainer(id: string): Promise<number> {
 }
 
 export interface LogFollower {
-  proc: ChildProcess;
-  /** Resolves once the logs reached EOF and are written. */
-  done: Promise<void>;
+  /** Interrupt the reader without flushing a potentially partial secret. */
+  stop(): void;
+  /** True only after a successful Docker exit, EOF and a complete file write. */
+  done: Promise<boolean>;
 }
+
+const startLogReader = (id: string) =>
+  spawn("docker", ["logs", "-f", id], { stdio: ["ignore", "pipe", "pipe"] });
 
 /**
  * Append container logs (stdout + stderr) to `logFile` from the beginning, until EOF. With a
  * redactor, known secrets are replaced before anything is written (one filter per stream, so a
  * secret split across chunks of one stream is still caught when the other interleaves).
  */
-export function followLogs(id: string, logFile: string, redactor?: Redactor): LogFollower {
-  if (!redactor || redactor.empty) {
-    const fd = openSync(logFile, "a");
-    try {
-      const proc = spawn("docker", ["logs", "-f", id], { stdio: ["ignore", fd, fd] });
-      return { proc, done: new Promise((r) => proc.once("close", () => r())) };
-    } finally {
-      closeSync(fd);
-    }
+export function followLogs(
+  id: string,
+  logFile: string,
+  redactor?: Redactor,
+  offset?: number,
+): LogFollower {
+  let fd: number | undefined;
+  let proc: ReturnType<typeof startLogReader>;
+  try {
+    fd = openLog(logFile, offset);
+    proc = startLogReader(id);
+  } catch {
+    if (fd !== undefined) closeSync(fd);
+    return { stop() {}, done: Promise.resolve(false) };
   }
-  const proc = spawn("docker", ["logs", "-f", id], { stdio: ["ignore", "pipe", "pipe"] });
-  const out = createWriteStream(logFile, { flags: "a" });
-  const filters = [proc.stdout, proc.stderr].map((src) => {
-    const f = redactor.stream();
-    src?.pipe(f);
-    f.on("data", (chunk) => out.write(chunk));
-    return new Promise<void>((r) => f.once("end", () => r()));
+  const out = createWriteStream(logFile, { fd });
+  const sources = [proc.stdout, proc.stderr];
+  const streams = sources.map((src) =>
+    redactor && !redactor.empty ? src.pipe(redactor.stream()) : src,
+  );
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    for (const stream of streams) stream.destroy();
+    for (const src of sources) src.destroy();
+    out.destroy();
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+  };
+  const closed = new Promise<boolean>((resolve) => {
+    proc.on("error", stop);
+    proc.once("close", (code) => resolve(code === 0));
   });
-  const done = Promise.all(filters).then(() => new Promise<void>((r) => out.end(() => r())));
-  return { proc, done };
+  const written = finished(out, { cleanup: true }).catch(stop);
+  const drained = [...new Set([...sources, ...streams])].map((src) =>
+    finished(src, { cleanup: true }).catch(stop),
+  );
+  // pipe() propagates disk backpressure to both Docker streams. Only end the shared sink once.
+  for (const stream of streams) stream.pipe(out, { end: false });
+  const done = Promise.all([closed, ...drained]).then(async ([ok]) => {
+    if (!stopped) out.end();
+    await written;
+    return ok && !stopped;
+  });
+  return { stop, done };
 }
 
 export async function stopContainer(id: string, graceSec = 10): Promise<void> {
   await docker(["stop", "-t", String(graceSec), id], (graceSec + 30) * 1000);
 }
 
-/** Remove the container; resolves true when it is gone. */
+/** Docker also owns any anonymous image volumes. Named volumes have separate cleanup. */
 export async function removeContainer(id: string): Promise<boolean> {
-  const r = await docker(["rm", "-f", id]);
+  const r = await docker(["rm", "-f", "--volumes", id]);
   if (r.code === 0) return true;
   return (await inspectContainer(id).catch(() => undefined)) === null;
+}
+
+function removalConfirmed(
+  result: { code: number; stderr: string },
+  kind: "image" | "network" | "volume",
+  name: string,
+): boolean {
+  if (result.code === 0) return true;
+  if (result.code !== 1) return false;
+  const message = result.stderr.trim().replace(/^error(?: response from daemon)?:\s*/i, "");
+  if (message === `No such ${kind}: ${name}` || message === `no such ${kind}: ${name}`) return true;
+  if (kind === "network") return message === `network ${name} not found`;
+  return (
+    kind === "volume" &&
+    (message === `get ${name}: no such volume` || message === `remove ${name}: no such volume`)
+  );
 }
 
 /** Writable layer size; shared image layers and mounts are excluded. */
@@ -564,6 +950,11 @@ export async function writableSize(id: string): Promise<number> {
   return size;
 }
 
+/** Only an explicit missing image permits a new commit under this tag. */
+function checkpointImage(tag: string): Promise<string | null> {
+  return inspectImageId(tag, "checkpoint image");
+}
+
 /** A local checkpoint layer. Credentials in the original container environment are cleared. */
 export async function commitCheckpoint(
   id: string,
@@ -571,6 +962,7 @@ export async function commitCheckpoint(
   clearEnv: string[],
   labels: Record<string, string>,
 ): Promise<string> {
+  if (await checkpointImage(tag)) throw new Error("checkpoint image tag already exists");
   const changes = [
     ...clearEnv.map((key) => `ENV ${key}=`),
     ...Object.entries(labels).map(([key, value]) => `LABEL ${key}=${value}`),
@@ -582,9 +974,13 @@ export async function commitCheckpoint(
   return image;
 }
 
-export async function removeCheckpoint(tag: string): Promise<boolean> {
-  const r = await docker(["image", "rm", tag], 120_000);
-  return r.code === 0 || /no such image/i.test(r.stderr);
+export async function removeCheckpoint(tag: string, imageId: string): Promise<boolean> {
+  const current = await checkpointImage(tag).catch(() => undefined);
+  if (current === null) return true;
+  if (!current || current !== imageId) return false;
+  // A tag may be reassigned while Docker handles the removal. Never force away other aliases.
+  const r = await docker(["image", "rm", imageId], 120_000);
+  return removalConfirmed(r, "image", imageId);
 }
 
 /** Copy `src` out of a container to `dest` on the host; returns an error line or null. */
@@ -684,6 +1080,8 @@ export interface LabelledResource {
   id: string;
   /** The run it belongs to (`orbit.run`, else `orbit.parent`), or "" when unlabelled. */
   run: string;
+  /** Older containers could inherit a different Run label from their image. */
+  otherRun?: string;
 }
 
 /**
@@ -706,18 +1104,34 @@ export async function labelledResources(home: string): Promise<LabelledResource[
       .filter(Boolean)
       .map((line) => {
         const [id = "", run = "", parent = ""] = line.split("\t");
-        return { kind: kinds[i] as LabelledResource["kind"], id, run: run || parent };
+        return {
+          kind: kinds[i] as LabelledResource["kind"],
+          id,
+          run: run || parent,
+          ...(run && parent && run !== parent ? { otherRun: parent } : {}),
+        };
       }),
   );
 }
 
+function labelFilters(label: string, value?: string, home?: string): string[] {
+  return [
+    "--filter",
+    value === undefined ? `label=${label}` : `label=${label}=${value}`,
+    ...(home ? ["--filter", `label=${LABEL_HOME}=${home}`] : []),
+  ];
+}
+
 /** Names of networks with this label, or null when docker fails. */
-export async function networksWithLabel(label: string, value: string): Promise<string[] | null> {
+export async function networksWithLabel(
+  label: string,
+  value: string,
+  home?: string,
+): Promise<string[] | null> {
   const r = await docker([
     "network",
     "ls",
-    "--filter",
-    `label=${label}=${value}`,
+    ...labelFilters(label, value, home),
     "--format",
     "{{.Name}}",
   ]);
@@ -728,8 +1142,7 @@ export async function networksWithLabel(label: string, value: string): Promise<s
 /** Remove a network; resolves true when it is gone. */
 export async function removeNetwork(name: string): Promise<boolean> {
   const r = await docker(["network", "rm", name]);
-  if (r.code === 0) return true;
-  return /not found|no such network/i.test(r.stderr);
+  return removalConfirmed(r, "network", name);
 }
 
 /** Create a labelled named volume; returns an error line or null. */
@@ -740,12 +1153,34 @@ export async function createVolume(
   const args = ["volume", "create"];
   for (const [k, v] of Object.entries(labels)) args.push("--label", `${k}=${v}`);
   const r = await docker([...args, name]);
-  return r.code === 0 ? null : (r.stderr.trim().split("\n")[0] ?? `exit ${r.code}`);
+  if (r.code !== 0) return r.stderr.trim().split("\n")[0] || `exit ${r.code}`;
+  // Docker can return success for an existing volume without applying any requested labels.
+  const check = await docker(["volume", "inspect", "--format", "{{json .Labels}}", name]);
+  if (check.code === 0) {
+    try {
+      const actual = JSON.parse(check.stdout);
+      if (Object.entries(labels).every(([key, value]) => actual?.[key] === value)) return null;
+    } catch {
+      // An unreadable reply cannot establish ownership.
+    }
+  }
+  return "cannot verify volume ownership. Check the existing Docker volume before retrying.";
 }
 
 /** Names of volumes with this label, or null when docker fails. */
-export async function volumesWithLabel(label: string, value: string): Promise<string[] | null> {
-  const r = await docker(["volume", "ls", "-q", "--filter", `label=${label}=${value}`]);
+export async function volumesWithLabel(
+  label: string,
+  value: string,
+  home?: string,
+  attempt?: string,
+): Promise<string[] | null> {
+  const r = await docker([
+    "volume",
+    "ls",
+    "-q",
+    ...labelFilters(label, value, home),
+    ...(attempt ? labelFilters(LABEL_ATTEMPT, attempt) : []),
+  ]);
   if (r.code !== 0) return null;
   return r.stdout.split("\n").filter(Boolean);
 }
@@ -753,51 +1188,134 @@ export async function volumesWithLabel(label: string, value: string): Promise<st
 /** Remove a volume; resolves true when it is gone. */
 export async function removeVolume(name: string): Promise<boolean> {
   const r = await docker(["volume", "rm", name]);
-  if (r.code === 0) return true;
-  return /no such volume|not found/i.test(r.stderr);
+  return removalConfirmed(r, "volume", name);
 }
 
-/** Ids of containers (running or not) with this label. */
-export async function containersWithLabel(label: string, value: string): Promise<string[] | null> {
-  const r = await docker(["ps", "-aq", "--no-trunc", "--filter", `label=${label}=${value}`]);
+/** Resolve a second owner in the same listing. A null decision defers the entire batch. */
+export async function containersWithLabel(
+  label: string,
+  value: string,
+  home?: string,
+  includeShared?: (id: string, run: string) => Promise<boolean | null>,
+): Promise<string[] | null> {
+  const args = [
+    "ps",
+    includeShared ? "-a" : "-aq",
+    "--no-trunc",
+    ...labelFilters(label, value, home),
+  ];
+  if (includeShared) args.push("--format", `{{.ID}}:{{json (.Label "${LABEL_RUN}")}}`);
+  const r = await docker(args);
   if (r.code !== 0) return null;
-  return r.stdout.split("\n").filter(Boolean);
+  const rows = r.stdout.split("\n").filter(Boolean);
+  if (!includeShared) return rows;
+  const ids: string[] = [];
+  for (const row of rows) {
+    if (!/^[a-f0-9]{64}:/.test(row)) return null;
+    const id = row.slice(0, 64);
+    let run: unknown;
+    try {
+      run = JSON.parse(row.slice(65));
+    } catch {
+      return null;
+    }
+    if (typeof run !== "string") return null;
+    if (run && run !== value) {
+      const include = await includeShared(id, run);
+      if (include === null) return null;
+      if (!include) continue;
+    }
+    ids.push(id);
+  }
+  return ids;
 }
 
-/** Committed native-run snapshots inherit the parent label from their container. */
-export async function imagesWithLabel(label: string, value: string): Promise<string[] | null> {
+/** An untagged commit can be hidden by the default list, even with an exact parent label. */
+async function imagesWithLabel(home: string, parent?: string): Promise<string[] | null> {
   const r = await docker([
     "image",
     "ls",
+    "--all",
     "-q",
     "--no-trunc",
-    "--filter",
-    `label=${label}=${value}`,
+    ...labelFilters(LABEL_PARENT, parent, home),
   ]);
-  return r.code === 0 ? [...new Set(r.stdout.split("\n").filter(Boolean))] : null;
+  if (r.code !== 0) return null;
+  const ids = [...new Set(r.stdout.split("\n").filter(Boolean))];
+  return ids.every((id) => /^sha256:[a-f0-9]{64}$/.test(id)) ? ids : null;
+}
+
+/** Docker's image list has no label column. Inspect only the ID and parent of labelled images. */
+export async function snapshotImages(
+  parents: string[],
+  home: string,
+): Promise<Map<string, string[]> | null> {
+  const groups = new Map(parents.map((id) => [id, [] as string[]]));
+  if (!groups.size) return groups;
+  if (!home || groups.has("")) return null;
+  const only = groups.size === 1 ? parents[0] : undefined;
+  const ids = await imagesWithLabel(home, only);
+  if (!ids) return null;
+  if (only !== undefined) return groups.set(only, ids);
+  for (let offset = 0; offset < ids.length; offset += 64) {
+    const batch = ids.slice(offset, offset + 64);
+    const r = await docker([
+      "image",
+      "inspect",
+      "--format",
+      `{{.Id}} {{json (index .Config.Labels "${LABEL_PARENT}")}}`,
+      ...batch,
+    ]);
+    if (r.code !== 0) return null;
+    const missing = new Set(batch);
+    for (const line of r.stdout.split("\n").filter(Boolean)) {
+      const pos = line.indexOf(" ");
+      const id = line.slice(0, pos);
+      if (pos < 0 || !missing.delete(id)) return null;
+      let parent: unknown;
+      try {
+        parent = JSON.parse(line.slice(pos + 1));
+      } catch {
+        return null;
+      }
+      if (typeof parent !== "string") return null;
+      groups.get(parent)?.push(id);
+    }
+    if (missing.size) return null;
+  }
+  return groups;
 }
 
 export async function removeImage(id: string): Promise<boolean> {
-  const r = await docker(["image", "rm", id]);
-  return r.code === 0 || /no such image/i.test(r.stderr);
+  const r = await docker(["image", "rm", "--no-prune", id]);
+  return removalConfirmed(r, "image", id);
 }
 
 /**
  * Empty a directory with files a container created as root, from a throwaway container of `image`
  * (no network). The directory itself is left for the caller.
  */
-export async function emptyDirAsRoot(dir: string, image: string): Promise<boolean> {
+export async function emptyDirAsRoot(
+  dir: string,
+  image: string,
+  homeLabel: string,
+): Promise<boolean> {
   const r = await exec(
     "docker",
     [
       "run",
       "--rm",
+      "--pull=never",
+      "--label",
+      `${LABEL_HOME}=${homeLabel}`,
       "--network",
       "none",
+      "-e",
+      "NVIDIA_VISIBLE_DEVICES=void",
       "--user",
       "0",
-      "-v",
-      `${dir}:/x`,
+      "--mount",
+      `type=bind,${csvField(`source=${dir}`)},target=/x,bind-recursive=disabled`,
       "--entrypoint",
       "find",
       image,

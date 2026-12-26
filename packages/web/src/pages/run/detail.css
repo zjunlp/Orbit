@@ -9,6 +9,43 @@
   min-width: 0;
 }
 
+.run-overview .callout .grow,
+.run-overview .steps {
+  overflow-wrap: anywhere;
+}
+
+/* Let the header and sync notice scroll away when they crowd out the Run. */
+.main:has(.run-logs, > .record-sync) {
+  overflow-y: auto;
+}
+
+.record-sync ~ .page {
+  min-height: min(200px, 50dvh);
+}
+
+.page:has(> .run-logs) {
+  overflow: visible;
+  min-height: auto;
+}
+
+.run-logs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+.run-logs .logview {
+  contain: size;
+  min-height: min(200px, 50dvh);
+}
+
+/* Anchor scrolling to the output when the retention notice appears. */
+.main:has(.run-logs) > :not(.page),
+.run-logs > :not(.logview) {
+  overflow-anchor: none;
+}
+
 .run-controls {
   flex-wrap: wrap;
 }

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { type FileHandle, lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { type BigIntStats, constants } from "node:fs";
+import { type FileHandle, lstat, open, opendir, readdir, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
+import { pipeline, Readable } from "node:stream";
 import { ArtifactQuery, type Artifacts, type LogChunk, type Metrics } from "../contracts/index.ts";
-import type { Redactor } from "../lib/redact.ts";
+import { StorageUnavailable } from "../lib/errors.ts";
+import { type Redactor, safeUtf8End } from "../lib/redact.ts";
 
 export const MAX_LOG_CHUNK = 1024 * 1024;
 const MAX_DIFF_BYTES = 5 * 1024 * 1024;
@@ -15,7 +16,36 @@ export const MAX_METRIC_SERIES = 1000;
 export const MAX_TOTAL_METRIC_POINTS = 100_000;
 const MAX_METRIC_KEY_LENGTH = 1024;
 
-/** Read up to `limit` bytes of a log from `offset`. A negative offset reads the tail. */
+/** Stable while the same log grows, including across remote placement retries. */
+export function logIdentity(source: BigIntStats): string {
+  return `${source.dev}:${source.ino}:${source.birthtimeNs}`;
+}
+
+/** Inspect the actual file to be read. A missing record is normal before a Run writes it. */
+export async function openRecordFile(file: string, kind: "log" | "metrics" | "diff") {
+  const handle = await open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    if (error.code === "ELOOP")
+      throw Object.assign(new Error(`${kind} source cannot be a symbolic link`), {
+        code: error.code,
+      });
+    throw error;
+  });
+  if (!handle) return null;
+  try {
+    const source = await handle.stat({ bigint: true });
+    if (!source.isFile()) throw new Error(`${kind} source must be a regular file`);
+    return { handle, source, size: Number(source.size) };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+/** Read a log window, allowing at least one complete character. A negative offset reads the tail. */
 export async function readLog(
   file: string,
   offset: number,
@@ -24,28 +54,29 @@ export async function readLog(
   redactor?: Redactor,
   cursor: { expectedRevision?: string; generation?: number } = {},
 ): Promise<LogChunk> {
-  const fh = await open(file, "r").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+  const record = await openRecordFile(file, "log");
   try {
-    const source = await fh?.stat({ bigint: true });
-    if (source && !source.isFile()) throw new Error("log source must be a regular file");
+    const source = record?.source;
     const revision = createHash("sha256")
-      .update(
-        `${cursor.generation ?? 0}:${source ? `${source.dev}:${source.ino}:${source.birthtimeNs}` : "missing"}`,
-      )
+      .update(`${cursor.generation ?? 0}:${source ? logIdentity(source) : "missing"}`)
       .digest("hex");
-    const size = Number(source?.size ?? 0);
+    const size = record?.size ?? 0;
     const reset =
       (cursor.expectedRevision !== undefined && cursor.expectedRevision !== revision) ||
       offset > size;
-    if (!fh || size === 0)
+    if (!record || size === 0)
       return { offset: 0, next: 0, size, text: "", eof: terminal, revision, reset };
-    const chunk = await readLogHandle(fh, size, reset ? 0 : offset, limit, terminal, redactor);
+    const chunk = await readLogHandle(
+      record.handle,
+      size,
+      reset ? 0 : offset,
+      limit,
+      terminal,
+      redactor,
+    );
     return { ...chunk, revision, reset };
   } finally {
-    await fh?.close();
+    await record?.handle.close();
   }
 }
 
@@ -64,17 +95,26 @@ async function readLogHandle(
   let text = "";
   if (end > start) {
     const readStart = Math.max(0, start - context);
-    const buf = Buffer.alloc(Math.min(size, end + context) - readStart);
+    const buf = Buffer.alloc(Math.min(size, Math.max(start + 4, end) + context) - readStart);
     const { bytesRead } = await fh.read(buf, 0, buf.length, readStart);
     // Never split a UTF-8 sequence: trim a partial trailing character, and skip a partial leading one.
     let from = start - readStart;
-    let to = Math.max(from, Math.min(end - readStart, bytesRead));
+    const available = Math.max(from, bytesRead - (terminal ? 0 : context));
+    let to = Math.min(end - readStart, available);
     if (offset < 0 && start > 0) {
       const nl = buf.indexOf(10, from);
       if (nl >= 0 && nl < to - 1) from = nl + 1;
     }
     while (from < to && ((buf[from] ?? 0) & 0xc0) === 0x80) from++;
-    if (end < size || !terminal) to = from + safeUtf8End(buf.subarray(from, to));
+    // A one-byte request on a multi-byte character must not stall at the same cursor forever.
+    while (to > from && (!terminal || readStart + to < size)) {
+      const complete = from + safeUtf8End(buf.subarray(from, to));
+      if (complete > from || to >= available || to - from >= 4) {
+        to = complete;
+        break;
+      }
+      to++;
+    }
     text = redactor
       ? redactor.applyWindow(buf.subarray(0, bytesRead), from, to)
       : buf.subarray(from, to).toString("utf8");
@@ -88,20 +128,6 @@ async function readLogHandle(
     };
   }
   return { offset: start, next: start, size, text, eof: terminal && start >= size };
-}
-
-function safeUtf8End(buf: Buffer): number {
-  // Walk back over continuation bytes to the lead byte and drop the sequence if incomplete.
-  let i = buf.length - 1;
-  let cont = 0;
-  while (i >= 0 && ((buf[i] ?? 0) & 0xc0) === 0x80 && cont < 3) {
-    i--;
-    cont++;
-  }
-  if (i < 0) return buf.length;
-  const lead = buf[i] ?? 0;
-  const need = lead >= 0xf0 ? 3 : lead >= 0xe0 ? 2 : lead >= 0xc0 ? 1 : 0;
-  return need > cont ? i : buf.length;
 }
 
 type MetricPoint = [number, number];
@@ -128,17 +154,10 @@ export async function readMetrics(
 ): Promise<Metrics> {
   options.signal?.throwIfAborted();
   const out: Metrics = { series: [], summary: {}, invalidLines: 0 };
-  const fh = await open(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  ).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (!fh) return out;
+  const record = await openRecordFile(file, "metrics");
+  if (!record) return out;
+  const { handle: fh, size } = record;
   try {
-    const source = await fh.stat();
-    if (!source.isFile()) throw new Error("metrics source must be a regular file");
     const series = new Map<string, SampledMetric>();
     let capacity = MAX_POINTS_PER_SERIES;
     let line = 0;
@@ -216,12 +235,12 @@ export async function readMetrics(
       parts = [];
       lineBytes = 0;
     };
-    for (let offset = 0; offset < source.size; ) {
+    for (let offset = 0; offset < size; ) {
       options.signal?.throwIfAborted();
       const { bytesRead } = await fh.read(
         buffer,
         0,
-        Math.min(buffer.length, source.size - offset),
+        Math.min(buffer.length, size - offset),
         offset,
       );
       options.signal?.throwIfAborted();
@@ -275,16 +294,17 @@ export function downsample<T>(points: T[], max: number): T[] {
   return out;
 }
 
+const DIRECTORY_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+const descriptorPath = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
+
 export async function listArtifacts(dir: string, path = ""): Promise<Artifacts> {
   ArtifactQuery.parse({ path });
   const files: Artifacts["files"] = [];
   let truncated = false;
   let visited = 0;
-  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  const descriptorPath = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
   const openDirectory = async (directory: string): Promise<FileHandle | null> => {
     try {
-      return await open(directory, flags);
+      return await open(directory, DIRECTORY_FLAGS);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw new URIError("artifact directory is unavailable or contains a symbolic link");
@@ -419,7 +439,20 @@ export async function outputFile(
   signal?: AbortSignal,
 ): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null> {
   const file = await openOutputFile(dir, rel);
-  if (!file) return null;
+  return file ? streamFile(file, signal) : null;
+}
+
+/** A growing log is downloaded up to the size observed on this descriptor. */
+export async function logFile(file: string, signal?: AbortSignal, redactor?: Redactor) {
+  const record = await openRecordFile(file, "log");
+  return record ? streamFile(record, signal, redactor) : null;
+}
+
+async function streamFile(
+  file: { handle: FileHandle; size: number },
+  signal?: AbortSignal,
+  redactor?: Redactor,
+) {
   const { handle: fh, size } = file;
   let streaming = false;
   try {
@@ -430,7 +463,11 @@ export async function outputFile(
       size === 0
         ? Readable.from([])
         : fh.createReadStream({ start: 0, end: size - 1, autoClose: true, signal });
-    const body = Readable.toWeb(stream, {
+    // The pipeline propagates read errors and downstream cancellation to both streams.
+    const output = redactor
+      ? pipeline(stream, redactor.stream({ final: false }), () => {})
+      : stream;
+    const body = Readable.toWeb(output, {
       strategy: { size: (chunk: Buffer) => chunk.length },
     }) as ReadableStream<Uint8Array>;
     streaming = size > 0;
@@ -472,32 +509,82 @@ export function decodePath(path: string, marker: string): string {
 }
 
 export async function readDiff(file: string): Promise<{ patch: string; truncated: boolean }> {
-  const st = await stat(file).catch(() => null);
-  if (!st) return { patch: "", truncated: false };
-  if (st.size <= MAX_DIFF_BYTES) return { patch: await readFile(file, "utf8"), truncated: false };
-  const fh = await open(file, "r");
+  const record = await openRecordFile(file, "diff");
+  if (!record) return { patch: "", truncated: false };
+  const { handle, size } = record;
   try {
-    const buf = Buffer.alloc(MAX_DIFF_BYTES);
-    await fh.read(buf, 0, MAX_DIFF_BYTES, 0);
-    return { patch: buf.toString("utf8"), truncated: true };
+    const buf = Buffer.alloc(Math.min(size, MAX_DIFF_BYTES));
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+      if (!bytesRead) throw new Error("diff source shortened during read. Retry the request.");
+      offset += bytesRead;
+    }
+    const limited = size > buf.length;
+    const patch = buf.toString("utf8", 0, limited ? safeUtf8End(buf) : buf.length);
+    return { patch, truncated: limited || /(?:^|\n)# orbit: diff incomplete:/.test(patch) };
   } finally {
-    await fh.close();
+    await handle.close();
   }
 }
 
-/** Bytes used by the files under a directory (symlinks not followed); null if it does not exist. */
+const SIZE_BATCH = 32;
+
+/** Logical bytes, counting links themselves. Only an initially absent root returns null. */
 export async function dirBytes(dir: string): Promise<number | null> {
-  const top = await lstat(dir).catch(() => null);
-  if (!top) return null;
   let total = 0;
-  const walk = async (d: string): Promise<void> => {
-    for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
-      const p = join(d, e.name);
-      if (e.isDirectory()) await walk(p);
-      else total += (await lstat(p).catch(() => null))?.size ?? 0;
+  async function walk(path: string | Buffer, expected: BigIntStats): Promise<void> {
+    const check = (st: BigIntStats) => {
+      if (expected.dev !== st.dev || expected.ino !== st.ino || expected.ctimeNs !== st.ctimeNs)
+        throw new Error("directory changed during measurement");
+    };
+    const handle = await open(path, DIRECTORY_FLAGS);
+    try {
+      check(await handle.stat({ bigint: true }));
+      const root = descriptorPath(handle);
+      const batch: Buffer[] = [];
+      const measureBatch = async () => {
+        // Drain every lookup before the parent descriptor can close and be reused.
+        const entries = await Promise.allSettled(
+          batch.map(async (child) => ({ child, stat: await lstat(child, { bigint: true }) })),
+        );
+        batch.length = 0;
+        for (const entry of entries) {
+          if (entry.status === "rejected") throw entry.reason;
+          const { child, stat } = entry.value;
+          if (stat.isDirectory()) await walk(child, stat);
+          else total += Number(stat.size);
+        }
+      };
+      // Round-trip arbitrary filename bytes, including names that are not UTF-8.
+      for await (const entry of await opendir(root, {
+        encoding: "latin1",
+        bufferSize: SIZE_BATCH,
+      })) {
+        batch.push(Buffer.from(`${root}/${entry.name}`, "latin1"));
+        if (batch.length === SIZE_BATCH) await measureBatch();
+      }
+      if (batch.length) await measureBatch();
+      check(await lstat(path, { bigint: true }));
+    } finally {
+      await handle.close();
     }
-  };
-  if (top.isDirectory()) await walk(dir);
-  else total = top.size;
-  return total;
+  }
+  try {
+    const top = await lstat(dir, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!top) return null;
+    if (!top.isDirectory()) return Number(top.size);
+    await walk(dir, top);
+    return total;
+  } catch (cause) {
+    throw new StorageUnavailable(
+      "Could not measure files. Check storage and permissions and retry.",
+      {
+        cause,
+      },
+    );
+  }
 }

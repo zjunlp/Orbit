@@ -624,11 +624,11 @@ function sampleTrace() {
     job,
     report,
     trials,
-    build: () => BenchTimeline.parse(jobTimeline(job, runs, events, trials, report)),
+    build: () => BenchTimeline.parse(jobTimeline(job, runs, events, trials, () => report)),
   };
 }
 
-it("measures shared work once, distinguishes wall time, queue segments, outcomes and publication", () => {
+it("measures shared work once, distinguishes wall time, queue segments, outcomes and publication", async () => {
   const trace = sampleTrace().build();
   expect(trace.analysis).toMatchObject({
     complete: true,
@@ -649,7 +649,7 @@ it("measures shared work once, distinguishes wall time, queue segments, outcomes
   ]);
   expect(solve?.measurement?.seconds).toMatchObject({ lease: 11, command: 4, postCommand: 1 });
   expect(JSON.stringify(trace)).not.toContain("sensitive text");
-  const profiles = buildProfiles([trace]);
+  const profiles = await buildProfiles([trace]);
   expect(profiles.profiles[0]).toMatchObject({
     shared: true,
     runs: 1,
@@ -658,10 +658,10 @@ it("measures shared work once, distinguishes wall time, queue segments, outcomes
     ioReadBytes: { p95: 0 },
     queueReasons: { unattributed: 1, memory: 3, startup: 1 },
   });
-  expect(() => buildProfiles([trace, trace])).toThrow("Duplicate Run");
+  await expect(buildProfiles([trace, trace])).rejects.toThrow("Duplicate Run");
 });
 
-it("withholds full timing and goodput for open leases, remote work or imported samples", () => {
+it("withholds full timing and goodput for open leases, remote work or imported samples", async () => {
   const { runs, job, build, trials } = sampleTrace();
   const first = runs[0];
   if (!first?.lease || !trials[0]) throw new Error("missing fixture");
@@ -672,6 +672,9 @@ it("withholds full timing and goodput for open leases, remote work or imported s
   expect(build().analysis?.validExecuted).toBe(0);
   expect(build().analysis?.validPerHour).toBeNull();
   delete trials[0].source;
+  trials[0].state = "solving";
+  expect(build().analysis?.report).toBeNull();
+  trials[0].state = "done";
   job.reportDue = { reason: "rescore" };
   expect(build().analysis?.report).toBeNull();
   first.cleanup = "pending";
@@ -685,7 +688,7 @@ it("withholds full timing and goodput for open leases, remote work or imported s
     lastTrialSeconds: null,
     measuredRuns: 2,
   });
-  expect(buildProfiles([trace]).excluded).toBe(1);
+  expect((await buildProfiles([trace])).excluded).toBe(1);
   first.lease.createdAt = instant(-1);
   expect(build().runs[0]?.seconds.queue).toBeNull();
 });

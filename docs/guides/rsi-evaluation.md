@@ -18,6 +18,9 @@ both plugins. Run this command in the framework's Python environment.
 python -m pip install "$(orbit sdk-path)"
 ```
 
+The SDK uses `orbit` on PATH, then the CLI in the current Python virtual environment.
+To select another installation, pass `orbit="/path/to/orbit"` to `EvaluationClient`.
+
 For development, run the following from the Orbit checkout instead. The first directory alone is
 enough for SDK-only callers.
 
@@ -153,12 +156,15 @@ orbit bench submit evaluation.json --plan --json
 orbit bench submit evaluation.json --check --json
 orbit bench submit evaluation.json --request-id UUID --wait --json
 orbit bench wait JOB_ID --json
+orbit bench show JOB_ID --job-only --json
 orbit bench report JOB_ID --latest --json
 orbit bench report JOB_ID --revision 1 --json
 ```
 
 `--plan` normalizes the request offline. `--check` contacts the daemon. `bench wait` covers Run
-completion and cleanup. `--latest` returns `null` while the current report is pending.
+completion and cleanup. `--job-only` returns the job record in `{ "job": ... }` without
+the current trials and summary. Use it alongside a pinned report when inspecting a previous
+revision. `--latest` returns `null` while the current report is pending.
 
 ### Source candidates
 

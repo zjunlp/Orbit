@@ -1,11 +1,10 @@
 // `orbit pull`: download a catalog dataset (or a direct source) as an ordinary process Run, then
 // register it as a named dataset with its version and sources. Preparation reuses pulled sources.
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { OrbitPaths } from "../../config/paths.ts";
+import { checkDownloadDirectory, type OrbitPaths, physicalPath } from "../../config/paths.ts";
 import {
-  type Dataset,
   type DatasetCatalog,
   DatasetPullInput,
   type DatasetPullPreview,
@@ -16,15 +15,19 @@ import {
   TERMINAL_STATES,
 } from "../../contracts/index.ts";
 import { NotFoundError, UserError } from "../../lib/errors.ts";
-import { newId, nowIso } from "../../lib/ids.ts";
-import { writePrivateJson } from "../../lib/private-json.ts";
-import { ensurePrivateDir } from "../../lib/safe-fs.ts";
+import { DATASET_PULL_GROUP as GROUP, nowIso } from "../../lib/ids.ts";
 import type { RunService } from "../../runs/service.ts";
 import type { Store } from "../../store/index.ts";
 import type { DatasetRegistry } from "../../workspace/datasets.ts";
 import { terminalBench21Hub } from "./benchmarks/terminal-bench-2-1.ts";
 import { terminalBenchHub } from "./benchmarks/terminal-bench-4.ts";
-import { PullPlan, PullResult, pulledResources } from "./dataset-pull-worker.ts";
+import {
+  checkDownloadedFile,
+  downloadFileStamp,
+  PullPlan,
+  PullResult,
+  pulledResources,
+} from "./dataset-pull-worker.ts";
 import {
   type DatasetTarget,
   datasetCatalog,
@@ -32,11 +35,14 @@ import {
   resolveDatasetTarget,
   resourcePaths,
 } from "./datasets.ts";
+import { checkDestination, destinationGuard, partialPath } from "./download-path.ts";
 import { hfEndpoint } from "./huggingface.ts";
+import { savedPlanFile } from "./preparation-plan.ts";
 import { assertOutsideBundle } from "./preparation-recipes.ts";
+import { RunRegistration, registrationError } from "./registration.ts";
 
-const GROUP = "dataset-pull";
 const EVENT = "dataset_pull";
+type Outcome = Pick<DatasetPullStatus, "state" | "pending"> & { dataset?: string };
 
 interface Deps {
   paths: OrbitPaths;
@@ -69,19 +75,14 @@ export function sameSource(
 
 export class DatasetPulls {
   private readonly deps: Deps;
-  private readonly finishing = new Map<string, Promise<void>>();
-  private stopped = false;
+  private readonly registration: RunRegistration<Outcome>;
 
   constructor(deps: Deps) {
     this.deps = deps;
-    deps.runs.on("change", ({ run }) => {
-      if (
-        !this.stopped &&
-        run.spec.group === GROUP &&
-        run.state === "succeeded" &&
-        run.cleanup === "done"
-      )
-        void this.finish(run);
+    this.registration = new RunRegistration(deps, {
+      group: GROUP,
+      event: EVENT,
+      register: (run) => this.register(run),
     });
   }
 
@@ -94,13 +95,11 @@ export class DatasetPulls {
   }
 
   recover(): void {
-    this.stopped = false;
-    for (const run of this.deps.store.listRuns({ group: GROUP, limit: 10000 }))
-      if (run.state === "succeeded" && run.cleanup === "done") void this.finish(run);
+    this.registration.recover();
   }
 
   stop(): void {
-    this.stopped = true;
+    this.registration.stop();
   }
 
   /** A pulled copy of `resource` on this node, for preparation to reuse instead of downloading. */
@@ -147,18 +146,41 @@ export class DatasetPulls {
         );
     }
     const existing = this.deps.datasets.get(name);
+    const sameDirectory = existing && physicalPath(existing.path) === physicalPath(directory);
     const registered = Boolean(
       existing?.source &&
-        existing.path === directory &&
+        sameDirectory &&
         version.resources.every((r) => {
           const pulled = existing.source?.resources[r.id];
           return pulled && sameSource(r, pulled);
         }),
     );
-    if (existing && !registered && existing.path !== directory)
+    if (existing && !sameDirectory)
       pending.push(
         `Dataset name ${name} already points to ${existing.path}. Choose another --name or remove it with orbit data rm ${name}.`,
       );
+    let reuseFile: PullPlan["reuseFile"];
+    const [file] = version.resources;
+    if (!target.catalog && file?.kind === "file" && !file.sha256) {
+      const path = paths[file.id] as string;
+      const stamp = downloadFileStamp(path);
+      if (stamp) {
+        const previous = this.deps.datasets
+          .list()
+          .map((dataset) => dataset.source?.resources[file.id])
+          .find(
+            (source) =>
+              source &&
+              sameSource(file, source) &&
+              physicalPath(source.path) === physicalPath(path),
+          );
+        if (previous) reuseFile = { stamp, sha256: previous.sha256 };
+        else
+          pending.push(
+            `${path} already exists without a matching source. Provide --sha256 to verify it or choose a new destination with --to.`,
+          );
+      }
+    }
     const endpoint = hfEndpoint(input.hfEndpoint, this.deps.env);
     if (
       endpoint !== hfEndpoint(undefined, {}) &&
@@ -185,7 +207,7 @@ export class DatasetPulls {
       notes,
       usage: renderUsage(version.usage, directory, paths),
     };
-    return { input, target, preview, paths, endpoint };
+    return { input, target, preview, paths, endpoint, reuseFile };
   }
 
   preview(ref: string, value: unknown): DatasetPullPreview {
@@ -193,24 +215,32 @@ export class DatasetPulls {
   }
 
   async submit(ref: string, value: unknown): Promise<Run> {
-    const { input, target, preview, paths, endpoint } = this.resolve(ref, value);
+    const { input, target, preview, paths, endpoint, reuseFile } = this.resolve(ref, value);
     if (preview.pending.length) throw new UserError(preview.pending.join("\n"));
     if (!this.deps.self.length)
       throw new UserError(
         "This daemon cannot launch dataset pulls; restart it with the installed Orbit CLI.",
       );
     const { directory } = preview;
+    await this.deps.runs.requireSubmissionStorage();
     assertOutsideBundle(directory);
+    const canonical = checkDownloadDirectory(this.deps.paths, directory, "downloads");
     // Earlier attempts normally leave only resource paths and their `.partial` downloads.
-    const own = Object.values(paths).map((p) => p.slice(directory.length + 1).split("/")[0]);
+    const own = new Set<string>();
+    for (const resource of target.version.resources) {
+      const path = paths[resource.id] as string;
+      if (path === directory) continue;
+      for (const allowed of [path, partialPath(resource, path)])
+        own.add(allowed.slice(directory.length + 1).split("/")[0] as string);
+    }
     const foreign = existsSync(directory)
-      ? readdirSync(directory).filter(
-          (entry) => !own.some((o) => o && (entry === o || entry === `${o}.partial`)),
-        )
+      ? readdirSync(directory).filter((entry) => !own.has(entry))
       : [];
     const pulledHere =
       preview.registered ||
-      this.deps.datasets.list().some((d) => d.path === directory && d.source?.ref === target.ref);
+      this.deps.datasets
+        .list()
+        .some((d) => d.source?.ref === target.ref && physicalPath(d.path) === canonical);
     // A crash after rename can leave a complete Hub export awaiting registration.
     // The worker verifies every file in place before accepting an existing export.
     const [resource] = target.version.resources;
@@ -226,88 +256,69 @@ export class DatasetPulls {
       );
     const parent = dirname(directory);
     mkdirSync(parent, { recursive: true, mode: 0o700 });
-    const canonical = join(realpathSync(parent), directory.slice(parent.length + 1));
-    if (
-      this.deps.store
-        .listRuns({ group: GROUP, limit: 10000 })
-        .some(
-          (r) =>
-            (!TERMINAL_STATES.includes(r.state) || r.cleanup === "pending") &&
-            r.spec.tags.datasetDirectory === canonical,
-        )
-    )
-      throw new UserError(
-        "A pull into this directory is already running; follow or cancel that run first.",
-      );
+    const destination = join(realpathSync(parent), basename(directory));
     const plan: PullPlan = {
       ref: target.ref,
       id: target.id,
       name: preview.name,
       catalog: target.catalog,
       version: target.version,
-      directory: canonical,
+      directory: destination,
+      destinationGuard: destinationGuard(destination),
+      reuseFile,
       paths: Object.fromEntries(
-        Object.entries(paths).map(([id, path]) => [id, canonical + path.slice(directory.length)]),
+        Object.entries(paths).map(([id, path]) => [id, destination + path.slice(directory.length)]),
       ),
       hfEndpoint: endpoint,
       harborPython: input.harborPython,
       ...(input.tokenEnv ? { tokenEnv: input.tokenEnv } : {}),
     };
-    ensurePrivateDir(this.deps.paths.bench);
-    const file = join(this.deps.paths.bench, `pull-${newId()}.json`);
-    writePrivateJson(file, plan);
-    return await this.deps.runs.submit({
-      backend: "process",
-      command: [...this.deps.self, "__pull", file],
-      snapshot: false,
-      cwd: realpathSync(parent),
-      name: fitRunName(`Pull ${target.id}@${target.version.version}`),
-      group: GROUP,
-      resources: { cpus: 1, memGB: 2, gpus: 0, node: this.deps.runs.nodeName },
-      timeoutMin: 1440,
-      tags: {
-        datasetRef: target.ref,
-        datasetVersion: target.version.version,
-        datasetName: preview.name,
-        datasetDirectory: canonical,
-      },
-      env: input.proxy
-        ? { http_proxy: input.proxy, https_proxy: input.proxy, no_proxy: "localhost,127.0.0.1" }
-        : {},
-      passEnv: input.tokenEnv ? [input.tokenEnv] : [],
-    });
+    return this.registration.submit(canonical, () =>
+      this.deps.runs.submit(
+        {
+          backend: "process",
+          command: [...this.deps.self, "__pull"],
+          snapshot: false,
+          cwd: realpathSync(parent),
+          name: fitRunName(`Pull ${target.id}@${target.version.version}`),
+          group: GROUP,
+          resources: { cpus: 1, memGB: 2, gpus: 0, node: this.deps.runs.nodeName },
+          timeoutMin: 1440,
+          tags: {
+            datasetRef: target.ref,
+            datasetVersion: target.version.version,
+            datasetName: preview.name,
+            datasetDirectory: canonical,
+          },
+          env: input.proxy
+            ? { http_proxy: input.proxy, https_proxy: input.proxy, no_proxy: "localhost,127.0.0.1" }
+            : {},
+          passEnv: input.tokenEnv ? [input.tokenEnv] : [],
+        },
+        { processPlan: plan },
+      ),
+    );
   }
 
   private plan(run: Run): PullPlan | undefined {
-    const file = run.spec.command.at(-1);
-    if (!file?.startsWith(`${this.deps.paths.bench}/pull-`) || !existsSync(file)) return undefined;
+    const file = savedPlanFile(this.deps.paths, run, "pull");
+    if (!file) return undefined;
     return PullPlan.parse(JSON.parse(readFileSync(file, "utf8")));
-  }
-
-  private outcome(id: string) {
-    const event = this.deps.store.events(id).findLast((e) => e.kind === EVENT);
-    return event
-      ? (JSON.parse(event.message) as Pick<DatasetPullStatus, "state" | "pending"> & {
-          dataset?: string;
-        })
-      : undefined;
   }
 
   async status(id: string): Promise<DatasetPullStatus> {
     const run = this.deps.store.getRun(id);
     if (!run || run.spec.group !== GROUP) throw new NotFoundError(`Dataset pull not found: ${id}`);
-    if (run.state === "succeeded" && run.cleanup === "done") await this.finish(run);
+    const outcome = await this.registration.outcome(run);
     const plan = this.plan(run);
-    const outcome = this.outcome(id);
     let error = run.reason;
-    const errorFile = join(this.deps.runs.dirs(run.id).output, "pull-error.json");
+    const errorFile = join(this.deps.runs.recordDirs(run.id).output, "pull-error.json");
     if (run.state === "failed" && existsSync(errorFile))
       try {
         error = JSON.parse(readFileSync(errorFile, "utf8")).message ?? error;
       } catch {}
-    const dataset: Dataset | null = outcome?.dataset
-      ? this.deps.datasets.get(outcome.dataset)
-      : null;
+    const current = outcome?.dataset ? this.deps.datasets.get(outcome.dataset) : null;
+    const dataset = current?.source?.run === id ? current : null;
     return {
       run,
       ref: run.spec.tags.datasetRef ?? "",
@@ -329,34 +340,40 @@ export class DatasetPulls {
           }
         : {}),
       pending: outcome?.pending ?? (error && run.state !== "succeeded" ? [error] : []),
-      usage: plan ? renderUsage(plan.version.usage, plan.directory, plan.paths) : [],
+      usage:
+        outcome?.dataset && !dataset
+          ? [`No current registration for ${outcome.dataset} from this Run. Check orbit data ls.`]
+          : plan
+            ? renderUsage(plan.version.usage, plan.directory, plan.paths)
+            : [],
     };
   }
 
-  private finish(run: Run): Promise<void> {
-    const current = this.finishing.get(run.id);
-    if (current) return current;
-    if (this.outcome(run.id)) return Promise.resolve();
-    const promise = this.register(run).finally(() => this.finishing.delete(run.id));
-    this.finishing.set(run.id, promise);
-    return promise;
-  }
-
-  private async register(run: Run): Promise<void> {
-    const outcome: { state: DatasetPullStatus["state"]; pending: string[]; dataset?: string } = {
+  private async register(run: Run): Promise<Outcome> {
+    const outcome: Outcome = {
       state: "failed",
       pending: [],
     };
     try {
       const plan = this.plan(run);
       if (!plan) throw new Error("The pull plan is missing; pull again.");
-      const file = join(this.deps.runs.dirs(run.id).output, "pull.json");
+      const file = join(this.deps.runs.recordDirs(run.id).output, "pull.json");
       if (!existsSync(file))
         throw new Error("The pull ended without a result; inspect its run log.");
       const result = PullResult.parse(JSON.parse(readFileSync(file, "utf8")));
+      checkDestination(plan.directory, result.destinationGuard);
+      for (const [id, entry] of Object.entries(result.resources))
+        if (entry.stamp) checkDownloadedFile(plan.paths[id] as string, entry.stamp);
       const existing = this.deps.datasets.get(plan.name);
-      if (existing && existing.path !== plan.directory)
+      if (existing && physicalPath(existing.path) !== physicalPath(plan.directory))
         throw new Error(`Dataset ${plan.name} now points to ${existing.path}; it was kept.`);
+      const source = existing?.source;
+      if (source) {
+        if (source.run === run.id) return { state: "pulled", dataset: plan.name, pending: [] };
+        const previous = source.run && this.deps.store.getRun(source.run);
+        if ((previous ? previous.createdAt : source.pulledAt) > run.createdAt)
+          throw new Error(`Dataset ${plan.name} was registered by a newer pull and was kept.`);
+      }
       // A direct source without a revision is known by the commit it resolved to.
       const resolved = Object.values(result.resources)[0]?.resolved;
       const version =
@@ -376,8 +393,8 @@ export class DatasetPulls {
       outcome.state = "pulled";
       outcome.dataset = plan.name;
     } catch (e) {
-      outcome.pending.push((e as Error).message);
+      outcome.pending.push(registrationError(this.deps.paths, e));
     }
-    if (!this.stopped) this.deps.store.addEvent(run.id, EVENT, JSON.stringify(outcome));
+    return outcome;
   }
 }

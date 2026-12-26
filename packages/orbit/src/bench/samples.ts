@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { ResolvedBinding, SamplePlan, type SemanticProfile } from "../contracts/index.ts";
+import { ResolvedBinding, type SamplePlan, type SemanticProfile } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 
 export function resolveBinding(
@@ -42,8 +42,7 @@ export function resolveBinding(
   return ResolvedBinding.parse({ ...content, digest: contentDigest(content) });
 }
 
-export function checkSamplePlan(input: SamplePlan): SamplePlan {
-  const plan = SamplePlan.parse(input);
+export function checkSamplePlan(plan: SamplePlan): SamplePlan {
   const seen = new Set<string>();
   for (const item of plan.items) {
     const { sampleId, ...content } = item;

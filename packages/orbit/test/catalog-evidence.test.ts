@@ -137,12 +137,17 @@ it("keeps a current listing's unknown capabilities instead of filling them from 
 
 it("uses only matching registration snapshots for Agent compatibility execution evidence", () => {
   const current = { ...benchmark, config: { version: "current" } };
-  const entry = catalogEntry(
-    current,
-    { ...listing, at, data: AdapterTasksResponse.parse({ tasks: [], capabilities: caps }) },
-    [],
-    [],
-  );
+  const entry = {
+    benchmark: current,
+    listing: {
+      ...listing,
+      at,
+      data: AdapterTasksResponse.parse({
+        tasks: [{ id: "a", supported: true, title: null, reason: null }],
+        capabilities: caps,
+      }),
+    },
+  };
   const definition = builtinRegistry().get("codex");
   if (!definition) throw new Error("missing built-in Codex definition");
   const profile = AuthProfile.parse({
@@ -156,7 +161,7 @@ it("uses only matching registration snapshots for Agent compatibility execution 
   const old = [job("other-setup", benchmark), job("unknown-setup", undefined)];
   const cell = (jobs: ReturnType<typeof job>[]) =>
     compatibility([definition], [entry], jobs, [profile]).rows[0]?.cells.codex;
-  expect(cell(old)).toEqual({ state: "allowed" });
+  expect(cell(old)).toEqual({ state: "allowed", eligibleTasks: 1, totalTasks: 1 });
   expect(cell([...old, job("matching", current)])).toMatchObject({
     state: "ran",
     job: "matching",

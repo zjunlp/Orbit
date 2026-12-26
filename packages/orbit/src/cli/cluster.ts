@@ -1,9 +1,9 @@
-import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import type { NodeStatus } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { formatDatasets, registerDataCatalog } from "./datasets.ts";
+import { resolveCliPath } from "./options.ts";
 
 function formatNodes(nodes: NodeStatus[]): string {
   if (nodes.length === 0) return "no servers (orbit node add <ssh-host>)";
@@ -41,7 +41,9 @@ export function registerCluster(
     });
   node
     .command("add")
-    .description("add an SSH server and prepare a private Orbit worker when Docker is available")
+    .description(
+      "prepare an SSH worker for scheduling by default, or monitor it with --observe-only",
+    )
     .argument("<host>", "host alias from the daemon user's SSH configuration")
     .option("--observe-only", "monitor without installing or starting a worker")
     .option("--json", "print JSON")
@@ -51,7 +53,9 @@ export function registerCluster(
     });
   node
     .command("rm")
-    .description("forget a worker node; its unfinished runs here are marked lost")
+    .description(
+      "forget the worker without stopping remote runs. Unfinished runs here may be marked lost",
+    )
     .argument("<name>")
     .action(async (name: string) => {
       await (await client()).nodeRemove(name);
@@ -78,7 +82,7 @@ export function registerCluster(
     .argument("<name>")
     .argument("<path>")
     .action(async (name: string, path: string) => {
-      const d = await (await client()).datasetPut({ name, path: resolve(path) });
+      const d = await (await client()).datasetPut({ name, path: resolveCliPath(path) });
       console.log(`${d.name} -> ${d.path}`);
     });
   data

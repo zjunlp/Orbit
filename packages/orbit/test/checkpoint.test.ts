@@ -1,12 +1,15 @@
 // Filesystem fixtures and explicit Docker fakes; real Docker is checked separately.
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -19,6 +22,8 @@ import * as docker from "../src/executor/docker.ts";
 import { resumeAgentCommand } from "../src/harness/index.ts";
 import { Redactor } from "../src/lib/redact.ts";
 import { capture, checkpointDir, restore, resumeSpec } from "../src/runs/checkpoint.ts";
+import { initializeRun, prepareRunOutput } from "../src/runs/submission.ts";
+import { Store } from "../src/store/index.ts";
 import { requireAgent } from "../test-support/agents.ts";
 
 vi.mock("../src/executor/docker.ts", async (original) => ({
@@ -31,7 +36,9 @@ vi.mock("../src/executor/docker.ts", async (original) => ({
 }));
 
 const roots: string[] = [];
+const stores: Store[] = [];
 afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   vi.clearAllMocks();
 });
@@ -64,12 +71,15 @@ function fixture() {
     endedAt: "2026-10-16T00:05:00Z",
   });
   const ctx = {
+    paths,
+    store: new Store(":memory:"),
     dirs: (id: string) => runDirs(paths, id),
     homeLabel: "fixture",
     mustGet: () => run,
     save: vi.fn(),
     redactor: () => new Redactor([]),
   };
+  stores.push(ctx.store);
   mkdirSync(ctx.dirs(run.id).output, { recursive: true });
   writeFileSync(join(ctx.dirs(run.id).output, "progress"), "preserved");
   mkdirSync(join(ctx.dirs(run.id).orbit, "phases"));
@@ -112,6 +122,8 @@ it("captures immutable output and native session, clears credentials and resets 
   const savedProgress = join(root, "orbit", "output", "progress");
   utimesSync(savedProgress, 946684800, 946684800);
   const next = Run.parse({ ...run, id: "next", checkpoint: null, spec: resumeSpec(run) });
+  mkdirSync(ctx.dirs(next.id).root);
+  initializeRun(ctx.dirs(next.id));
   await restore(ctx, run, next);
   expect(readFileSync(join(ctx.dirs(next.id).output, "progress"), "utf8")).toBe("preserved");
   expect(statSync(join(ctx.dirs(next.id).output, "progress")).mtimeMs).toBe(946684800000);
@@ -124,6 +136,23 @@ it("captures immutable output and native session, clears credentials and resets 
   expect(next.spec.group).toBeUndefined();
   expect(next.spec.agentBundle).toBeUndefined();
   expect(next.spec.agentBundleDigest).toBeUndefined();
+});
+
+it("keeps a checkpoint's read-only metrics available when preparing a resumed Run", async () => {
+  const { ctx, run } = fixture();
+  const metrics = ctx.dirs(run.id).metrics;
+  const sample = '{"step":1,"value":42}\n';
+  writeFileSync(metrics, sample);
+  chmodSync(metrics, 0o444);
+  await capture(ctx, run.id, "container");
+  const next = Run.parse({ ...run, id: "restored", checkpoint: null, spec: resumeSpec(run) });
+  const dirs = ctx.dirs(next.id);
+  mkdirSync(dirs.root);
+  initializeRun(dirs);
+  await restore(ctx, run, next);
+  prepareRunOutput(dirs);
+  expect(readFileSync(dirs.metrics, "utf8")).toBe(sample);
+  expect(statSync(dirs.metrics).mode & 0o777).toBe(0o444);
 });
 
 it("rejects oversized layers before copying or committing and leaves an explicit failure", async () => {
@@ -140,6 +169,129 @@ it("rejects oversized layers before copying or committing and leaves an explicit
   expect(() => resumeSpec(run)).toThrow("no usable checkpoint");
 });
 
+it.each(["inspection", "copy"])("preserves a pre-existing checkpoint before %s", async (phase) => {
+  const { ctx, run } = fixture();
+  const root = checkpointDir(ctx, run.id);
+  mkdirSync(root);
+  writeFileSync(join(root, "prior"), "retained");
+  if (phase === "inspection")
+    vi.mocked(docker.writableSize).mockRejectedValueOnce(new Error("offline"));
+  await capture(ctx, run.id, "container");
+  expect(readFileSync(join(root, "prior"), "utf8")).toBe("retained");
+  expect(run.checkpoint?.state).toBe("failed");
+  expect(docker.copyFromContainer).not.toHaveBeenCalled();
+  expect(docker.commitCheckpoint).not.toHaveBeenCalled();
+});
+
+it.each(["copy", "commit"])(
+  "does not publish or erase a checkpoint replaced during %s",
+  async (phase) => {
+    const { ctx, run } = fixture();
+    const root = checkpointDir(ctx, run.id);
+    const replace = () => {
+      renameSync(root, `${root}-original`);
+      mkdirSync(root);
+      writeFileSync(join(root, "prior"), "another directory");
+    };
+    if (phase === "copy") {
+      vi.mocked(docker.copyFromContainer).mockImplementationOnce(async () => {
+        replace();
+        return "copy failed";
+      });
+    } else {
+      vi.mocked(docker.commitCheckpoint).mockImplementationOnce(async () => {
+        replace();
+        return `sha256:${"b".repeat(64)}`;
+      });
+    }
+    await capture(ctx, run.id, "container");
+    expect(readFileSync(join(root, "prior"), "utf8")).toBe("another directory");
+    expect(run.checkpoint).toMatchObject({ state: "failed", imageId: null });
+    expect(docker.removeCheckpoint).toHaveBeenCalledTimes(phase === "commit" ? 1 : 0);
+  },
+);
+
+it.each(["orbit", "orbit/output", "orbit/agent"])(
+  "does not publish checkpoint files replaced during image creation in %s",
+  async (part) => {
+    const { ctx, run } = fixture();
+    const path = join(checkpointDir(ctx, run.id), part);
+    vi.mocked(docker.commitCheckpoint).mockImplementationOnce(async () => {
+      renameSync(path, `${path}-previous`);
+      mkdirSync(path);
+      return `sha256:${"a".repeat(64)}`;
+    });
+    await capture(ctx, run.id, "container");
+    expect(run.checkpoint).toMatchObject({ state: "failed", imageId: null });
+    expect(docker.removeCheckpoint).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not create a checkpoint on a replacement Run directory", async () => {
+  const { ctx, run } = fixture();
+  const { root } = ctx.dirs(run.id);
+  vi.mocked(docker.writableSize).mockImplementationOnce(async () => {
+    renameSync(root, `${root}-original`);
+    mkdirSync(root);
+    return 100;
+  });
+  await capture(ctx, run.id, "container");
+  expect(run.checkpoint).toMatchObject({ state: "failed", imageId: null });
+  expect(docker.copyFromContainer).not.toHaveBeenCalled();
+  expect(existsSync(checkpointDir(ctx, run.id))).toBe(false);
+});
+
+it("discards unpublished files and the new image after a SQLite rollback", async () => {
+  const { ctx, run } = fixture();
+  ctx.store.putRun(run);
+  ctx.store.db.exec(`CREATE TRIGGER no_checkpoint BEFORE UPDATE ON runs
+    WHEN json_extract(NEW.doc, '$.checkpoint.state') = 'ready'
+    BEGIN SELECT RAISE(ABORT, 'checkpoint publication rejected'); END`);
+  ctx.save.mockImplementation((current: Run) => ctx.store.putRun(current));
+  await capture(ctx, run.id, "container");
+  expect(ctx.store.getRun(run.id)?.checkpoint).toMatchObject({
+    state: "failed",
+    imageId: null,
+    reason: expect.stringContaining("publication rejected"),
+  });
+  expect(existsSync(checkpointDir(ctx, run.id))).toBe(false);
+  expect(docker.removeCheckpoint).toHaveBeenCalledExactlyOnceWith(
+    "orbit-checkpoint/source:saved",
+    `sha256:${"a".repeat(64)}`,
+  );
+});
+
+it("keeps a published checkpoint when an after-commit listener throws", async () => {
+  const { ctx, run } = fixture();
+  ctx.store.putRun(run);
+  ctx.save.mockImplementation((current: Run) => {
+    ctx.store.putRun(current);
+    ctx.store.afterCommit(() => {
+      throw new Error("fixture listener failed");
+    });
+  });
+  await expect(capture(ctx, run.id, "container")).rejects.toThrow("after-commit callback failed");
+  expect(ctx.store.getRun(run.id)?.checkpoint?.state).toBe("ready");
+  expect(existsSync(join(checkpointDir(ctx, run.id), "orbit/output/progress"))).toBe(true);
+  expect(docker.removeCheckpoint).not.toHaveBeenCalled();
+});
+
+it.each(["", "orbit", "orbit/output"])(
+  "refuses a redirected checkpoint directory %s",
+  async (part) => {
+    const { ctx, run } = fixture();
+    await capture(ctx, run.id, "container");
+    const target = join(checkpointDir(ctx, run.id), part);
+    renameSync(target, `${target}-original`);
+    symlinkSync(`${target}-original`, target);
+    const next = Run.parse({ ...run, id: "next", checkpoint: null, spec: resumeSpec(run) });
+    mkdirSync(ctx.dirs(next.id).root);
+    initializeRun(ctx.dirs(next.id));
+    await expect(restore(ctx, run, next)).rejects.toThrow(/directory|checkpoint/);
+    expect(existsSync(join(ctx.dirs(next.id).output, "progress"))).toBe(false);
+  },
+);
+
 it("does not charge checkpoint collection time to the continued command", async () => {
   const { ctx, run } = fixture();
   await capture(ctx, run.id, "container", 2);
@@ -153,6 +305,36 @@ it("rejects oversized mounted files before duplicating them", async () => {
   await capture(ctx, run.id, "container");
   expect(run.checkpoint).toMatchObject({ state: "failed", imageId: null });
   expect(docker.copyFromContainer).not.toHaveBeenCalled();
+  expect(docker.commitCheckpoint).not.toHaveBeenCalled();
+});
+
+it("refuses to copy a checkpoint when an optional path cannot be measured", async () => {
+  const { ctx, run } = fixture();
+  const dirs = ctx.dirs(run.id);
+  ctx.dirs = () => ({ ...dirs, diff: join(dirs.output, "progress", "not-a-directory") });
+  await capture(ctx, run.id, "container");
+  expect(run.checkpoint).toMatchObject({
+    state: "failed",
+    imageId: null,
+    sizeBytes: null,
+    reason: expect.stringContaining("measure"),
+  });
+  expect(docker.copyFromContainer).not.toHaveBeenCalled();
+  expect(docker.commitCheckpoint).not.toHaveBeenCalled();
+});
+
+it("does not report a missing staged checkpoint as a size limit violation", async () => {
+  const { ctx, run } = fixture();
+  vi.mocked(docker.copyFromContainer).mockImplementationOnce(async () => {
+    rmSync(checkpointDir(ctx, run.id), { recursive: true });
+    return null;
+  });
+  await capture(ctx, run.id, "container");
+  expect(run.checkpoint).toMatchObject({
+    state: "failed",
+    sizeBytes: null,
+    reason: expect.stringContaining("directory disappeared"),
+  });
   expect(docker.commitCheckpoint).not.toHaveBeenCalled();
 });
 

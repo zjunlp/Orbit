@@ -1,6 +1,6 @@
 // Real scheduler/SQLite; synthetic telemetry, lease cleanup and launch are explicit test doubles.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import * as pressure from "../src/resources/pressure.ts";
 import * as cleanupModule from "../src/runs/cleanup.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
+import { initializeRun } from "../src/runs/submission.ts";
 import { Store } from "../src/store/index.ts";
 
 vi.mock("../src/runs/cleanup.ts", async (original) => {
@@ -128,9 +129,44 @@ function queue(
     startedAt: null,
     endedAt: null,
   });
+  mkdirSync(f.runs.dirs(run.id).root, { recursive: true });
+  initializeRun(f.runs.dirs(run.id), { deferOutput: true });
   f.store.putRun(run);
   return run;
 }
+it("shows held runs in priority order but excludes them from the start estimate", async () => {
+  const f = fixture();
+  const auto = queue(f, "auto", 2);
+  const held = queue(f, "held", 2, 0, { priority: 1 });
+  f.store.putRun({ ...held, placement: { mode: "manual" }, reason: "held" });
+  expect((await f.runs.ledger()).queued).toEqual([
+    { runId: "held", reason: "held" },
+    { runId: "auto", reason: null },
+  ]);
+  expect((await f.runs.workerLoad()).queued).toBe(2);
+  expect((await f.internal.startCheck(auto.spec, true, [])).detail).toContain(
+    "1 run(s) already queued",
+  );
+});
+
+it("shows stopping Runs in the ledger without letting them claim queue capacity", async () => {
+  const f = fixture();
+  const older = queue(f, "stopping", 18, 600_000);
+  const next = queue(f, "next", 2);
+  f.store.putRun({
+    ...older,
+    queue: { protectedOn: "fixture", blockedBy: [] },
+    stopRequested: "cancel",
+  });
+  expect((await f.runs.ledger()).queued.map((q) => q.runId)).toEqual([older.id, next.id]);
+  expect(f.store.queueProtection("fixture", next)).toBeNull();
+  expect((await f.internal.startCheck(next.spec, true, [])).detail).toContain(
+    "1 run(s) already queued",
+  );
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith(next.id);
+});
+
 it("protects the capacity an older large request needs instead of repeatedly admitting smaller requests", async () => {
   const f = fixture();
   queue(f, "older", 18, 600_000);
@@ -140,6 +176,25 @@ it("protects the capacity an older large request needs instead of repeatedly adm
   expect(f.runs.get("younger")?.state).toBe("queued");
   expect(f.store.activeLeases()).toHaveLength(2);
 });
+
+it("writes capacity protection only when the reason or claim changes", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockRestore();
+  queue(f, "owner", 18, 600_000);
+  queue(f, "tail", 2);
+  const waiting = (id: string) => f.store.eventsPage(id, { kind: "waiting", limit: 10 });
+  for (const [i, error] of [null, "unavailable", null].entries()) {
+    f.resources.gpuError = error;
+    await f.runs.tick();
+    await f.runs.tick();
+    expect(f.runs.get("owner")?.queue?.protectedOn).toBe(error ? undefined : "fixture");
+    expect(f.runs.get("tail")?.queue?.blockedBy[0]?.runId).toBe(error ? undefined : "owner");
+    expect(waiting("owner")).toHaveLength(i + 1);
+    expect(waiting("tail")).toHaveLength(i + 1);
+  }
+  expect(f.launch).not.toHaveBeenCalled();
+});
+
 it("still backfills before the waiting grace", async () => {
   const f = fixture();
   queue(f, "older", 18, 1000);
@@ -532,7 +587,7 @@ it.each(["startup", "docker", "cpu", "memory"])(
     const leases = vi.spyOn(f.store, "activeLeases");
     await f.runs.tick();
     expect(f.launch).toHaveBeenCalledExactlyOnceWith("holder");
-    expect(f.store.queuedRuns()).toHaveLength(512);
+    expect([...f.store.queuedRuns()]).toHaveLength(512);
     expect(lists.mock.calls.length).toBeLessThan(20);
     expect(leases.mock.calls.length).toBeLessThan(10);
     const lookups = vi.spyOn(f.store, "getRun");
@@ -540,6 +595,155 @@ it.each(["startup", "docker", "cpu", "memory"])(
     expect(lookups.mock.calls.length).toBeLessThan(20);
   },
 );
+
+it("skips unchanged mature rejections while the live queue head still protects capacity", async () => {
+  const f = fixture(4, ":memory:");
+  f.resources.cpu.count = 2;
+  const resources = { gpus: 0, cpus: 1, memGB: 1 };
+  queue(f, "head", 0, 800_000, { resources });
+  queue(f, "next", 0, 700_000, { resources });
+  for (let i = 0; i < 64; i++) queue(f, `tail-${i}`, 0, 600_000, { resources });
+  await f.runs.tick();
+  const head = f.runs.get("head");
+  if (!head?.queue?.protectedOn) throw new Error("missing queue protection");
+  const reads = vi.spyOn(f.store, "getRun");
+  await f.runs.tick();
+  expect(reads.mock.calls.filter(([id]) => id !== "head")).toHaveLength(0);
+
+  vi.mocked(f.internal.localBlocker).mockImplementation(async (spec) => {
+    if (spec.name === "next")
+      f.store.putRun({ ...head, placement: { mode: "manual" }, queue: undefined, reason: "held" });
+    return null;
+  });
+  await f.runs.tick();
+  expect(f.runs.get("next")?.queue?.protectedOn).toBe("fixture");
+  expect(f.launch).not.toHaveBeenCalled();
+});
+
+it("skips mature local rejections without leases and starts the head when external load clears", async () => {
+  const f = fixture(4, ":memory:");
+  for (const lease of f.store.activeLeases())
+    f.store.putLease({ ...lease, state: "released", releasedAt: new Date().toISOString() });
+  f.resources.cpu.count = 2;
+  f.resources.cpu.busy = 2;
+  const resources = { gpus: 0, cpus: 2, memGB: 1 };
+  queue(f, "head", 0, 800_000, { resources });
+  queue(f, "next", 0, 700_000, { resources });
+  await f.runs.tick();
+  expect(f.runs.get("head")?.reason).toMatch(/waiting for CPUs/);
+  const reads = vi.spyOn(f.store, "getRun");
+  await f.runs.tick();
+  expect(reads).not.toHaveBeenCalledWith("next");
+  f.resources.cpu.busy = 0;
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("head");
+  expect(f.runs.get("next")?.queue?.protectedOn).toBe("fixture");
+});
+
+it("bounds admission reads for unavailable hardware and an absent worker", async () => {
+  const f = fixture(4, ":memory:");
+  vi.mocked(f.internal.localBlocker).mockRestore();
+  f.resources.gpuError = "offline";
+  const requests = [
+    { gpus: 1 },
+    { gpus: 0, devices: [{ class: "kvm", count: 1 }] },
+    { gpus: 0, node: "worker" },
+  ];
+  f.store.tx(() => {
+    for (let i = 0; i < 300; i++)
+      queue(f, `waiting-${i}`, 0, 1000, {
+        resources: { cpus: 1, memGB: 1, ...requests[i % requests.length] },
+      });
+  });
+  const leases = vi.spyOn(f.store, "activeLeases");
+  await f.runs.tick();
+  expect(f.runs.get("waiting-0")?.reason).toContain("GPUs requested but unavailable");
+  expect(f.runs.get("waiting-1")?.reason).toContain("kvm device");
+  expect(f.runs.get("waiting-2")?.reason).toBe("worker: not available for execution");
+  const reads = vi.spyOn(f.store, "getRun");
+  const writes = vi.spyOn(f.store, "putRun");
+  await f.runs.tick();
+  expect(leases.mock.calls.length).toBeLessThan(10);
+  expect(reads.mock.calls.length).toBeLessThan(20);
+  expect(writes).not.toHaveBeenCalled();
+  expect(f.launch).not.toHaveBeenCalled();
+});
+
+it("admits independent CPU work and retries a rejected GPU request on the next pass", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockRestore();
+  f.resources.gpuError = "offline";
+  queue(f, "gpu", 2, 1000);
+  queue(f, "cpu", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("cpu");
+  expect(f.runs.get("gpu")?.lease).toBeNull();
+  f.resources.gpuError = null;
+  await f.runs.tick();
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["cpu", "gpu"]);
+  expect(f.runs.get("gpu")?.lease?.gpuIds).toEqual(["GPU-a"]);
+});
+
+it("rechecks a worker pin after the worker returns and preserves cancellation while waiting", async () => {
+  const f = fixture();
+  vi.mocked(f.internal.localBlocker).mockRestore();
+  const resources = { node: "worker", gpus: 0, cpus: 1, memGB: 1 };
+  queue(f, "cancel", 0, 1000, { resources });
+  queue(f, "next", 0, 0, { resources });
+  await f.runs.tick();
+  await f.runs.cancel("cancel");
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({
+    nodes: () => [
+      {
+        name: "worker",
+        online: true,
+        resources: f.resources,
+        leases: [],
+        profiles: [],
+        datasets: [],
+      },
+    ],
+    dispatch,
+    cancel: async () => {},
+  });
+  await f.runs.tick();
+  expect(f.runs.get("next")).toMatchObject({ state: "starting", remote: true, node: "worker" });
+  expect(f.runs.get("cancel")?.state).toBe("cancelled");
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(f.launch).not.toHaveBeenCalled();
+});
+
+it("allows cancellation and placement changes while decoding a single ordered queue", async () => {
+  const f = fixture(1, ":memory:");
+  const holders = f.store.activeLeases().map((lease) => lease.runId);
+  const resources = { gpus: 0, cpus: 1, memGB: 1 };
+  const head = queue(f, "head", 0, 0, { resources, priority: 3 });
+  const held = queue(f, "held", 0, 0, { resources, priority: 2 });
+  const next = queue(f, "next", 0, 0, { resources, priority: 1 });
+  f.store.tx(() => {
+    for (let i = 0; i < 256; i++)
+      f.store.putRun({ ...next, id: `tail-${i}`, spec: { ...next.spec, priority: 0 } });
+  });
+  const tick = f.runs.tick();
+  expect(f.probe).not.toHaveBeenCalled();
+  const cancellation = f.runs.cancel(head.id);
+  f.store.tx(() => {
+    f.store.putRun({ ...held, placement: { mode: "manual" } });
+    queue(f, "later", 0, 0, { resources, priority: 4 });
+  });
+  const [cancelled] = await Promise.all([cancellation, tick]);
+  expect(cancelled).toMatchObject({ state: "cancelled", cleanup: "done", lease: null });
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith(next.id);
+  expect(f.runs.get(held.id)).toMatchObject({ state: "queued", lease: null });
+  expect(f.runs.get("later")).toMatchObject({ state: "queued", lease: null });
+  expect(
+    f.store
+      .activeLeases()
+      .map((lease) => lease.runId)
+      .sort(),
+  ).toEqual([...holders, next.id].sort());
+});
 
 it("offers a slot freed during a long scan to the priority head before the tail", async () => {
   const f = fixture(1, ":memory:");
@@ -645,6 +849,92 @@ it("honors worker startup limits and unreported dispatches across scheduling pas
   expect(check.detail).toContain("at most 1 start at once");
 });
 
+async function occupiedWorker() {
+  const f = fixture(4, ":memory:");
+  const worker = {
+    name: "worker",
+    resources: {
+      ...structuredClone(f.resources),
+      admission: { starting: 0, maxStarting: 1, reason: null },
+    },
+    leases: [],
+    profiles: [],
+    datasets: [],
+    online: true,
+  };
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({ nodes: () => [worker], dispatch, cancel: async () => {} });
+  vi.mocked(f.internal.localBlocker).mockResolvedValue("remote only");
+  const spec = { resources: { gpus: 0, cpus: 1, memGB: 1, node: worker.name } };
+  queue(f, "preparing", 0, 2000, spec);
+  await f.runs.tick();
+  const pending = f.runs.get("preparing");
+  if (!pending?.remote || !pending.lease) throw new Error("missing worker placement");
+  return { ...f, spec, worker, pending, dispatch };
+}
+
+it("reads unchanged remote leases once per pass and skips local winners", async () => {
+  const f = await occupiedWorker();
+  const mirrors = vi.spyOn(f.store, "activeRemoteLeases");
+  vi.mocked(f.internal.localBlocker).mockResolvedValueOnce(null);
+  queue(f, "local", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("local");
+  expect(mirrors).not.toHaveBeenCalled();
+  for (let i = 0; i < 80; i++) queue(f, `remote-${i}`, 0, 0, f.spec);
+  await f.runs.tick();
+  await f.runs.tick();
+  expect(mirrors).toHaveBeenCalledTimes(2);
+  expect(f.runs.get("remote-79")?.reason).toContain("at most 1 start at once");
+  expect(f.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("refreshes a busy worker's mirror when an earlier startup finishes within a pass", async () => {
+  const f = await occupiedWorker();
+  queue(f, "before", 0, 1000, f.spec);
+  queue(f, "after", 0, 0, f.spec);
+  vi.mocked(f.internal.localBlocker).mockImplementation(async (spec) => {
+    if (spec.name === "after") f.store.putRun({ ...f.pending, state: "running" });
+    return "remote only";
+  });
+  await f.runs.tick();
+  expect(f.runs.get("before")?.reason).toContain("at most 1 start at once");
+  expect(f.runs.get("after")).toMatchObject({ state: "starting", node: "worker" });
+  expect(f.dispatch).toHaveBeenCalledTimes(2);
+});
+
+it("checks newly reserved worker capacity before dispatch even without a new heartbeat", async () => {
+  const f = await occupiedWorker();
+  f.worker.resources.admission.maxStarting = 2;
+  const runId = "unreported";
+  if (!f.pending.lease) throw new Error("missing fixture lease");
+  f.store.putRun({
+    ...f.pending,
+    id: runId,
+    lease: { ...f.pending.lease, id: `lease-${runId}`, runId },
+  });
+  queue(f, "before", 0, 1000, {
+    resources: { ...f.spec.resources, cpus: f.worker.resources.cpu.count },
+  });
+  queue(f, "after", 0, 0, f.spec);
+  vi.mocked(f.internal.localBlocker).mockImplementation(async (spec) => {
+    if (spec.name === "after")
+      f.store.putSync({
+        runId,
+        node: f.worker.name,
+        eventSeq: 0,
+        confirmed: false,
+        cancel: false,
+        done: false,
+      });
+    return "remote only";
+  });
+  await f.runs.tick();
+  expect(f.runs.get("before")?.reason).toContain("waiting for CPUs");
+  expect(f.runs.get("after")?.reason).toContain("at most 2 start at once");
+  expect(f.dispatch).toHaveBeenCalledTimes(1);
+});
+
 it("updates startup capacity from current local state even when hardware telemetry is cached", async () => {
   const f = fixture(1);
   expect((await f.runs.resources()).admission).toMatchObject({
@@ -698,6 +988,13 @@ it("places on another worker while the first prepares environments, without coun
 });
 
 it.each([
+  {
+    kind: "GPU availability",
+    change: (r: NodeResources) => {
+      r.gpuError = "temporarily unavailable";
+    },
+    reason: "GPUs requested but unavailable",
+  },
   {
     kind: "GPU memory",
     change: (r: NodeResources) => {
@@ -982,7 +1279,7 @@ it("applies a live Docker cap, retains cleanup holders and admits process contro
     activeDockerRuns: 20,
     maxConcurrentDockerRuns: 20,
   });
-  const waiting = f.store.queuedRuns();
+  const waiting = [...f.store.queuedRuns()];
   expect(waiting).toHaveLength(21);
   expect(waiting[0]?.reason).toMatch(/Docker concurrency/);
   expect(f.runs.events(waiting[0]?.id ?? "")).toContainEqual(
@@ -997,7 +1294,7 @@ it("applies a live Docker cap, retains cleanup holders and admits process contro
   vi.mocked(cleanupModule.retryCleanup).mockResolvedValue();
   f.store.putRun({ ...holder, state: "failed", cleanup: "failed" });
   await f.runs.tick();
-  expect(f.store.queuedRuns()).toHaveLength(21);
+  expect([...f.store.queuedRuns()]).toHaveLength(21);
   queue(f, "controller", 0, 1000, {
     backend: "process",
     image: undefined,
@@ -1009,13 +1306,13 @@ it("applies a live Docker cap, retains cleanup holders and admits process contro
   writeConfig(f.paths.config, { maxConcurrentDockerRuns: 40 });
   await f.runs.tick();
   expect((await f.runs.resources()).admission?.activeDockerRuns).toBe(40);
-  expect(f.store.queuedRuns()).toHaveLength(1);
+  expect([...f.store.queuedRuns()]).toHaveLength(1);
   const lease = f.store.activeLeases().find((l) => l.runId === holder.id);
   if (!lease) throw new Error("missing fixture lease");
   f.store.putLease({ ...lease, state: "released", releasedAt: new Date().toISOString() });
   f.store.putRun({ ...holder, state: "failed", cleanup: "done" });
   await f.runs.tick();
-  expect(f.store.queuedRuns()).toHaveLength(0);
+  expect([...f.store.queuedRuns()]).toHaveLength(0);
   expect((await f.runs.resources()).admission?.activeDockerRuns).toBe(40);
 });
 
@@ -1098,7 +1395,7 @@ it.each(["fifo", "caas-adapted", "feedback-first", "lookahead"])(
       maxStarting: 6,
       adaptive: { limit: 2, last: { from: 3, to: 2, waiting: 2, reason: "inference-queue" } },
     });
-    expect(f.store.queuedRuns()).toHaveLength(3);
+    expect([...f.store.queuedRuns()]).toHaveLength(3);
     expect(f.launch).toHaveBeenCalledTimes(3);
     writeConfig(f.paths.config, { maxConcurrentDockerRuns: 1 });
     await f.runs.tick();
@@ -1119,7 +1416,7 @@ it("keeps an active Docker window across an empty queue and counts a leased star
   const f = withPolicy("fifo", 3);
   queue(f, "starting", 0, 1000, hinted("first", 1));
   await f.runs.tick();
-  expect(f.store.queuedRuns()).toHaveLength(0);
+  expect([...f.store.queuedRuns()]).toHaveLength(0);
   await f.runs.tick();
   f.runs.observeEvaluation?.("starting", false);
   queue(f, "queued", 0, 0, hinted("second", 1));

@@ -1,11 +1,19 @@
-import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import type { PreparationPreview, PreparationRecipe } from "../contracts/index.ts";
+import {
+  BenchIdentity,
+  PreparationInput,
+  type PreparationPreview,
+  type PreparationRecipe,
+} from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
-import { kv } from "./options.ts";
+import { registrationStatus } from "./format.ts";
+import { checkInput, kv, optionPath } from "./options.ts";
 
 export function formatRecipe(recipe: PreparationRecipe): string {
+  const requiresFile = recipe.fields.some((f) => f.id === "registration" && f.required);
+  const prepare = `orbit bench prepare ${recipe.id}`;
+  const registration = "--registration-file /absolute/benchmark.json";
   return [
     recipe.name,
     recipe.description,
@@ -30,12 +38,15 @@ export function formatRecipe(recipe: PreparationRecipe): string {
               : []),
           ]
         : []),
-      `  Reuse: --reuse ${r.id}=/absolute/path`,
+      ...(requiresFile ? [] : [`  Reuse: --reuse ${r.id}=/absolute/path`]),
     ]),
-    ...recipe.fields.map((f) => `\n--set ${f.id}=VALUE: ${f.label}\n  ${f.help}`),
+    ...recipe.fields
+      .filter((f) => f.id !== "registration")
+      .map((f) => `\n--set ${f.id}=VALUE: ${f.label}\n  ${f.help}`),
     `\nSteps:\n${[...new Set(recipe.steps)].map((s) => `  ${s}`).join("\n")}`,
-    `\nPrepare: orbit bench prepare ${recipe.id}`,
-    "Import an existing definition: --registration-file /absolute/benchmark.json",
+    ...(requiresFile
+      ? [`\nImport: ${prepare} ${registration}`]
+      : [`\nPrepare: ${prepare}`, `Import an existing definition: ${registration}`]),
     "Importing a complete definition skips resource downloads and preparation commands.",
     "Paths refer to the daemon's machine; credentials are passed by environment variable name only.",
   ].join("\n");
@@ -76,6 +87,8 @@ export function registerPreparation(
     )
     .option("--json", "print JSON")
     .action(async (family: string | undefined, o: { json?: boolean; guide?: boolean }) => {
+      if (family !== undefined)
+        checkInput(BenchIdentity.shape.id, family, "bench resources family");
       if (o.guide) {
         if (!family)
           throw new Error("Specify a benchmark family: orbit bench resources <family> --guide");
@@ -105,7 +118,9 @@ export function registerPreparation(
     .option("--plan", "preview resource reuse, missing settings and checks without starting a Run")
     .option("--integration <id>", "select a catalog integration within the family")
     .option("--name <name>", "registration name (single-suite recipes)")
-    .option("--directory <path>", "persistent resource directory on the daemon's machine")
+    .option("--directory <path>", "persistent resource directory on the daemon's machine", (v) =>
+      optionPath("--directory", v),
+    )
     .option(
       "--reuse <RESOURCE=PATH>",
       "reuse existing resources without changing them",
@@ -127,6 +142,7 @@ export function registerPreparation(
     .option(
       "--registration-file <path>",
       "import an existing benchmark definition after validation",
+      (v) => optionPath("--registration-file", v),
     )
     .option(
       "--proxy <url>",
@@ -154,20 +170,30 @@ export function registerPreparation(
           json?: boolean;
         },
       ) => {
-        const api = await client();
+        const { registration, ...values } = kv(o.set, "--set");
         const body = {
           integration: o.integration,
           name: o.name,
-          directory: o.directory ? resolve(o.directory) : undefined,
+          directory: o.directory,
           reuse: Object.fromEntries(
-            Object.entries(kv(o.reuse, "--reuse")).map(([key, path]) => [key, resolve(path)]),
+            Object.entries(kv(o.reuse, "--reuse")).map(([key, path]) => [
+              key,
+              optionPath("--reuse", path),
+            ]),
           ),
-          values: kv(o.set, "--set"),
+          values,
           authorized: o.authorized,
-          registrationFile: o.registrationFile ? resolve(o.registrationFile) : undefined,
+          registrationFile:
+            o.registrationFile ??
+            (registration === undefined
+              ? undefined
+              : optionPath("--set registration", registration)),
           proxy: o.proxy,
           tokenEnv: o.tokenEnv,
         };
+        checkInput(BenchIdentity.shape.id, family, "bench prepare family");
+        checkInput(PreparationInput, body, "bench prepare");
+        const api = await client();
         if (o.plan) {
           const preview = await api.benchPreparePlan(family, body);
           print(o.json, preview, () => formatPreview(preview));
@@ -190,7 +216,7 @@ export function registerPreparation(
       const status = await (await client()).benchPreparation(id);
       print(o.json, status, () =>
         [
-          status.state,
+          registrationStatus(status),
           ...status.registrations.map((n) => `Registered: ${n}`),
           ...Object.entries(status.sourceRevisions ?? {}).map(
             ([id, commit]) => `Source ${id}: ${commit}`,

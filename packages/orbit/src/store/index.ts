@@ -1,26 +1,62 @@
-import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
+  AdmissionRun,
   BenchJob,
+  type BenchJobCursor,
   type BenchJobFilter,
+  BenchJobHeader,
+  BenchJobMethods,
+  type BenchJobSummaryList,
   type BenchReport,
   BenchReport as BenchReportSchema,
+  BenchReportVersion,
   type FolderStat,
+  GroupRun,
   Lease,
+  Ledger,
   type MethodSummary,
+  ReportRun,
   Run,
+  RunCompletion,
   RunEvent,
+  type RunEventQuery,
+  type RunEvents,
   type RunFilter,
   Trial,
 } from "../contracts/index.ts";
 import { aggregate, resolveMetrics, taskMeans } from "../contracts/metrics.ts";
 import { IdCollision } from "../lib/creation.ts";
-import { nowIso } from "../lib/ids.ts";
+import { DaemonStartupError, NotFoundError } from "../lib/errors.ts";
+import { BENCHMARK_PREPARATION_GROUP, DATASET_PULL_GROUP, nowIso } from "../lib/ids.ts";
+import { migrationBackup, prepareDatabase } from "./database-files.ts";
 
 // Negate priority so ordering and the "before this run" tuple use the same ascending key.
 const QUEUE_ORDER = "-COALESCE(json_extract(doc, '$.spec.priority'), 0), created_at, id";
+// Held and stopping Runs remain visible to users but cannot delay admission.
+const QUEUE_CANDIDATE = `json_extract(doc, '$.placement.mode') IS NOT 'manual'
+  AND json_extract(doc, '$.stopRequested') IS NULL`;
+const QUEUE_PROTECTION = `state = 'queued' AND ${QUEUE_CANDIDATE}
+  AND json_extract(doc, '$.queue.protectedOn') = ?`;
+const REPORT_VERSION_LIMIT = 256;
+const SIZE_SCAN_BATCH = 512;
+const RemoteLease = Run.pick({ id: true, node: true, state: true, lease: true });
+// One maximum-size list page. Large metric sets remain readable but are not retained.
+const JOB_SUMMARY_LIMIT = 1000;
+const JOB_SUMMARY_MAX_CHARS = 16 * 1024;
+const TRIAL_PLAN_LIMIT = 16;
+const TRIAL_PLAN_CHARS = 4 * 1024 ** 2;
+type TrialPlan = { job: BenchJob; chars: number };
+type JobSummary = BenchJobSummaryList["jobs"][number];
+
+// Local writers keep their lease until cleanup is confirmed, including after a failed cleanup.
+const ACTIVE_OR_LEASED = `(state IN ('queued','starting','running') OR id IN (
+  SELECT run_id FROM leases WHERE state = 'active'
+))`;
+
+// Keep the scheduler's retry query and the partial index predicate identical.
+const PENDING_CLEANUP = `state IN ('succeeded','failed','cancelled','lost')
+  AND json_extract(doc, '$.cleanup') != 'done'
+  AND COALESCE(json_extract(doc, '$.remote'), 0) = 0`;
 
 const MIGRATIONS = [
   `CREATE TABLE runs (
@@ -162,6 +198,22 @@ const MIGRATIONS = [
        AND NOT EXISTS (SELECT 1 FROM trials WHERE job_id = bench_jobs.id AND state != 'done');
    CREATE INDEX IF NOT EXISTS bench_reports_due ON bench_jobs(id)
      WHERE json_type(doc, '$.reportDue') = 'object';`,
+  `CREATE TABLE IF NOT EXISTS storage_root (
+     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+     path TEXT NOT NULL
+   );`,
+  // Older releases labelled Docker resources with the spelling of ORBIT_HOME at launch.
+  `ALTER TABLE storage_root ADD COLUMN state_path TEXT;
+   ALTER TABLE storage_root ADD COLUMN owner_path TEXT;
+   CREATE INDEX IF NOT EXISTS runs_pending_cleanup ON runs(state) WHERE ${PENDING_CLEANUP};`,
+  `CREATE INDEX IF NOT EXISTS events_lifecycle ON events(run_id, seq)
+   WHERE kind <> 'resource_sample';`,
+  // Equality terms let SQLite match a bound group name to the registration index.
+  `CREATE INDEX IF NOT EXISTS runs_dispatch ON runs(state, ${QUEUE_ORDER})
+   WHERE state = 'queued' AND ${QUEUE_CANDIDATE};
+   CREATE INDEX IF NOT EXISTS runs_registration ON runs(grp, created_at, id)
+   WHERE state = 'succeeded'
+     AND (grp = '${DATASET_PULL_GROUP}' OR grp = '${BENCHMARK_PREPARATION_GROUP}');`,
 ];
 
 /** Mirroring progress of a run placed on another node (primary only). */
@@ -182,26 +234,95 @@ const FOLDER = "COALESCE(json_extract(doc, '$.folder'), '')";
 /** `folder` or inside it, as SQL on `FOLDER` with two parameters. */
 const IN_FOLDER = `(${FOLDER} = ? OR substr(${FOLDER}, 1, length(?) + 1) = ? || '/')`;
 
+export interface StorageHistory {
+  path: string | null;
+  statePath: string | null;
+  ownerPath: string | null;
+  leased: boolean;
+  runs: boolean;
+  jobs: boolean;
+  storageRunIds: Iterable<string>;
+  openJobIds: Iterable<string>;
+}
+
+type CheckStorage = (history: StorageHistory, startingUpgrade: boolean) => void;
+
+function* ids(db: DatabaseSync, sql: string) {
+  for (const row of db.prepare(sql).iterate()) yield row.id as string;
+}
+
+/** Local outputs take priority. A remote-only primary still stores logs, metrics and solve files. */
+function* storageRunIds(db: DatabaseSync) {
+  let local = false;
+  for (const id of ids(
+    db,
+    `SELECT id FROM runs WHERE COALESCE(json_extract(doc, '$.remote'), 0) = 0 ORDER BY created_at DESC`,
+  )) {
+    local = true;
+    yield id;
+  }
+  if (!local) yield* ids(db, "SELECT id FROM runs ORDER BY created_at DESC");
+}
+
+function jobFromRow(row: Record<string, unknown>): BenchJob {
+  return BenchJob.parse(JSON.parse(row.doc as string));
+}
+
 /** Typed access to the local sqlite database. Only the daemon opens it. */
 export class Store {
-  readonly db: DatabaseSync;
+  private readonly connection: DatabaseSync;
+  private readonly statements = new Map<string, StatementSync>();
+  private remoteWrites = 0;
   readonly migrationBackup: string | null;
   private readonly commits: (() => void)[][] = [];
+  private readonly versionSummaries = new Map<string, BenchReportVersion>();
+  private readonly jobViews?: {
+    summaries: Map<string, { text: string; pending: number }>;
+    plans: Map<string, TrialPlan>;
+  };
 
-  constructor(file: string, options?: { readOnly: true }) {
+  get db(): DatabaseSync {
+    // SQLITE_FULL can roll back every savepoint. A caught inner error must not turn
+    // the rest of the outer transaction into independent autocommit writes.
+    if (this.commits.length && !this.connection.isTransaction)
+      throw new Error("SQLite aborted the current transaction");
+    return this.connection;
+  }
+
+  /** Fixed SQL only. Never retain a user-sized query or share an iterator between callers. */
+  private fixed(sql: string): Pick<StatementSync, "get" | "all" | "run" | "setReturnArrays"> {
+    const db = this.db; // Check for automatic rollback even on a cache hit.
+    let statement = this.statements.get(sql);
+    if (!statement) {
+      statement = db.prepare(sql);
+      this.statements.set(sql, statement);
+    }
+    return statement;
+  }
+
+  /** Local writes and commits from other connections. Comparable only within this connection. */
+  readVersion(): string {
+    const row = this.fixed(
+      "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version",
+    ).get();
+    if (!row) throw new Error("SQLite did not return a data version");
+    return `${row.writes}:${row.external}`;
+  }
+
+  constructor(
+    file: string,
+    options?:
+      | { readOnly: true }
+      | { readOnly?: false; checkStorage: CheckStorage; beforeCreate?: () => void },
+  ) {
     if (options?.readOnly) {
-      this.db = new DatabaseSync(file, { readOnly: true });
+      this.connection = new DatabaseSync(file, { readOnly: true });
       this.migrationBackup = null;
       return;
     }
-    if (file !== ":memory:") {
-      try {
-        closeSync(openSync(file, "wx", 0o600));
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      }
-    }
-    this.db = new DatabaseSync(file);
+    this.jobViews = { summaries: new Map(), plans: new Map() };
+    if (file !== ":memory:") prepareDatabase(file, options?.beforeCreate);
+    this.connection = new DatabaseSync(file);
     try {
       this.db.function("orbit_contains", { deterministic: true }, (text, query) =>
         Number(
@@ -210,8 +331,12 @@ export class Store {
             text.toLowerCase().includes(query.toLowerCase()),
         ),
       );
+      this.db.function(
+        "orbit_cached_pending",
+        (id) => this.jobViews?.summaries.get(id as string)?.pending ?? null,
+      );
       this.db.exec("PRAGMA busy_timeout = 5000;");
-      this.migrationBackup = this.migrate(file);
+      this.migrationBackup = this.migrate(file, options?.checkStorage);
       this.db.exec("PRAGMA journal_mode = WAL;");
       // Writes are synchronous on the event loop: an fsync per commit on a busy disk stalls the
       // daemon. WAL stays consistent under NORMAL; a power loss can drop only the latest commits.
@@ -222,49 +347,38 @@ export class Store {
     }
   }
 
-  private migrate(file: string): string | null {
+  private migrate(file: string, checkStorage?: CheckStorage): string | null {
     const row = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
     if (row.user_version > MIGRATIONS.length)
-      throw new Error(`database version ${row.user_version} is newer than supported; update Orbit`);
+      throw new DaemonStartupError(
+        `database version ${row.user_version} is newer than supported; update Orbit`,
+      );
+    if (
+      row.user_version < 0 ||
+      (row.user_version === 0 && this.db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get())
+    )
+      throw new DaemonStartupError(
+        `Unrecognized database at ${file}. Preserve the files and check ORBIT_HOME before starting Orbit.`,
+      );
+    // An absent data mount must not force a schema upgrade or a backup.
+    if (row.user_version > 0 && checkStorage)
+      checkStorage(this.storageHistory(row.user_version), row.user_version < MIGRATIONS.length);
     if (row.user_version === MIGRATIONS.length) return null;
-    let backup: string | null = null;
-    if (row.user_version > 0 && file !== ":memory:") {
-      const directory = `${file}.backups`;
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      chmodSync(directory, 0o700);
-      // One backup per source version: a retried failed migration replaces it, never piles up copies.
-      backup = join(directory, `v${row.user_version}.sqlite`);
-      const partial = `${backup}.${randomUUID()}.partial`;
-      try {
-        // SQLite's snapshot includes committed WAL pages; copying the main file does not.
-        this.db.prepare("VACUUM INTO ?").run(partial);
-        chmodSync(partial, 0o600);
-        const restored = new DatabaseSync(partial, { readOnly: true });
-        try {
-          const integrity = restored.prepare("PRAGMA integrity_check").all();
-          if (
-            integrity.length !== 1 ||
-            integrity[0]?.integrity_check !== "ok" ||
-            restored.prepare("PRAGMA user_version").get()?.user_version !== row.user_version
-          )
-            throw new Error("migration backup failed restore validation");
-        } finally {
-          restored.close();
-        }
-        renameSync(partial, backup);
-      } finally {
-        rmSync(partial, { force: true });
-      }
-    }
+    const backup =
+      row.user_version > 0 && file !== ":memory:"
+        ? migrationBackup(this.db, file, row.user_version)
+        : null;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (let v = row.user_version; v < MIGRATIONS.length; v++) {
         this.db.exec(MIGRATIONS[v] as string);
         this.db.exec(`PRAGMA user_version = ${v + 1}`);
       }
+      // Backing up and upgrading a large history can outlive the original disk mount.
+      if (backup && checkStorage) checkStorage(this.storageHistory(MIGRATIONS.length), false);
       this.db.exec("COMMIT");
     } catch (e) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw e;
     }
     return backup;
@@ -272,6 +386,49 @@ export class Store {
 
   close(): void {
     this.db.close();
+    this.statements.clear();
+    if (this.jobViews) {
+      this.jobViews.summaries.clear();
+      this.jobViews.plans.clear();
+    }
+  }
+
+  /** Jobs first appeared in v2. Older databases have no recorded root before v17. */
+  private storageHistory(version: number): StorageHistory {
+    const db = this.db;
+    const root =
+      version >= 17 ? db.prepare("SELECT * FROM storage_root WHERE singleton = 1").get() : null;
+    return {
+      path: typeof root?.path === "string" ? root.path : null,
+      statePath: typeof root?.state_path === "string" ? root.state_path : null,
+      ownerPath: typeof root?.owner_path === "string" ? root.owner_path : null,
+      leased: !!db.prepare("SELECT 1 FROM leases WHERE state = 'active' LIMIT 1").get(),
+      runs: !!db.prepare("SELECT 1 FROM runs LIMIT 1").get(),
+      jobs: version >= 2 && !!db.prepare("SELECT 1 FROM bench_jobs LIMIT 1").get(),
+      storageRunIds: storageRunIds(db),
+      openJobIds:
+        version >= 2
+          ? ids(db, "SELECT DISTINCT job_id AS id FROM trials WHERE state != 'done'")
+          : [],
+    };
+  }
+
+  recordStorageRoot(path: string, statePath: string, ownerPath: string): void {
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO storage_root(singleton, path, state_path, owner_path) VALUES (1, ?, ?, ?)",
+      )
+      .run(path, statePath, ownerPath);
+  }
+
+  /** Match the startup guard without scanning any Run or Trial documents. */
+  boundData(): string | null {
+    const row = this.db
+      .prepare(`SELECT path FROM storage_root WHERE singleton = 1 AND (
+        EXISTS (SELECT 1 FROM runs) OR EXISTS (SELECT 1 FROM bench_jobs)
+        OR EXISTS (SELECT 1 FROM leases WHERE state = 'active'))`)
+      .get();
+    return typeof row?.path === "string" ? row.path : null;
   }
 
   tx<T>(fn: () => T): T {
@@ -285,14 +442,17 @@ export class Store {
       out = fn();
       this.db.exec(depth ? `RELEASE ${savepoint}` : "COMMIT");
     } catch (e) {
-      this.db.exec(depth ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}` : "ROLLBACK");
+      if (this.connection.isTransaction)
+        this.connection.exec(depth ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}` : "ROLLBACK");
       throw e;
     } finally {
       this.commits.pop();
     }
     const parent = this.commits.at(-1);
-    if (parent) parent.push(...callbacks);
-    else {
+    if (parent) {
+      // Large imports can exceed the argument limit of push(...callbacks).
+      for (const callback of callbacks) parent.push(callback);
+    } else {
       const errors: unknown[] = [];
       for (const callback of callbacks) {
         try {
@@ -316,18 +476,70 @@ export class Store {
 
   putRun(run: Run, mode: "upsert" | "create" = "upsert"): void {
     const { recordSync: _recordSync, ...stored } = run;
-    const result = this.db
-      .prepare(
-        `INSERT INTO runs (id, state, grp, created_at, doc) VALUES (?, ?, ?, ?, ?)
+    const result = this.fixed(
+      `INSERT INTO runs (id, state, grp, created_at, doc) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO ${mode === "create" ? "NOTHING" : "UPDATE SET state = excluded.state, grp = excluded.grp, doc = excluded.doc"}`,
-      )
-      .run(run.id, run.state, run.spec.group ?? null, run.createdAt, JSON.stringify(stored));
+    ).run(run.id, run.state, run.spec.group ?? null, run.createdAt, JSON.stringify(stored));
     if (!result.changes) throw new IdCollision(`already exists: ${run.id}`);
+    if (run.remote) this.remoteWrites++;
   }
 
   getRun(id: string): Run | null {
-    const row = this.db.prepare(`${RUN_VIEW} WHERE id = ?`).get(id) as RunRow | undefined;
-    return row ? runOf(row) : null;
+    const row = this.fixed(`${RUN_VIEW} WHERE id = ?`).get(id) as RunRow | undefined;
+    if (!row) return null;
+    const run = runOf(row);
+    if (run.id !== id) throw new Error(`inconsistent run record: ${id}`);
+    return run;
+  }
+
+  admissionRun(id: string): AdmissionRun | null {
+    const row = this.fixed("SELECT doc FROM runs WHERE id = ?").get(id);
+    return row ? AdmissionRun.parse(JSON.parse(row.doc as string)) : null;
+  }
+
+  reportRun(id: string): ReportRun | null {
+    const row = this.fixed("SELECT doc FROM runs WHERE id = ?").get(id);
+    return reportRunOf(row?.doc as string | undefined);
+  }
+
+  /** Read small Run documents together. Validate only requested evidence, in report order. */
+  reportRunPage(ids: string[]): (id: string) => ReportRun | null {
+    const rows = this.fixed(
+      `SELECT j.value, r.doc FROM json_each(?) j LEFT JOIN runs r ON r.id = j.value
+       WHERE r.doc IS NULL OR octet_length(r.doc) <= 16384`,
+    );
+    rows.setReturnArrays(true);
+    const docs = new Map<string, string | null>();
+    for (const row of rows.all(JSON.stringify(ids)))
+      docs.set(row[0] as string, row[1] as string | null);
+    return (id) => {
+      const doc = docs.get(id);
+      return doc === undefined ? this.reportRun(id) : reportRunOf(doc);
+    };
+  }
+
+  /** Older trial indexes can omit past scores. Look up the IDs from the frozen attempts. */
+  *runCompletions(ids: Iterable<string>): Iterable<RunCompletion> {
+    const select = this.db.prepare(
+      `SELECT ids.value AS id, r.state, json_extract(r.doc, '$.cleanup') AS cleanup,
+         json_type(r.doc, '$.lease') AS lease_type, json_extract(r.doc, '$.lease.state') AS lease_state
+       FROM json_each(?) AS ids LEFT JOIN runs r ON r.id = ids.value
+       ORDER BY ids.key`,
+    );
+    const ordered = [...ids];
+    const size = 1000;
+    for (let i = 0; i < ordered.length; i += size) {
+      const rows = select.iterate(JSON.stringify(ordered.slice(i, i + size)));
+      for (const row of rows) {
+        if (row.state === null) throw new NotFoundError(`run not found: ${row.id}`);
+        yield RunCompletion.parse({
+          id: row.id,
+          state: row.state,
+          cleanup: row.cleanup,
+          lease: row.lease_type === "null" ? null : { state: row.lease_state },
+        });
+      }
+    }
   }
 
   runBySubmission(requestId: string): Run | null {
@@ -337,14 +549,17 @@ export class Store {
     return row ? runOf(row) : null;
   }
 
-  listRuns(filter: RunFilter = {}): Run[] {
+  listRuns(filter: Omit<RunFilter, "group"> & { group?: string | string[] } = {}): Run[] {
     const where: string[] = [];
     const args: (string | number)[] = [];
     if (filter.states?.length) {
       where.push(`state IN (${filter.states.map(() => "?").join(",")})`);
       args.push(...filter.states);
     }
-    if (filter.group) {
+    if (Array.isArray(filter.group)) {
+      where.push("grp IN (SELECT value FROM json_each(?))");
+      args.push(JSON.stringify(filter.group));
+    } else if (filter.group) {
       where.push("grp = ?");
       args.push(filter.group);
     }
@@ -353,13 +568,163 @@ export class Store {
       args.push(filter.folder, filter.folder, filter.folder);
     }
     if (filter.before) {
-      where.push("(created_at < ? OR (created_at = ? AND id < ?))");
-      args.push(filter.before.createdAt, filter.before.createdAt, filter.before.id);
+      where.push("(created_at, id) < (?, ?)");
+      args.push(filter.before.createdAt, filter.before.id);
     }
-    const sql = `${RUN_VIEW} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-                 ORDER BY created_at DESC, id DESC LIMIT ${Math.max(1, filter.limit ?? 500)}`;
+    // Sort page keys before loading potentially large Run documents and sync state.
+    const sql = `SELECT ${RUN_FIELDS}
+      FROM (
+        SELECT rowid, id, created_at FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        ORDER BY created_at DESC, id DESC LIMIT ${Math.max(1, filter.limit ?? 500)}
+      ) page
+      JOIN runs ON runs.rowid = page.rowid
+      LEFT JOIN remote_sync ON remote_sync.run_id = page.id
+      ORDER BY page.created_at DESC, page.id DESC`;
     const rows = this.db.prepare(sql).all(...args) as unknown as RunRow[];
     return rows.map(runOf);
+  }
+
+  /** Internal group reads do not need list order. Finish each page before looking up events. */
+  *groupRuns(group: string, jobId?: string): Iterable<Run> {
+    const limit = 256;
+    const page = this.db.prepare(
+      `SELECT runs.rowid AS cursor, ${RUN_FIELDS}
+       FROM runs LEFT JOIN remote_sync ON remote_sync.run_id = runs.id
+       WHERE runs.rowid > ? AND grp = ? ${jobId ? "AND json_extract(doc, '$.spec.tags.job') = ?" : ""}
+       ORDER BY runs.rowid LIMIT ${limit}`,
+    );
+    let cursor = 0;
+    for (;;) {
+      const rows = page.all(cursor, group, ...(jobId ? [jobId] : [])) as unknown as (RunRow & {
+        cursor: number;
+      })[];
+      for (const row of rows) {
+        cursor = row.cursor;
+        yield runOf(row);
+      }
+      if (rows.length < limit) return;
+    }
+  }
+
+  /** Active trial claims only. Keep the public list's newest-first tie break on recovery. */
+  *liveTrialRuns(unlinked?: { group: string; job: string }) {
+    // Indexed Run links include prior attempts and archived verifier Runs.
+    const scope = unlinked
+      ? `grp = ? AND json_extract(doc, '$.spec.tags.job') = ? AND NOT EXISTS (
+           SELECT 1 FROM trial_runs r JOIN trials t ON t.id = r.trial_id
+           WHERE r.run_id = runs.id AND t.job_id = ?)`
+      : "grp IS NOT NULL";
+    const rows = this.db.prepare(
+      `SELECT id, grp, json_extract(doc, '$.spec.tags.job') AS job,
+         json_extract(doc, '$.spec.tags.phase') AS phase,
+         json_extract(doc, '$.spec.tags.trial') AS trial,
+         json_extract(doc, '$.spec.tags.execution_batch') AS batch,
+         json_extract(doc, '$.stopRequested') AS stop
+       FROM runs WHERE state IN ('queued','starting','running')
+         AND ${scope}
+         AND json_type(doc, '$.spec.tags.job') = 'text'
+       ORDER BY created_at DESC, id DESC`,
+    );
+    for (const row of rows.iterate(
+      ...(unlinked ? [unlinked.group, unlinked.job, unlinked.job] : []),
+    )) {
+      yield row as {
+        id: string;
+        grp: string;
+        job: string;
+        phase: string | null;
+        trial: string | null;
+        batch: string | null;
+        stop: string | null;
+      };
+    }
+  }
+
+  /** Legacy shared solves can already be terminal when the daemon restores pending Trials. */
+  *batchRuns(groups: string[]) {
+    if (!groups.length) return;
+    const rows = this.db.prepare(
+      `SELECT id, grp, json_extract(doc, '$.spec.tags.execution_batch') AS batch,
+         json_extract(doc, '$.spec.params.batchDigest') AS digest
+       FROM runs WHERE grp IN (SELECT value FROM json_each(?))
+         AND json_type(doc, '$.spec.tags.execution_batch') = 'text'`,
+    );
+    for (const row of rows.iterate(JSON.stringify(groups)))
+      yield row as { id: string; grp: string; batch: string; digest: string | null };
+  }
+
+  /** Skip all historical members until the last queued or running member finishes. */
+  finishedGroup(group: string): GroupRun[] | null {
+    const active = this.db
+      .prepare(
+        "SELECT 1 FROM runs WHERE state IN ('queued','starting','running') AND grp = ? LIMIT 1",
+      )
+      .get(group);
+    if (active) return null;
+    const rows = this.db.prepare(
+      `SELECT id, state, json_extract(doc, '$.spec.name') AS name, json_extract(doc, '$.reason') AS reason
+       FROM runs WHERE grp = ? ORDER BY created_at DESC, id DESC`,
+    );
+    return Array.from(rows.iterate(group), ({ id, state, name, reason }) =>
+      GroupRun.parse({ id, state, reason, spec: { name: name ?? undefined, group } }),
+    );
+  }
+
+  activeCheckpointReference(image: string): boolean {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM runs WHERE state IN ('queued','starting','running')
+       AND json_extract(doc, '$.spec.image') = ? LIMIT 1`,
+      )
+      .get(image);
+  }
+
+  registrationDirectoryBlocker(
+    group: string,
+    tag: "preparationDirectory" | "datasetDirectory",
+    directory: string,
+  ): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id FROM runs WHERE ${ACTIVE_OR_LEASED} AND grp = ?
+       AND json_extract(doc, ?) = ? LIMIT 1`,
+      )
+      .get(group, `$.spec.tags.${tag}`, directory);
+    return row && String(row.id);
+  }
+
+  /** Skip registered Runs before decoding their documents. Check the latest events first. */
+  unregisteredRuns(group: string, event: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM runs WHERE state = 'succeeded' AND grp = ?
+       AND (SELECT seq FROM events WHERE run_id = runs.id AND kind = ?
+            ORDER BY seq DESC LIMIT 1) IS NULL
+       AND json_extract(doc, '$.cleanup') = 'done'
+       ORDER BY created_at DESC, id DESC`,
+      )
+      .all(group, event);
+    return rows.map((row) => String(row.id));
+  }
+
+  agentVersionBlocker(
+    group: string,
+    agent: string,
+    version: string,
+    action: "install" | "uninstall",
+  ): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id FROM runs
+         WHERE ${ACTIVE_OR_LEASED} AND (
+           (COALESCE(grp, json_extract(doc, '$.spec.group')) = ?
+            AND json_extract(doc, '$.spec.tags.agent') = ?
+            AND json_extract(doc, '$.spec.tags.agentVersion') = ?)
+           OR (? AND json_extract(doc, '$.spec.agentOptions.version') = ?)
+         ) LIMIT 1`,
+      )
+      .get(group, agent, version, Number(action === "uninstall"), version);
+    return row && String(row.id);
   }
 
   /** Rebuild the release-scoped scheduling cache without the public list page limit. */
@@ -378,17 +743,24 @@ export class Store {
     for (const row of rows) yield Run.parse(JSON.parse(String(row.doc)));
   }
 
-  /** Cleaned-up local runs whose directory size has not been measured. */
-  unmeasuredRuns(): Run[] {
-    const rows = this.db
-      .prepare(
-        `SELECT doc FROM runs WHERE json_extract(doc, '$.cleanup') = 'done'
-         AND json_extract(doc, '$.sizeBytes') IS NULL
-         AND COALESCE(json_extract(doc, '$.remote'), 0) = 0
-         ORDER BY created_at DESC`,
-      )
-      .all() as { doc: string }[];
-    return rows.map((r) => Run.parse(JSON.parse(r.doc)));
+  /** Bound rows examined, even when nothing needs measuring. Never hold a cursor across I/O. */
+  *unmeasuredRunPages(): Iterable<Pick<Run, "id" | "createdAt">[]> {
+    let last = this.db.prepare("SELECT max(rowid) AS id FROM runs").get()?.id;
+    const previous = this.db.prepare("SELECT max(rowid) AS id FROM runs WHERE rowid < ?");
+    const page = this.db.prepare(
+      `SELECT id, created_at AS createdAt FROM runs WHERE rowid BETWEEN ? AND ?
+       AND json_extract(doc, '$.cleanup') = 'done'
+       AND json_extract(doc, '$.sizeBytes') IS NULL
+       AND (COALESCE(json_extract(doc, '$.remote'), 0) = 0 OR EXISTS (
+         SELECT 1 FROM remote_sync WHERE run_id = runs.id AND done = 1
+       ))
+       ORDER BY rowid DESC`,
+    );
+    while (typeof last === "number") {
+      const first = last - SIZE_SCAN_BATCH + 1;
+      yield page.all(first, last) as Pick<Run, "id" | "createdAt">[];
+      last = previous.get(first)?.id;
+    }
   }
 
   /** Folders in use, with what is directly in each (not their subfolders). */
@@ -420,12 +792,40 @@ export class Store {
     return [...out.values()].sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  /** Bench jobs in a folder or its subfolders. */
-  jobsIn(folder: string): BenchJob[] {
-    const rows = this.db
-      .prepare(`SELECT doc FROM bench_jobs WHERE ${IN_FOLDER} ORDER BY created_at`)
-      .all(folder, folder, folder) as { doc: string }[];
-    return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
+  /** Snapshot membership, without retaining every plan or keeping a cursor open during file I/O. */
+  folderMembers(folder: string) {
+    const where = folder ? `WHERE ${IN_FOLDER}` : "";
+    const args = folder ? [folder, folder, folder] : [];
+    const members = (table: "runs" | "bench_jobs", order: "ASC" | "DESC") =>
+      this.db
+        .prepare(`SELECT id, created_at AS createdAt FROM ${table} ${where}
+          ORDER BY created_at ${order}, id ${order}`)
+        .all(...args) as { id: string; createdAt: string }[];
+    return { runs: members("runs", "DESC"), jobs: members("bench_jobs", "ASC") };
+  }
+
+  /** Count local starts independently of the history page size. */
+  localStartupRuns() {
+    return this.fixed(
+      `SELECT id, state FROM runs WHERE state IN ('starting', 'running')
+         AND COALESCE(json_extract(doc, '$.remote'), 0) = 0
+         AND (state = 'starting' OR json_type(doc, '$.spec.composeProjects') IS NOT NULL)`,
+    ).all() as { id: string; state: "starting" | "running" }[];
+  }
+
+  /** Snapshot IDs only. Recovery awaits external work and must not hold a read cursor across it. */
+  *recoveryRuns(): Iterable<Run> {
+    const candidates = this.db
+      .prepare(
+        `SELECT id FROM runs WHERE state IN ('starting','running')
+           OR (state = 'queued' AND json_extract(doc, '$.stopRequested') = 'cancel')
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all();
+    for (const { id } of candidates) {
+      const run = this.getRun(String(id));
+      if (run) yield run;
+    }
   }
 
   /** Active legacy Warm runs that must stop before ordinary scheduling resumes. */
@@ -437,20 +837,61 @@ export class Store {
     return rows.map(runOf);
   }
 
+  /** Change one field on queued Runs and return independent snapshots for their events. */
+  *markQueuedStops(ids: string[]): Iterable<Run> {
+    const update = this.db.prepare(
+      `UPDATE runs SET doc = json_set(doc, '$.stopRequested', 'cancel')
+       WHERE id = ? AND state = 'queued' AND json_extract(doc, '$.stopRequested') IS NOT 'cancel'
+       RETURNING doc`,
+    );
+    for (const id of ids) {
+      const row = update.get(id);
+      if (row) yield runOf({ doc: row.doc as string, sync_done: null });
+    }
+  }
+
+  isQueued(id: string): boolean {
+    return Boolean(this.fixed("SELECT 1 FROM runs WHERE id = ? AND state = 'queued'").get(id));
+  }
+
   /** Queued runs, higher priority first, then in submission order. */
-  queuedRuns(): Run[] {
+  *queuedRuns(scope: "all" | "dispatch" = "all"): Iterable<Run> {
+    const filter = scope === "dispatch" ? ` AND ${QUEUE_CANDIDATE}` : "";
+    // Finish the ordered query before yielding. The scheduler may await between rows.
     const rows = this.db
-      .prepare(`SELECT doc FROM runs WHERE state = 'queued' ORDER BY ${QUEUE_ORDER}`)
+      .prepare(`SELECT doc FROM runs WHERE state = 'queued'${filter} ORDER BY ${QUEUE_ORDER}`)
       .all() as { doc: string }[];
-    return rows.map((r) => Run.parse(JSON.parse(r.doc)));
+    for (const row of rows) yield Run.parse(JSON.parse(row.doc));
+  }
+
+  queuedReasons(): Ledger["queued"] {
+    const rows = this.db
+      .prepare(
+        `SELECT id AS runId, json_extract(doc, '$.reason') AS reason
+         FROM runs WHERE state = 'queued' ORDER BY ${QUEUE_ORDER}`,
+      )
+      .all();
+    return Ledger.shape.queued.parse(rows);
+  }
+
+  queuedCount(scope: "all" | "dispatch"): number {
+    const filter = scope === "dispatch" ? ` AND ${QUEUE_CANDIDATE}` : "";
+    return Number(
+      this.db.prepare(`SELECT COUNT(*) AS n FROM runs WHERE state = 'queued'${filter}`).get()?.n,
+    );
+  }
+
+  protectsCapacity(id: string, node: string): boolean {
+    return Boolean(
+      this.fixed(`SELECT 1 FROM runs WHERE id = ? AND ${QUEUE_PROTECTION}`).get(id, node),
+    );
   }
 
   /** Published capacity protection ahead of this run, without materializing the entire queue. */
   queueProtection(node: string, before: Run): Run | null {
     const row = this.db
       .prepare(
-        `SELECT doc FROM runs WHERE state = 'queued'
-         AND json_extract(doc, '$.queue.protectedOn') = ?
+        `SELECT doc FROM runs WHERE ${QUEUE_PROTECTION}
          AND (${QUEUE_ORDER}) < (?, ?, ?) ORDER BY ${QUEUE_ORDER} LIMIT 1`,
       )
       .get(node, -before.spec.priority, before.createdAt, before.id) as { doc: string } | undefined;
@@ -459,25 +900,19 @@ export class Store {
 
   /** Terminal local runs whose container has not been confirmed removed. */
   pendingCleanup(): Run[] {
-    const rows = this.db
-      .prepare(
-        `SELECT doc FROM runs WHERE state IN ('succeeded','failed','cancelled','lost')
-         AND json_extract(doc, '$.cleanup') != 'done'
-         AND COALESCE(json_extract(doc, '$.remote'), 0) = 0`,
-      )
-      .all() as { doc: string }[];
+    const rows = this.db.prepare(`SELECT doc FROM runs WHERE ${PENDING_CLEANUP}`).all() as {
+      doc: string;
+    }[];
     return rows.map((r) => Run.parse(JSON.parse(r.doc)));
   }
 
   // leases
 
   putLease(lease: Lease): void {
-    this.db
-      .prepare(
-        `INSERT INTO leases (id, run_id, state, doc) VALUES (?, ?, ?, ?)
+    this.fixed(
+      `INSERT INTO leases (id, run_id, state, doc) VALUES (?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET state = excluded.state, doc = excluded.doc`,
-      )
-      .run(lease.id, lease.runId, lease.state, JSON.stringify(lease));
+    ).run(lease.id, lease.runId, lease.state, JSON.stringify(lease));
   }
 
   activeLeases(): Lease[] {
@@ -487,80 +922,154 @@ export class Store {
     return rows.map((r) => Lease.parse(JSON.parse(r.doc)));
   }
 
+  hasActiveLeaseFor(ids: string | ReadonlySet<string>): boolean {
+    if (typeof ids === "string")
+      return Boolean(
+        this.fixed("SELECT 1 FROM leases WHERE state = 'active' AND run_id = ?").get(ids),
+      );
+    if (!ids.size) return false;
+    const active = this.db.prepare("SELECT run_id FROM leases WHERE state = 'active'");
+    for (const { run_id } of active.iterate()) if (ids.has(String(run_id))) return true;
+    return false;
+  }
+
   // events
 
   addEvent(runId: string, kind: string, message: string, at = nowIso()): RunEvent {
-    const r = this.db
-      .prepare("INSERT INTO events (run_id, at, kind, message) VALUES (?, ?, ?, ?)")
-      .run(runId, at, kind, message);
+    const r = this.fixed("INSERT INTO events (run_id, at, kind, message) VALUES (?, ?, ?, ?)").run(
+      runId,
+      at,
+      kind,
+      message,
+    );
     return { seq: Number(r.lastInsertRowid), runId, at, kind, message };
   }
 
-  events(runId: string, afterSeq = 0): RunEvent[] {
-    const rows = this.db
-      .prepare(
-        "SELECT seq, run_id, at, kind, message FROM events WHERE run_id = ? AND seq > ? ORDER BY seq",
-      )
-      .all(runId, afterSeq) as {
-      seq: number;
-      run_id: string;
-      at: string;
-      kind: string;
-      message: string;
-    }[];
-    return rows.map((r) =>
-      RunEvent.parse({ seq: r.seq, runId: r.run_id, at: r.at, kind: r.kind, message: r.message }),
+  /** Keep the tuple projection and its decoder together for every event read. */
+  private eventRows(where: string, ...values: (string | number)[]): RunEvent[] {
+    const statement = this.fixed(
+      `SELECT seq, run_id, at, kind, message FROM events WHERE ${where}`,
     );
+    statement.setReturnArrays(true);
+    return statement
+      .all(...values)
+      .map((r) => RunEvent.parse({ seq: r[0], runId: r[1], at: r[2], kind: r[3], message: r[4] }));
   }
 
-  eventsPage(runId: string, filter: { kind?: string; before?: number; limit: number }): RunEvent[] {
+  events(runId: string, afterSeq = 0): RunEvent[] {
+    return this.eventRows("run_id = ? AND seq > ? ORDER BY seq", runId, afterSeq);
+  }
+
+  eventPage(runId: string, query: RunEventQuery): RunEvents {
+    const { after = 0, offset = 0, limit, view } = query;
+    const through =
+      query.through ??
+      Number(
+        this.fixed("SELECT max(seq) AS last FROM events WHERE run_id = ? AND seq > ?").get(
+          runId,
+          after,
+        )?.last ?? after,
+      );
+    const bounds = [runId, after, through] as const;
+    const range = "run_id = ? AND seq > ? AND seq <= ?";
+    const filter = view === "samples" ? " AND kind = 'resource_sample'" : "";
+    const events = this.eventRows(
+      `${range}${filter} ORDER BY seq LIMIT ? OFFSET ?`,
+      ...bounds,
+      limit + 1,
+      offset,
+    );
+    const more = events.length > limit;
+    if (more) events.pop();
+    const next = more ? (events.at(-1)?.seq ?? null) : null;
+    if (view !== "review") return { events, through, next };
+
+    // The two counts use events_run and the sparse lifecycle index respectively.
+    const total = Number(
+      this.fixed(`SELECT count(*) AS n FROM events WHERE ${range}`).get(...bounds)?.n,
+    );
+    const other = `${range} AND kind <> 'resource_sample'`;
+    const counts = this.fixed(
+      `SELECT count(*) AS n, count(*) FILTER (WHERE kind <> 'note') AS steps FROM events WHERE ${other}`,
+    ).get(...bounds);
+    const steps = this.eventRows(
+      `${other} AND kind <> 'note' ORDER BY seq DESC LIMIT ?`,
+      ...bounds,
+      limit,
+    ).reverse();
+    const review = {
+      total,
+      samples: total - Number(counts?.n),
+      stepCount: Number(counts?.steps),
+      steps,
+    };
+    return { events, through, next, review };
+  }
+
+  /** Timing uses phase and scheduling events. Resource samples remain in the full event log. */
+  timingEvents(runId: string): RunEvent[] {
+    return this.eventRows("run_id = ? AND kind <> 'resource_sample' ORDER BY seq", runId);
+  }
+
+  eventsPage(
+    runId: string,
+    filter: { kind?: string; message?: string; before?: number; limit: number },
+  ): RunEvent[] {
     const where = ["run_id = ?"];
     const values: (string | number)[] = [runId];
     if (filter.kind !== undefined) {
+      // SQLite needs the literal predicate to use the sparse lifecycle index.
+      if (filter.kind !== "resource_sample") where.push("kind <> 'resource_sample'");
       where.push("kind = ?");
       values.push(filter.kind);
+    }
+    if (filter.message !== undefined) {
+      where.push("message = ?");
+      values.push(filter.message);
     }
     if (filter.before !== undefined) {
       where.push("seq < ?");
       values.push(filter.before);
     }
-    const rows = this.db
-      .prepare(
-        `SELECT seq, run_id, at, kind, message FROM events WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`,
-      )
-      .all(...values, filter.limit) as {
-      seq: number;
-      run_id: string;
-      at: string;
-      kind: string;
-      message: string;
-    }[];
-    return rows.map((row) =>
-      RunEvent.parse({
-        seq: row.seq,
-        runId: row.run_id,
-        at: row.at,
-        kind: row.kind,
-        message: row.message,
-      }),
+    return this.eventRows(
+      `${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`,
+      ...values,
+      filter.limit,
     );
   }
 
   // remote runs
 
+  /** Invalidates a scheduling pass's view of unreported leases. A rollback may cause an extra read. */
+  get remoteRevision(): number {
+    return this.remoteWrites;
+  }
+
+  /** Include unconfirmed placements and lost workers until cleanup releases their leases. */
+  activeRemoteLeases() {
+    const rows = this.fixed(
+      `SELECT r.id, r.state, json_extract(r.doc, '$.node') AS node,
+                json_extract(r.doc, '$.lease') AS lease
+         FROM remote_sync s JOIN runs r ON r.id = s.run_id
+         WHERE s.done = 0 AND json_extract(r.doc, '$.remote') = 1
+           AND json_extract(r.doc, '$.lease.state') = 'active'
+         ORDER BY s.run_id`,
+    ).all();
+    return rows.map((row) => RemoteLease.parse({ ...row, lease: JSON.parse(row.lease as string) }));
+  }
+
   putSync(s: RemoteSync): void {
-    this.db
-      .prepare(
-        `INSERT INTO remote_sync (run_id, node, event_seq, confirmed, cancel, done)
+    this.fixed(
+      `INSERT INTO remote_sync (run_id, node, event_seq, confirmed, cancel, done)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(run_id) DO UPDATE SET node = excluded.node, event_seq = excluded.event_seq,
            confirmed = excluded.confirmed, cancel = excluded.cancel, done = excluded.done`,
-      )
-      .run(s.runId, s.node, s.eventSeq, s.confirmed ? 1 : 0, s.cancel ? 1 : 0, s.done ? 1 : 0);
+    ).run(s.runId, s.node, s.eventSeq, s.confirmed ? 1 : 0, s.cancel ? 1 : 0, s.done ? 1 : 0);
+    this.remoteWrites++;
   }
 
   getSync(runId: string): RemoteSync | null {
-    const row = this.db.prepare("SELECT * FROM remote_sync WHERE run_id = ?").get(runId) as
+    const row = this.fixed("SELECT * FROM remote_sync WHERE run_id = ?").get(runId) as
       | SyncRow
       | undefined;
     return row ? syncOf(row) : null;
@@ -570,17 +1079,23 @@ export class Store {
   deleteRuns(ids: string[], jobId?: string): void {
     this.tx(() => {
       for (const id of ids) {
-        this.db.prepare("DELETE FROM runs WHERE id = ?").run(id);
-        this.db.prepare("DELETE FROM events WHERE run_id = ?").run(id);
-        this.db.prepare("DELETE FROM leases WHERE run_id = ?").run(id);
-        this.db.prepare("DELETE FROM remote_sync WHERE run_id = ?").run(id);
+        this.fixed("DELETE FROM runs WHERE id = ?").run(id);
+        this.fixed("DELETE FROM events WHERE run_id = ?").run(id);
+        this.deleteSync(id);
       }
+      // Only leases lack a run_id index. Match the whole set in one scan, including old lease IDs.
+      if (ids.length === 1) this.fixed("DELETE FROM leases WHERE run_id = ?").run(ids[0] as string);
+      else if (ids.length)
+        this.fixed("DELETE FROM leases WHERE run_id IN (SELECT value FROM json_each(?))").run(
+          JSON.stringify(ids),
+        );
       if (jobId !== undefined) this.deleteJob(jobId);
     });
   }
 
   deleteSync(runId: string): void {
-    this.db.prepare("DELETE FROM remote_sync WHERE run_id = ?").run(runId);
+    if (this.fixed("DELETE FROM remote_sync WHERE run_id = ?").run(runId).changes)
+      this.remoteWrites++;
   }
 
   /** Remote runs still being mirrored. */
@@ -594,20 +1109,81 @@ export class Store {
   // benchmark jobs and trials
 
   putJob(job: BenchJob, mode: "upsert" | "create" = "upsert"): void {
-    const result = this.db
-      .prepare(
-        `INSERT INTO bench_jobs (id, state, created_at, doc) VALUES (?, ?, ?, ?)
+    const result = this.fixed(
+      `INSERT INTO bench_jobs (id, state, created_at, doc) VALUES (?, ?, ?, ?)
          ON CONFLICT(id) DO ${mode === "create" ? "NOTHING" : "UPDATE SET state = excluded.state, doc = excluded.doc"}`,
-      )
-      .run(job.id, job.state, job.createdAt, JSON.stringify(job));
+    ).run(job.id, job.state, job.createdAt, JSON.stringify(job));
     if (!result.changes) throw new IdCollision(`already exists: ${job.id}`);
+    this.invalidateJob(job.id);
+  }
+
+  private invalidateJob(id: string): void {
+    this.jobViews?.summaries.delete(id);
+    this.jobViews?.plans.delete(id);
+  }
+
+  private readJob(id: string): TrialPlan | null {
+    const row = this.fixed("SELECT doc FROM bench_jobs WHERE id = ?").get(id) as
+      | { doc: string }
+      | undefined;
+    if (!row) return null;
+    const job = BenchJob.parse(JSON.parse(row.doc));
+    if (job.id !== id) throw new Error(`inconsistent job record: ${id}`);
+    return { job, chars: row.doc.length };
   }
 
   getJob(id: string): BenchJob | null {
-    const row = this.db.prepare("SELECT doc FROM bench_jobs WHERE id = ?").get(id) as
-      | { doc: string }
-      | undefined;
-    return row ? BenchJob.parse(JSON.parse(row.doc)) : null;
+    return this.readJob(id)?.job ?? null;
+  }
+
+  /** Interleaved Trials share immutable plans. Writable callers still get an independent Job. */
+  trialJob(id: string): Readonly<BenchJob> | null {
+    const plans = this.db.isTransaction ? undefined : this.jobViews?.plans;
+    const cached = plans?.get(id);
+    if (plans && cached) {
+      plans.delete(id);
+      plans.set(id, cached);
+      return cached.job;
+    }
+    const entry = this.readJob(id);
+    if (!entry) return null;
+    const { job } = entry;
+    // Plans contain nested adapter options. Freeze iteratively so their depth cannot overflow the stack.
+    const pending: object[] = [job];
+    for (let part = pending.pop(); part; part = pending.pop()) {
+      Object.freeze(part);
+      for (const value of Object.values(part))
+        if (value !== null && typeof value === "object") pending.push(value);
+    }
+    if (plans) {
+      // Keep one oversized plan on its own so consecutive Trials can still reuse it.
+      let chars = entry.chars;
+      for (const other of plans.values()) chars += other.chars;
+      for (const [key, other] of plans) {
+        if (plans.size < TRIAL_PLAN_LIMIT && chars <= TRIAL_PLAN_CHARS) break;
+        plans.delete(key);
+        chars -= other.chars;
+      }
+      plans.set(id, entry);
+    }
+    return job;
+  }
+
+  jobFolder(id: string): string | null {
+    const db = this.db;
+    const cached = this.jobViews?.plans.get(id);
+    if (cached) return cached.job.folder;
+    const row = db.prepare(`SELECT ${FOLDER} AS folder FROM bench_jobs WHERE id = ?`).get(id);
+    return row ? BenchJob.shape.folder.parse(row.folder) : null;
+  }
+
+  hasJob(id: string): boolean {
+    return this.jobState(id) !== null;
+  }
+
+  jobState(id: string): BenchJob["state"] | null {
+    const row = this.fixed("SELECT state FROM bench_jobs WHERE id = ?").get(id);
+    return row ? BenchJob.shape.state.parse(row.state) : null;
   }
 
   jobBySubmission(requestId: string): BenchJob | null {
@@ -618,11 +1194,64 @@ export class Store {
   }
 
   listJobs(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJob[] {
+    const rows = this.jobRows(limit, filter, "b.doc");
+    return Array.from(rows, jobFromRow);
+  }
+
+  listJobKeys(limit: number, filter: Omit<BenchJobFilter, "limit">): BenchJobCursor[] {
+    const rows = this.jobRows(limit, filter, "b.id, b.created_at");
+    return Array.from(rows, (row) => ({
+      id: row.id as string,
+      createdAt: row.created_at as string,
+    }));
+  }
+
+  /** Fetch only the selected methods in cursor order without decoding sample plans or Trials. */
+  jobMethods(keys: BenchJobCursor[]): BenchJobMethods[] {
+    if (!keys.length) return [];
+    const rows = this.db
+      .prepare(`SELECT b.id, json_extract(b.doc, '$.spec.name') AS name,
+          json_extract(b.doc, '$.spec.benchmark') AS benchmark,
+          json_extract(b.doc, '$.spec.methods') AS methods
+        FROM json_each(?) AS page JOIN bench_jobs b ON b.id = page.value
+        ORDER BY page.key`)
+      .iterate(JSON.stringify(keys.map(({ id }) => id)));
+    return Array.from(rows, ({ id, name, benchmark, methods }) =>
+      BenchJobMethods.parse({
+        id,
+        spec: { name: name ?? undefined, benchmark, methods: JSON.parse(methods as string) },
+      }),
+    );
+  }
+
+  /** Newest first so a submission can stop as soon as all parent revisions are found. */
+  *revisionHistory() {
+    const rows = this.db
+      .prepare(`SELECT doc -> '$.spec.methods' AS methods, doc -> '$.revisions' AS revisions
+        FROM bench_jobs ORDER BY created_at DESC, id DESC`)
+      .iterate();
+    for (const { methods, revisions } of rows) {
+      yield {
+        spec: {
+          methods: BenchJobMethods.shape.spec.shape.methods.parse(JSON.parse(methods as string)),
+        },
+        revisions: BenchJob.shape.revisions.parse(
+          revisions === null ? undefined : JSON.parse(revisions as string),
+        ),
+      };
+    }
+  }
+
+  private jobRows(
+    limit: number,
+    filter: Omit<BenchJobFilter, "limit">,
+    fields: "b.doc" | "b.id, b.created_at",
+  ) {
     const where: string[] = [];
     const args: (string | number)[] = [];
     if (filter.before) {
-      where.push("(b.created_at < ? OR (b.created_at = ? AND b.id < ?))");
-      args.push(filter.before.createdAt, filter.before.createdAt, filter.before.id);
+      where.push("(b.created_at, b.id) < (?, ?)");
+      args.push(filter.before.createdAt, filter.before.id);
     }
     if (filter.search) {
       where.push(`orbit_contains(
@@ -633,10 +1262,14 @@ export class Store {
       args.push(filter.search);
     }
     if (filter.state) {
-      const pending = `EXISTS (SELECT 1 FROM trials t WHERE t.job_id = b.id
+      const scan = `EXISTS (SELECT 1 FROM trials t WHERE t.job_id = b.id
         AND json_extract(t.doc, '$.outcome.evaluation') IS NULL
         AND json_extract(t.doc, '$.method') IN (
           SELECT json_extract(value, '$.name') FROM json_each(b.doc, '$.spec.methods')))`;
+      const pending =
+        this.jobViews && !this.db.isTransaction
+          ? `COALESCE(orbit_cached_pending(b.id), ${scan})`
+          : scan;
       if (filter.state === "verifying") where.push(`b.state != 'running' AND ${pending}`);
       else {
         where.push("b.state = ?");
@@ -644,12 +1277,67 @@ export class Store {
         if (filter.state !== "running") where.push(`NOT ${pending}`);
       }
     }
-    const rows = this.db
-      .prepare(`SELECT b.doc FROM bench_jobs b
+    return this.db
+      .prepare(`SELECT ${fields} FROM bench_jobs b
       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY b.created_at DESC, b.id DESC LIMIT ?`)
-      .all(...args, limit) as { doc: string }[];
-    return rows.map((r) => BenchJob.parse(JSON.parse(r.doc)));
+      .iterate(...args, limit);
+  }
+
+  /** Reuse unchanged rows and their pending status only on the writing connection. */
+  summarizedJobs(keys: (BenchJobCursor | BenchJob)[]): JobSummary[] {
+    // Rollbacks may discard in-flight writes. Never cache an uncommitted view.
+    const cache = this.db.isTransaction ? undefined : this.jobViews?.summaries;
+    const page = new Map<string, JobSummary>();
+    const missing: string[] = [];
+    const jobs: BenchJobHeader[] = [];
+    for (const key of keys) {
+      const { id } = key;
+      const hit = cache?.get(id);
+      if (hit) {
+        page.set(id, JSON.parse(hit.text) as JobSummary);
+        cache?.delete(id);
+        cache?.set(id, hit);
+      } else if ("spec" in key) jobs.push(BenchJobHeader.parse(key));
+      else missing.push(id);
+    }
+    if (missing.length) {
+      // Small Jobs are cheaper to decode directly. Strip large task and sample inputs in SQLite.
+      const rows = this.db
+        .prepare(
+          `SELECT CASE WHEN octet_length(doc) <= 1024 THEN doc ELSE
+             json_remove(doc, '$.spec.samplePlan', '$.spec.tasks', '$.spec.taskPrompts',
+               '$.resources', '$.benchmarkContent') END AS doc
+           FROM bench_jobs WHERE id IN (SELECT value FROM json_each(?))`,
+        )
+        .iterate(JSON.stringify(missing));
+      for (const row of rows) jobs.push(BenchJobHeader.parse(JSON.parse(row.doc as string)));
+    }
+    if (jobs.length) {
+      const summaries = this.jobSummaries(jobs);
+      for (const job of jobs) {
+        const entry = { ...job, summary: summaries.get(job.id) ?? [] };
+        page.set(job.id, entry);
+        if (!cache) continue;
+        const text = JSON.stringify(entry);
+        if (text.length > JOB_SUMMARY_MAX_CHARS) continue;
+        cache.set(job.id, { text, pending: Number(entry.summary.some((s) => s.pending > 0)) });
+        if (cache.size > JOB_SUMMARY_LIMIT) cache.delete(cache.keys().next().value as string);
+      }
+    }
+    return keys.map(({ id }) => {
+      const row = page.get(id);
+      if (!row) throw new Error(`missing evaluation: ${id}`);
+      return row;
+    });
+  }
+
+  /** History is newest first. Only build list headers for Jobs that can stay in the cache. */
+  historySummaries(jobs: BenchJob[]): Map<string, MethodSummary[]> {
+    const summaries = this.jobSummaries(jobs.slice(JOB_SUMMARY_LIMIT));
+    for (const { id, summary } of this.summarizedJobs(jobs.slice(0, JOB_SUMMARY_LIMIT)))
+      summaries.set(id, summary);
+    return summaries;
   }
 
   /** Candidate method history; builders still distinguish CLI, policy and external evidence. */
@@ -662,8 +1350,8 @@ export class Store {
              WHERE json_extract(m.value, '$.agent') NOT IN ('empty', 'oracle'))
          ORDER BY b.created_at DESC, b.id DESC`,
       )
-      .all() as { doc: string }[];
-    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+      .iterate();
+    return Array.from(rows, jobFromRow);
   }
 
   /** Full retained history for the named registrations, excluding unrelated benchmarks. */
@@ -675,27 +1363,27 @@ export class Store {
          WHERE json_extract(doc, '$.spec.benchmark') IN (SELECT value FROM json_each(?))
          ORDER BY created_at DESC, id DESC`,
       )
-      .all(JSON.stringify(names)) as { doc: string }[];
-    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+      .iterate(JSON.stringify(names));
+    return Array.from(rows, jobFromRow);
   }
 
   /** Active jobs, calibration and cancellation recovery are independent of history page limits. */
-  recoveryJobs(): BenchJob[] {
+  recoveryJobs(scope: "all" | "calibration"): BenchJob[] {
+    const active = scope === "all" ? "state IN ('running', 'cancelled') OR " : "";
     const rows = this.db
       .prepare(
         `SELECT doc FROM bench_jobs
-         WHERE state IN ('running', 'cancelled') OR json_type(doc, '$.spec.calibration') = 'object'
+         WHERE ${active}json_type(doc, '$.spec.calibration') = 'object'
          ORDER BY created_at DESC, id DESC`,
       )
-      .all() as { doc: string }[];
-    return rows.map((row) => BenchJob.parse(JSON.parse(row.doc)));
+      .iterate();
+    return Array.from(rows, jobFromRow);
   }
 
-  jobSummaries(jobs: BenchJob[]): Map<string, MethodSummary[]> {
+  jobSummaries(jobs: BenchJobHeader[]): Map<string, MethodSummary[]> {
     if (jobs.length === 0) return new Map();
-    const rows = this.db
-      .prepare(
-        `WITH fields AS MATERIALIZED (
+    const rows = this.fixed(
+      `WITH fields AS MATERIALIZED (
            SELECT id, job_id, jsonb_extract(doc, '$.method', '$.task', '$.outcome.evaluation',
              '$.outcome.score', '$.outcome.maxScore', '$.outcome.metrics') AS data
            FROM trials WHERE job_id IN (SELECT value FROM json_each(?))
@@ -711,8 +1399,7 @@ export class Store {
            SUM(evaluation IS NULL) AS pending,
            json_group_array(metric_data ORDER BY id) FILTER (WHERE evaluation = 'valid') AS metric_data
          FROM selected GROUP BY job_id, method`,
-      )
-      .all(JSON.stringify(jobs.map((j) => j.id))) as unknown as {
+    ).all(JSON.stringify(jobs.map((j) => j.id))) as unknown as {
       job_id: string;
       method: string;
       metric_data: string;
@@ -771,25 +1458,72 @@ export class Store {
 
   /** Remove a job and its trials (its runs are removed through RunService). */
   deleteJob(id: string): void {
-    this.tx(() => {
-      this.db
-        .prepare(
-          "DELETE FROM trial_runs WHERE trial_id IN (SELECT id FROM trials WHERE job_id = ?)",
-        )
-        .run(id);
-      this.db.prepare("DELETE FROM trials WHERE job_id = ?").run(id);
-      this.db.prepare("DELETE FROM bench_reports WHERE job_id = ?").run(id);
-      this.db.prepare("DELETE FROM bench_jobs WHERE id = ?").run(id);
-    });
+    this.tx(() => this.removeJobs([id]));
+  }
+
+  private removeTrials(id: string): void {
+    this.invalidateJob(id);
+    this.fixed(
+      "DELETE FROM trial_runs WHERE trial_id IN (SELECT id FROM trials WHERE job_id = ?)",
+    ).run(id);
+    this.fixed("DELETE FROM trials WHERE job_id = ?").run(id);
+  }
+
+  private removeJobs(ids: string[]): void {
+    for (const id of ids) {
+      this.removeTrials(id);
+      this.fixed("DELETE FROM bench_reports WHERE job_id = ?").run(id);
+      this.fixed("DELETE FROM bench_jobs WHERE id = ?").run(id);
+    }
+    if (ids.length) this.forgetReportVersions(ids);
   }
 
   /** Report revisions of a job, oldest first. Reports are immutable: only `addReport` writes. */
   reports(jobId: string): BenchReport[] {
-    return (
-      this.db
-        .prepare("SELECT doc FROM bench_reports WHERE job_id = ? ORDER BY revision")
-        .all(jobId) as { doc: string }[]
-    ).map((r) => BenchReportSchema.parse(JSON.parse(r.doc)));
+    const rows = this.db
+      .prepare("SELECT doc FROM bench_reports WHERE job_id = ? ORDER BY revision")
+      .iterate(jobId);
+    return Array.from(rows, (row) => BenchReportSchema.parse(JSON.parse(row.doc as string)));
+  }
+
+  private forgetReportVersions(ids: string[]): void {
+    const removed = new Set(ids);
+    for (const [key, version] of this.versionSummaries)
+      if (removed.has(version.jobId)) this.versionSummaries.delete(key);
+  }
+
+  /** Read the revision index first. Decode at most one uncached report at a time. */
+  reportVersions(jobId: string, view: "all" | "latest" = "all"): BenchReportVersion[] {
+    const order = view === "latest" ? "DESC LIMIT 1" : "ASC";
+    const revisions = this.db
+      .prepare(`SELECT revision FROM bench_reports WHERE job_id = ? ORDER BY revision ${order}`)
+      .iterate(jobId);
+    const load = this.db.prepare("SELECT doc FROM bench_reports WHERE job_id = ? AND revision = ?");
+    const versions: BenchReportVersion[] = [];
+    for (const { revision } of revisions) {
+      if (typeof revision !== "number") throw new Error("Invalid stored report revision");
+      const key = `${revision}:${jobId}`;
+      let version = this.versionSummaries.get(key);
+      if (!version) {
+        const row = load.get(jobId, revision) as { doc: string };
+        version = BenchReportVersion.parse(JSON.parse(row.doc));
+        if (version.jobId !== jobId || version.revision !== revision)
+          throw new Error("Report does not match its stored revision");
+      }
+      versions.push(version);
+    }
+    // Evict only after the scan, or the first misses can evict every subsequent hit.
+    // Never keep a projection from a transaction that may still roll back.
+    if (!this.db.isTransaction) {
+      for (const version of versions.slice(-REPORT_VERSION_LIMIT)) {
+        const key = `${version.revision}:${jobId}`;
+        this.versionSummaries.delete(key);
+        this.versionSummaries.set(key, version);
+      }
+      while (this.versionSummaries.size > REPORT_VERSION_LIMIT)
+        this.versionSummaries.delete(this.versionSummaries.keys().next().value as string);
+    }
+    return structuredClone(versions);
   }
 
   /** Both lookups use the existing (job_id, revision) primary key. */
@@ -800,15 +1534,24 @@ export class Store {
     return row ? BenchReportSchema.parse(JSON.parse(row.doc)) : null;
   }
 
+  latestReportRevision(jobId: string): number | null {
+    const row = this.fixed(
+      "SELECT revision FROM bench_reports WHERE job_id = ? ORDER BY revision DESC LIMIT 1",
+    ).get(jobId);
+    if (!row) return null;
+    if (typeof row.revision !== "number") throw new Error("Invalid stored report revision");
+    return row.revision;
+  }
+
   /** Check a cached immutable revision without loading the report document. */
   hasReport(jobId: string, revision: number, latest: boolean): boolean {
-    const sql = latest
-      ? "SELECT revision FROM bench_reports WHERE job_id = ? ORDER BY revision DESC LIMIT 1"
-      : "SELECT revision FROM bench_reports WHERE job_id = ? AND revision = ?";
-    const row = this.db.prepare(sql).get(jobId, ...(latest ? [] : [revision])) as
-      | { revision: number }
-      | undefined;
-    return row?.revision === revision;
+    if (latest) return this.latestReportRevision(jobId) === revision;
+    return Boolean(
+      this.fixed("SELECT 1 FROM bench_reports WHERE job_id = ? AND revision = ?").get(
+        jobId,
+        revision,
+      ),
+    );
   }
 
   latestReport(jobId: string): BenchReport | null {
@@ -816,6 +1559,15 @@ export class Store {
       .prepare("SELECT doc FROM bench_reports WHERE job_id = ? ORDER BY revision DESC LIMIT 1")
       .get(jobId) as { doc: string } | undefined;
     return row ? BenchReportSchema.parse(JSON.parse(row.doc)) : null;
+  }
+
+  hasDueReport(id: string): boolean {
+    return Boolean(
+      this.fixed(
+        `SELECT 1 FROM bench_jobs INDEXED BY bench_reports_due
+         WHERE id = ? AND json_type(doc, '$.reportDue') = 'object'`,
+      ).get(id),
+    );
   }
 
   dueReportIds(after: string, limit: number): string[] {
@@ -838,47 +1590,38 @@ export class Store {
   /** Atomically replace a finished job's trial records and remove consumed source jobs. */
   consolidateJob(job: BenchJob, trials: Trial[], sources: string[], runs: Run[]): void {
     this.tx(() => {
-      for (const id of [job.id, ...sources]) {
-        this.db
-          .prepare(
-            "DELETE FROM trial_runs WHERE trial_id IN (SELECT id FROM trials WHERE job_id = ?)",
-          )
-          .run(id);
-        this.db.prepare("DELETE FROM trials WHERE job_id = ?").run(id);
-      }
-      for (const id of sources) {
-        this.db.prepare("DELETE FROM bench_reports WHERE job_id = ?").run(id);
-        this.db.prepare("DELETE FROM bench_jobs WHERE id = ?").run(id);
-      }
-      for (const t of trials) {
-        this.db
-          .prepare(
-            "INSERT INTO trials (id, job_id, state, solve_run, verify_run, doc) VALUES (?, ?, ?, ?, ?, ?)",
-          )
-          .run(t.id, t.jobId, t.state, t.solveRunId, t.verifyRunId, JSON.stringify(t));
-        this.linkTrialRuns(t);
-      }
+      this.removeTrials(job.id);
+      this.removeJobs(sources);
+      for (const t of trials) this.writeTrial(t, "create");
       for (const run of runs) this.putRun(run);
       this.putJob(job);
     });
   }
 
-  putTrial(t: Trial, mode: "upsert" | "create" = "upsert"): void {
+  createTrials(trials: Trial[]): void {
     this.tx(() => {
-      const result = this.db
-        .prepare(
-          `INSERT INTO trials (id, job_id, state, solve_run, verify_run, doc) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO ${mode === "create" ? "NOTHING" : "UPDATE SET state = excluded.state, solve_run = excluded.solve_run, verify_run = excluded.verify_run, doc = excluded.doc"}`,
-        )
-        .run(t.id, t.jobId, t.state, t.solveRunId, t.verifyRunId, JSON.stringify(t));
-      if (!result.changes) throw new IdCollision(`already exists: ${t.id}`);
-      this.linkTrialRuns(t);
+      for (const trial of trials) this.writeTrial(trial, "create");
     });
   }
 
-  private linkTrialRuns(t: Trial): void {
-    this.db.prepare("DELETE FROM trial_runs WHERE trial_id = ?").run(t.id);
-    const link = this.db.prepare(
+  putTrial(t: Trial, mode: "upsert" | "create" = "upsert"): void {
+    this.tx(() => this.writeTrial(t, mode));
+  }
+
+  private writeTrial(t: Trial, mode: "upsert" | "create"): void {
+    const conflict =
+      mode === "create"
+        ? "NOTHING"
+        : `UPDATE SET state = excluded.state, solve_run = excluded.solve_run,
+         verify_run = excluded.verify_run, doc = excluded.doc WHERE trials.job_id = excluded.job_id`;
+    const result = this.fixed(
+      `INSERT INTO trials (id, job_id, state, solve_run, verify_run, doc) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO ${conflict}`,
+    ).run(t.id, t.jobId, t.state, t.solveRunId, t.verifyRunId, JSON.stringify(t));
+    if (!result.changes) throw new IdCollision(`already exists: ${t.id}`);
+    this.jobViews?.summaries.delete(t.jobId);
+    this.fixed("DELETE FROM trial_runs WHERE trial_id = ?").run(t.id);
+    const link = this.fixed(
       "INSERT OR IGNORE INTO trial_runs (run_id, trial_id, phase, episode_id, attempt_id) VALUES (?, ?, ?, ?, ?)",
     );
     for (const attempt of [t, ...(t.priorAttempts ?? [])]) {
@@ -906,11 +1649,10 @@ export class Store {
     }
   }
 
-  getTrial(id: string): Trial | null {
-    const row = this.db.prepare("SELECT doc FROM trials WHERE id = ?").get(id) as
-      | { doc: string }
-      | undefined;
-    return row ? Trial.parse(JSON.parse(row.doc)) : null;
+  getTrial(id: string, view?: "scoring"): Trial | null {
+    const doc = view === "scoring" ? "json_remove(doc, '$.batch')" : "doc";
+    const row = this.fixed(`SELECT job_id, ${doc} AS doc FROM trials WHERE id = ?`).get(id);
+    return row ? trialOf(id, row.job_id as string, row.doc as string) : null;
   }
 
   // Include pending trials before their first Run is materialized. Each rescore
@@ -932,11 +1674,45 @@ export class Store {
     return new Map(rows.map((row) => [row.job_id, row]));
   }
 
-  trials(jobId: string): Trial[] {
+  latestValidTrial(jobId: string, methods: string[]): Pick<Trial, "id" | "endedAt"> | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, json_extract(doc, '$.endedAt') AS endedAt FROM trials
+         WHERE job_id = ? AND json_extract(doc, '$.method') IN (SELECT value FROM json_each(?))
+           AND json_extract(doc, '$.outcome.evaluation') = 'valid'
+         ORDER BY COALESCE(endedAt, '') DESC, id DESC LIMIT 1`,
+      )
+      .get(jobId, JSON.stringify(methods)) as Pick<Trial, "id" | "endedAt"> | undefined;
+    return row ?? null;
+  }
+
+  trials(jobId: string, ids?: string[]): Trial[] {
+    if (!ids?.length) return Array.from(this.trialRecords(jobId));
     const rows = this.db
-      .prepare("SELECT doc FROM trials WHERE job_id = ? ORDER BY id")
-      .all(jobId) as { doc: string }[];
-    return rows.map((r) => Trial.parse(JSON.parse(r.doc)));
+      .prepare(
+        `SELECT t.id, t.doc FROM (SELECT DISTINCT value FROM json_each(?)) AS ids
+         JOIN trials t ON t.id = ids.value WHERE t.job_id = ? ORDER BY t.id`,
+      )
+      .iterate(JSON.stringify(ids), jobId);
+    return Array.from(rows, (row) => trialOf(row.id as string, jobId, row.doc as string));
+  }
+
+  comparisonTrials(jobId: string): Trial[] {
+    return Array.from(this.trialRecords(jobId, "comparison"));
+  }
+
+  *trialRecords(jobId: string, view?: "links" | "comparison"): Iterable<Trial> {
+    // Both views skip large plans and reviews. Run links include every earlier verifier.
+    const history = view === "comparison" ? ", '$.history'" : "";
+    const doc = view
+      ? `CASE WHEN octet_length(doc) <= 1024 THEN doc ELSE
+           json_remove(doc, '$.batch', '$.outcome.review'${history}) END`
+      : "doc";
+    const rows = this.db.prepare(
+      `SELECT id, ${doc} AS doc FROM trials WHERE job_id = ? ORDER BY id`,
+    );
+    for (const row of rows.iterate(jobId))
+      yield trialOf(row.id as string, jobId, row.doc as string);
   }
 
   /** The trial that owns a run: its solve run, verify run or an earlier verify run. */
@@ -946,23 +1722,61 @@ export class Store {
     return trials[0] ?? null;
   }
 
+  jobIdByRun(runId: string, except?: string): string | null {
+    const row = this.fixed(
+      `SELECT t.job_id FROM trial_runs r JOIN trials t ON t.id = r.trial_id
+       WHERE r.run_id = ? AND t.job_id IS NOT ? ORDER BY r.trial_id LIMIT 1`,
+    ).get(runId, except ?? null);
+    return row ? (row.job_id as string) : null;
+  }
+
+  /** Same owners as trialsByRun, without loading their plans or scoring histories. */
+  trialIdsByRun(runId: string): string[] {
+    return this.fixed(
+      `SELECT DISTINCT r.trial_id FROM trial_runs r JOIN trials t ON t.id = r.trial_id
+       WHERE r.run_id = ? ORDER BY r.trial_id`,
+    )
+      .all(runId)
+      .map((row) => row.trial_id as string);
+  }
+
   trialsByRun(runId: string, phase?: "solve" | "verify"): Trial[] {
-    const rows = this.db
-      .prepare(
-        `SELECT DISTINCT t.doc, t.id FROM trial_runs r JOIN trials t ON t.id = r.trial_id
+    const rows = this.fixed(
+      `SELECT DISTINCT t.doc, t.id FROM trial_runs r JOIN trials t ON t.id = r.trial_id
          WHERE r.run_id = ? ${phase ? "AND r.phase = ?" : ""} ORDER BY t.id`,
-      )
-      .all(...(phase ? [runId, phase] : [runId])) as { doc: string }[];
+    ).all(...(phase ? [runId, phase] : [runId])) as { doc: string }[];
     return rows.map((row) => Trial.parse(JSON.parse(row.doc)));
   }
 
-  openTrials(): Trial[] {
-    const rows = this.db
-      .prepare("SELECT doc FROM trials WHERE state != 'done' ORDER BY id")
-      .all() as {
-      doc: string;
-    }[];
-    return rows.map((r) => Trial.parse(JSON.parse(r.doc)));
+  openTrials(jobId?: string): Trial[] {
+    const rows = this.db.prepare(
+      `SELECT id, job_id, doc FROM trials INDEXED BY trials_open_job
+       WHERE state != 'done' ${jobId === undefined ? "" : "AND job_id = ?"} ORDER BY id`,
+    );
+    return Array.from(rows.iterate(...(jobId === undefined ? [] : [jobId])), (r) =>
+      trialOf(r.id as string, r.job_id as string, r.doc as string),
+    );
+  }
+
+  /** Recovery reloads each Trial when advancing it. Avoid copying every batch plan here. */
+  *recoveryTrials() {
+    const rows = this.db.prepare(
+      `SELECT id, job_id AS job,
+         CASE WHEN state = 'pending' THEN json_extract(doc, '$.batch.plan.id') END AS batch,
+         CASE WHEN state = 'pending' THEN json_extract(doc, '$.batch.plan.digest') END AS digest
+       FROM trials INDEXED BY trials_open_job WHERE state != 'done' ORDER BY id`,
+    );
+    for (const row of rows.iterate())
+      yield row as { id: string; job: string; batch: string | null; digest: string | null };
+  }
+
+  pendingBatchTrials(jobId: string, batchId: string): Trial[] {
+    const rows = this.fixed(
+      `SELECT id, doc FROM trials INDEXED BY trials_job
+        WHERE job_id = ? AND state = 'pending' AND json_extract(doc, '$.batch.plan.id') = ?
+        ORDER BY id`,
+    ).all(jobId, batchId);
+    return rows.map((row) => trialOf(row.id as string, jobId, row.doc as string));
   }
 
   pendingTrialCleanup(): Trial[] {
@@ -993,7 +1807,18 @@ const syncOf = (r: SyncRow): RemoteSync => ({
   done: r.done === 1,
 });
 
-const RUN_VIEW = `SELECT doc, remote_sync.done AS sync_done FROM runs
+function reportRunOf(doc: string | null | undefined): ReportRun | null {
+  return doc == null ? null : ReportRun.parse(JSON.parse(doc));
+}
+
+function trialOf(id: string, jobId: string, doc: string): Trial {
+  const trial = Trial.parse(JSON.parse(doc));
+  if (trial.id !== id || trial.jobId !== jobId) throw new Error(`inconsistent trial record: ${id}`);
+  return trial;
+}
+
+const RUN_FIELDS = "doc, remote_sync.done AS sync_done";
+const RUN_VIEW = `SELECT ${RUN_FIELDS} FROM runs
   LEFT JOIN remote_sync ON remote_sync.run_id = runs.id`;
 type RunRow = { doc: string; sync_done: number | null };
 function runOf(row: RunRow): Run {

@@ -1,11 +1,16 @@
 // The official Harbor runtime's Orbit side: planning, result import and runner-verified trials.
 // Runs and the Harbor runner are explicit doubles here; real Trials are validated separately.
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -28,6 +33,7 @@ import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { checkTaskMethods } from "../src/bench/planning.ts";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import { BenchService } from "../src/bench/service.ts";
+import { TrialMachine } from "../src/bench/trials.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterRequest,
@@ -84,6 +90,69 @@ function root() {
   dirs.push(r);
   return r;
 }
+
+function interpreterFixture() {
+  const dir = root();
+  const target = join(dir, "interpreter");
+  const python = join(dir, "venv with spaces", "bin", "python");
+  const marker = join(dir, "executed");
+  write(target, `#!/bin/sh\ntouch "${marker}"\nexit 1\n`);
+  chmodSync(target, 0o700);
+  mkdirSync(join(python, ".."), { recursive: true });
+  symlinkSync(target, python);
+  return { target, python, marker };
+}
+
+it("checks the official executable without running it or blocking accepted retries", async () => {
+  const advance = vi.spyOn(TrialMachine.prototype, "advanceAll").mockImplementation(() => {});
+  const r = root();
+  task(r, "sep", SEPARATE);
+  const paths = orbitPaths({ ORBIT_HOME: root() });
+  ensureHome(paths);
+  const store = new Store(paths.db);
+  stores.push(store);
+  const runs = new RunService({ store, paths, probe: vi.fn() });
+  const registry = new BenchmarkRegistry(paths.benchmarks);
+  const { target, python, marker } = interpreterFixture();
+  const bench = new BenchService({
+    store,
+    paths,
+    runs,
+    registry,
+    self: [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))],
+  });
+  const input = {
+    requestId: randomUUID(),
+    benchmark: "fixture",
+    methods: [{ name: "o", agent: "oracle" as const }],
+  };
+  const register = (harborPython: string) =>
+    bench.library.register({
+      name: "fixture",
+      path: r,
+      adapter: "harbor",
+      config: { harborPython },
+    });
+  const invalid = /harborPython.*executable.*daemon/i;
+  await register(join(python, ".."));
+  await expect(bench.check(input)).rejects.toThrow(invalid);
+  chmodSync(target, 0o600);
+  await register(python);
+  await expect(bench.submit(input)).rejects.toThrow(invalid);
+  expect(existsSync(paths.bench)).toBe(false);
+  chmodSync(target, 0o700);
+  expect((await bench.check(input)).tasks).toEqual(["sep"]);
+  const job = await bench.submit(input);
+  expect(job.benchmarkSnapshot?.config.harborPython).toBe(python);
+  renameSync(target, `${target}-moved`);
+  expect((await bench.submit(input)).id).toBe(job.id);
+  await expect(bench.check(input)).rejects.toThrow(invalid);
+  await expect(bench.submit({ ...input, requestId: randomUUID() })).rejects.toThrow(invalid);
+  expect(readdirSync(paths.bench)).toEqual([job.id]);
+  expect(advance).toHaveBeenCalledTimes(1);
+  expect(existsSync(marker)).toBe(false);
+  expect(existsSync(paths.runs)).toBe(false);
+});
 
 it("lists only the single-step instruction that Harbor gives the agent", () => {
   const r = root();
@@ -614,7 +683,7 @@ it("scores a runner-verified trial from its solve Run without a verify Run", asy
     path: r,
     adapter: "harbor",
     passEnv: ["FIXTURE_JUDGE_SETTING"],
-    config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+    config: { runtime: "official", harborPython: interpreterFixture().python },
   });
   const bench = new BenchService({
     store,
@@ -694,7 +763,7 @@ it("keeps runner verification when a restart adopts an unlinked solve", async ()
     name: "fixture",
     path: r,
     adapter: "harbor",
-    config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+    config: { runtime: "official", harborPython: interpreterFixture().python },
   });
   const self = [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))];
   const first = new BenchService({ store, paths, runs, registry, self });
@@ -787,7 +856,7 @@ it.each([
       name: "fixture",
       path: r,
       adapter: "harbor",
-      config: { runtime: "official", harborPython: "/opt/harbor/bin/python" },
+      config: { runtime: "official", harborPython: interpreterFixture().python },
       ...(fileTimeout ? { resources } : {}),
     });
     const self = [process.execPath, fileURLToPath(new URL("../src/bin.ts", import.meta.url))];
@@ -934,8 +1003,9 @@ command = "true"
   });
   const spec = (agent: string) =>
     ({ tasks: ["tools"], methods: [{ name: "m", agent }] }) as unknown as BenchJobSpec;
-  expect(() => checkTaskMethods(spec("oracle"), [official])).not.toThrow();
-  expect(() => checkTaskMethods(spec("codex"), [official])).toThrow(
+  const byId = new Map([[official.id, official]]);
+  expect(() => checkTaskMethods(spec("oracle"), byId)).not.toThrow();
+  expect(() => checkTaskMethods(spec("codex"), byId)).toThrow(
     /tools does not admit method m \(codex\).*official runtime/,
   );
 });

@@ -1,5 +1,14 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   IconAlert,
   IconArrowDown,
@@ -9,135 +18,79 @@ import {
   IconSearch,
   IconWrap,
 } from "../../components/icons.tsx";
-import { Empty, Kbd, Loading } from "../../components/ui.tsx";
+import { Empty, Kbd, Link, Loading } from "../../components/ui.tsx";
 import { api, logUrl, type Run } from "../../lib/api.ts";
 import { bytes, isActive } from "../../lib/format.ts";
 import { useHotkeys } from "../../lib/hotkeys.ts";
 import {
+  advanceLog,
   ansiSpans,
-  appendLogBuffer,
   canReadMoreLogs,
-  emptyLogBuffer,
-  type LogBuffer,
+  expandLog,
+  initialLog,
   type LogLine,
+  logReadLimit,
   toLines,
 } from "../../lib/log.ts";
 import { setHash, setQuery, useLocation } from "../../lib/router.ts";
 import { usePageVisible } from "../../lib/use.ts";
 
-/** Skip older source bytes on initial load; the live text buffer is bounded separately. */
-const MAX_BYTES = 48 * 1024 * 1024;
-const CHUNK = 2 * 1024 * 1024;
-interface LogState extends LogBuffer {
-  next: number;
-  size: number;
-  /** Byte offset where the loaded window starts (>0 when the head was skipped). */
-  start: number;
-  eof: boolean;
-  loaded: boolean;
-  error: string | null;
-  revision?: string;
-  resets: number;
-}
+const MAX_MARKS_PER_LINE = 32;
 
-function useLog(run: Run) {
+function useLog(run: Run, history: boolean) {
   const visible = usePageVisible();
-  const [st, setSt] = useState<LogState>({
-    ...emptyLogBuffer(),
-    next: 0,
-    size: 0,
-    start: 0,
-    eof: false,
-    loaded: false,
-    error: null,
-    resets: 0,
-  });
-  const ref = useRef(st);
-  ref.current = st;
-  const busy = useRef(false);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const [st, setSt] = useState(() => initialLog(!history));
+  const [error, setError] = useState<string | null>(null);
+  const cursor = useRef(st);
+  const request = useRef<AbortController | null>(null);
   const active = isActive(run.state);
+  // A search made before the first response still needs the tail's end cursor.
+  const historyReady = history && (st.loaded || !st.tail);
 
   const pull = useCallback(async () => {
-    if (busy.current) return;
-    busy.current = true;
+    if (request.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
     try {
-      let s = ref.current;
-      // First fetch: learn the size; skip the head of very large logs.
-      if (!s.loaded) {
-        const probe = await api.logs(run.id, 0, 1);
-        if (!alive.current) return;
-        const start = probe.size > MAX_BYTES ? probe.size - MAX_BYTES : 0;
-        s = {
-          ...s,
-          ...emptyLogBuffer(start > 0),
-          next: start,
-          start,
-          size: probe.size,
-          revision: probe.revision,
-        };
+      if (historyReady) cursor.current = expandLog(cursor.current);
+      else if (cursor.current.catchUp) {
+        cursor.current = cursor.current.catchUp;
+        setError(null);
+        if (cursor.current.eof) return;
       }
-      for (let i = 0; i < 64 && alive.current && document.visibilityState !== "hidden"; i++) {
-        const c = await api.logs(run.id, s.next, CHUNK, s.revision);
-        if (!alive.current) return;
-        if (
-          c.reset ||
-          c.size < s.next ||
-          (s.revision !== undefined && c.revision !== undefined && s.revision !== c.revision)
-        ) {
-          const start = Math.max(0, c.size - MAX_BYTES);
-          s = {
-            ...emptyLogBuffer(start > 0),
-            next: start,
-            size: c.size,
-            start,
-            eof: false,
-            loaded: true,
-            error: null,
-            revision: c.revision,
-            resets: s.resets + (s.loaded && s.size > 0 ? 1 : 0),
-          };
-          ref.current = s;
-          setSt(s);
-          continue;
-        }
-        s = {
-          ...s,
-          ...appendLogBuffer(s, c.text),
-          next: c.next,
-          size: c.size,
-          revision: c.revision,
-          eof: c.eof,
-          loaded: true,
-          error: null,
-        };
-        ref.current = s;
-        if (alive.current) setSt(s);
-        if (!canReadMoreLogs(c)) break;
+      for (let i = 0; i < 64 && document.visibilityState !== "hidden"; i++) {
+        const s = cursor.current;
+        const c = await api.logs(run.id, s.next, logReadLimit(s), s.revision, signal);
+        if (signal.aborted) return;
+        const next = advanceLog(s, c);
+        cursor.current = next;
+        setError(null);
+        // A retry resumes at the failed chunk. Partial history never replaces newer lines.
+        if (!next.catchUp && next !== s) setSt(next);
+        if (next.loaded && !canReadMoreLogs(c)) break;
       }
     } catch (e) {
-      // Preserve loaded text while subsequent polls retry a failed request.
-      if (alive.current) setSt({ ...ref.current, error: (e as Error).message });
+      if (!signal.aborted) setError((e as Error).message);
     } finally {
-      busy.current = false;
+      if (request.current === controller) request.current = null;
     }
-  }, [run.id]);
+  }, [run.id, historyReady]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: final sync/cleanup transitions need a fresh read
   useEffect(() => {
     if (visible) void pull();
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
   }, [pull, run.state, run.cleanup, run.recordSync, visible]);
+  const expanding = history && st.tail;
   useEffect(() => {
-    if ((!active && st.eof) || !visible) return;
+    if ((!active && st.eof && !error && !expanding) || !visible) return;
     const timer = setInterval(() => void pull(), 1000);
     return () => clearInterval(timer);
-  }, [active, st.eof, pull, visible]);
+  }, [active, st.eof, error, expanding, pull, visible]);
 
   const lines = useMemo(
     () =>
@@ -148,7 +101,7 @@ function useLog(run: Run) {
         : st.lines,
     [st.lines, st.partial, st.partialClipped, st.nextN],
   );
-  return { ...st, lines, retry: pull };
+  return { ...st, lines, error, expanding, retry: pull };
 }
 
 /** True when `re` matches a non-empty part of `text` (an empty match highlights nothing). */
@@ -167,8 +120,15 @@ function parseHash(h: string): [number, number] | null {
 }
 
 export function LogsTab({ run }: { run: Run }) {
-  const log = useLog(run);
   const loc = useLocation();
+  const range = useMemo(() => parseHash(loc.hash), [loc.hash]);
+  const linked = !!range || loc.query.get("err") === "1";
+  const [history, setHistory] = useState<"explicit" | "search" | null>(linked ? "explicit" : null);
+  const log = useLog(run, history !== null);
+  const pendingJump = useRef<"error" | "match" | null>(null);
+  useEffect(() => {
+    if (linked && log.tail) setHistory("explicit");
+  }, [linked, log.tail]);
   const [q, setQ] = useState("");
   const [regex, setRegex] = useState(false);
   const [caseSens, setCaseSens] = useState(false);
@@ -179,13 +139,17 @@ export function LogsTab({ run }: { run: Run }) {
   const downloadLabel =
     run.remote && run.recordSync !== "complete" ? "Download collected log" : "Download full log";
   const [follow, setFollow] = useState(running);
-  const [cur, setCur] = useState(0);
+  const [matchLine, setMatchLine] = useState(0);
   const [seen, setSeen] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const range = parseHash(loc.hash);
+  const regexError = useId();
+  const first = log.lines[0]?.n;
+  const last = log.lines.at(-1)?.n;
+  const outside =
+    !log.tail && range && (range[1] <= log.dropped || (log.eof && range[0] > (last ?? 0)));
   const jumpedErr = useRef(false);
-  const jumpedHash = useRef(false);
+  const jumpedHash = useRef("");
 
   const re = useMemo(() => {
     if (!q) return null;
@@ -199,43 +163,52 @@ export function LogsTab({ run }: { run: Run }) {
     }
   }, [q, regex, caseSens]);
   const badRegex = Boolean(q) && !re;
+  const canFilter = Boolean(re) && log.loaded && !log.tail;
+  const filtering = filter && canFilter;
+
+  const visible = useMemo(
+    () => (hideSys ? log.lines.filter((l) => l.kind !== "sys") : log.lines),
+    [hideSys, log.lines],
+  );
 
   // Within one source, only scan new complete lines and the changing partial line.
-  const searched = useRef<{ re: RegExp | null; resets: number; upTo: number; out: number[] }>({
-    re: null,
-    resets: 0,
-    upTo: 0,
-    out: [],
-  });
+  const searched = useRef<{
+    re: RegExp;
+    resets: number;
+    hideSys: boolean;
+    upTo: number;
+    out: number[];
+  } | null>(null);
   const matchLines = useMemo(() => {
-    if (!re) return [];
+    if (!re || log.tail) return [];
     const c = searched.current;
     const first = log.lines[0]?.n ?? 0;
-    const sameSource = c.re === re && c.resets === log.resets;
+    const sameSource = c?.re === re && c.resets === log.resets && c.hideSys === hideSys;
     const prev = sameSource ? c.out.filter((n) => n >= first && n <= c.upTo) : [];
     const from = sameSource ? c.upTo : 0;
     const out = prev;
-    for (const l of log.lines) if (l.n > from && hasMatch(re, l.plain)) out.push(l.n);
+    for (const l of visible) if (l.n > from && hasMatch(re, l.plain)) out.push(l.n);
     searched.current = {
       re,
       resets: log.resets,
+      hideSys,
       upTo: log.nextN - 1,
       out: out.filter((n) => n < log.nextN),
     };
     return out;
-  }, [log.lines, log.nextN, log.resets, re]);
+  }, [log.lines, log.nextN, log.resets, log.tail, re, visible, hideSys]);
 
-  const selectedMatch = Math.min(cur, Math.max(0, matchLines.length - 1));
+  // Evicting earlier matches changes the ordinal, not the selected source line.
+  const selectedMatch = useMemo(
+    () => (matchLine ? Math.max(0, matchLines.indexOf(matchLine)) : 0),
+    [matchLines, matchLine],
+  );
 
   const shown = useMemo(() => {
-    let ls = log.lines;
-    if (hideSys) ls = ls.filter((l) => l.kind !== "sys");
-    if (filter && re) {
-      const set = new Set(matchLines);
-      ls = ls.filter((l) => set.has(l.n));
-    }
-    return ls;
-  }, [log.lines, hideSys, filter, re, matchLines]);
+    if (!filtering) return visible;
+    const set = new Set(matchLines);
+    return visible.filter((l) => set.has(l.n));
+  }, [visible, filtering, matchLines]);
 
   const errLines = useMemo(
     () => log.lines.filter((l) => l.kind === "err").map((l) => l.n),
@@ -244,10 +217,26 @@ export function LogsTab({ run }: { run: Run }) {
 
   const v = useVirtualizer({
     count: shown.length,
+    // When older lines leave the buffer, keep the reader on the same source line.
+    getItemKey: useCallback(
+      (index: number) => (shown[index] as LogLine).n - log.prepended,
+      [shown, log.prepended],
+    ),
+    anchorTo: follow ? "start" : "end",
     getScrollElement: () => scroller.current,
     estimateSize: () => 20,
     overscan: 30,
   });
+  useEffect(() => {
+    // Wrapped lines have measured heights. Their source numbers keep increasing.
+    if (log.dropped || log.prepended)
+      for (const key of v.itemSizeCache.keys())
+        if (typeof key === "number" && key <= log.dropped - log.prepended)
+          v.itemSizeCache.delete(key);
+  }, [log.dropped, log.prepended, v]);
+  useEffect(() => {
+    if (!wrap) v.measure();
+  }, [v, wrap]);
 
   const indexOfLine = useCallback(
     (n: number) => {
@@ -266,60 +255,105 @@ export function LogsTab({ run }: { run: Run }) {
     [shown],
   );
 
+  const [reveal, setReveal] = useState<number | null>(null);
   const scrollToLine = useCallback(
-    (n: number) => {
+    (n: number, target: "line" | "match" = "line") => {
       setFollow(false);
+      scroller.current?.scrollIntoView({ block: "nearest" });
       v.scrollToIndex(indexOfLine(n), { align: "center" });
+      setReveal(target === "match" ? n : null);
+      if (target === "line") scroller.current?.scrollTo({ left: 0 });
     },
     [v, indexOfLine],
   );
 
   // Follow: stick to the bottom as lines arrive.
+  const openedTail = useRef(false);
   useEffect(() => {
-    if (follow && shown.length) {
+    if (shown.length && (follow || (log.tail && !openedTail.current))) {
+      openedTail.current = true;
       v.scrollToIndex(shown.length - 1, { align: "end" });
-      setSeen(shown.at(-1)?.n ?? 0);
+      setSeen((shown.at(-1)?.n ?? 0) - log.prepended);
     }
-  }, [follow, shown, v]);
+  }, [follow, shown, v, log.tail, log.prepended]);
 
   useEffect(() => {
     if (log.resets === 0) return;
-    setCur(0);
+    setMatchLine(0);
     setSeen(0);
-    jumpedHash.current = true;
+    pendingJump.current = null;
+    jumpedHash.current = location.hash.slice(1);
     jumpedErr.current = true;
     setQuery({ err: null }, { hash: "" });
   }, [log.resets]);
 
   // Deep links: #L10-L20 and ?err=1 (from Overview).
   useEffect(() => {
-    if (!log.loaded || jumpedHash.current) return;
-    if (range && log.lines.length >= range[0]) {
-      jumpedHash.current = true;
-      scrollToLine(range[0]);
+    if (!range) {
+      jumpedHash.current = "";
+      return;
     }
-  }, [log.loaded, log.lines.length, range, scrollToLine]);
+    if (log.tail || jumpedHash.current === loc.hash || first === undefined || last === undefined)
+      return;
+    if (first > range[1] || last < range[0]) return;
+    jumpedHash.current = loc.hash;
+    scrollToLine(Math.max(range[0], first));
+  }, [first, last, loc.hash, range, scrollToLine, log.tail]);
   useEffect(() => {
-    if (jumpedErr.current || !log.eof) return;
+    if (log.tail || jumpedErr.current || !log.eof) return;
     if (new URLSearchParams(location.search).get("err") === "1") {
       jumpedErr.current = true;
       // Drop the one-shot flag so it doesn't stick to later tab switches.
       setQuery({ err: null }, { hash: errLines[0] ? `L${errLines[0]}` : undefined });
-      if (errLines[0]) scrollToLine(errLines[0]);
+      if (errLines[0]) {
+        jumpedHash.current = `L${errLines[0]}`;
+        scrollToLine(errLines[0]);
+      }
     }
-  }, [log.eof, errLines, scrollToLine]);
+  }, [log.eof, log.tail, errLines, scrollToLine]);
+
+  useEffect(() => {
+    if (log.tail || !log.loaded || !pendingJump.current || (wrap && v.isScrolling)) return;
+    const error = pendingJump.current === "error";
+    pendingJump.current = null;
+    const line = error ? errLines[0] : matchLines[0];
+    if (!line) return;
+    if (error) {
+      jumpedHash.current = `L${line}`;
+      setHash(jumpedHash.current);
+    }
+    scrollToLine(line, error ? "line" : "match");
+  }, [errLines, log.loaded, log.tail, matchLines, scrollToLine, wrap, v.isScrolling]);
 
   const gotoMatch = (i: number) => {
+    if (log.tail && re) {
+      pendingJump.current = "match";
+      return;
+    }
     if (!matchLines.length) return;
     const k = (i + matchLines.length) % matchLines.length;
-    setCur(k);
-    scrollToLine(matchLines[k] as number);
+    const line = matchLines[k] as number;
+    setMatchLine(line);
+    scrollToLine(line, "match");
   };
   const jumpError = () => {
+    if (log.tail) {
+      pendingJump.current = "error";
+      setHistory("explicit");
+      return;
+    }
     if (!errLines.length) return;
     const after = errLines.find((n) => !range || n > range[0]) ?? (errLines[0] as number);
-    setHash(`L${after}`);
-    scrollToLine(after);
+    const hash = `L${after}`;
+    if (filtering && shown[indexOfLine(after)]?.n !== after) {
+      // Let the line-link effect scroll once the error is visible.
+      jumpedHash.current = "";
+      setFilter(false);
+    } else {
+      jumpedHash.current = hash;
+      scrollToLine(after);
+    }
+    setHash(hash);
   };
 
   useHotkeys({
@@ -337,34 +371,60 @@ export function LogsTab({ run }: { run: Run }) {
     if (!el) return;
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
     if (atBottom !== follow) setFollow(atBottom);
-    if (atBottom) setSeen(shown.at(-1)?.n ?? 0);
+    if (atBottom) setSeen((shown.at(-1)?.n ?? 0) - log.prepended);
+    else if (log.tail && el.scrollTop <= 20) setHistory("explicit");
   };
 
   const onLineClick = (n: number, e: React.MouseEvent) => {
-    if (e.shiftKey && range) setHash(`L${Math.min(range[0], n)}-L${Math.max(range[1], n)}`);
-    else if (range && range[0] === n && range[1] === n) setHash("");
-    else setHash(`L${n}`);
+    if (e.shiftKey && range)
+      jumpedHash.current = `L${Math.min(range[0], n)}-L${Math.max(range[1], n)}`;
+    else if (range && range[0] === n && range[1] === n) jumpedHash.current = "";
+    else jumpedHash.current = `L${n}`;
+    setHash(jumpedHash.current);
   };
 
   // Only live output counts as "new"; a finished log loads all at once.
-  const newLines =
-    follow || !running ? 0 : shown.reduce((count, line) => count + Number(line.n > seen), 0);
+  const newLines = useMemo(
+    () =>
+      follow || !running
+        ? 0
+        : shown.reduce((count, line) => count + Number(line.n > seen + log.prepended), 0),
+    [follow, running, shown, seen, log.prepended],
+  );
   const curLine = matchLines[selectedMatch];
+  // The virtualizer may mount the match several renders after a jump and remeasure wrapped lines.
+  useLayoutEffect(() => {
+    if (!reveal || (wrap && v.isScrolling)) return;
+    if (reveal === curLine) {
+      const mark = scroller.current?.querySelector("mark.cur");
+      if (!mark) return;
+      mark.scrollIntoView({ block: "nearest", inline: "center" });
+    }
+    setReveal(null);
+  });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+    <div className="run-logs">
       <div className="toolbar">
         <div className="search" style={{ width: 320 }}>
           <IconSearch size={14} />
           <input
             ref={searchRef}
             className="input mono"
-            style={{ paddingRight: 70, borderColor: badRegex ? "var(--st-failed)" : undefined }}
+            aria-label="Search logs"
+            aria-invalid={badRegex}
+            aria-describedby={badRegex ? regexError : undefined}
+            style={{
+              paddingRight: badRegex ? 104 : 70,
+              borderColor: badRegex ? "var(--st-failed)" : undefined,
+            }}
             placeholder={regex ? "regex…" : "Search logs…"}
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
-              setCur(0);
+              setMatchLine(0);
+              if (pendingJump.current === "match") pendingJump.current = null;
+              if (log.tail && history !== "explicit") setHistory(e.target.value ? "search" : null);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter")
@@ -379,7 +439,11 @@ export function LogsTab({ run }: { run: Run }) {
           <span className="faint mono" style={{ position: "absolute", right: 8, fontSize: 11 }}>
             {q ? (
               badRegex ? (
-                "invalid"
+                <span id={regexError} role="status">
+                  Invalid regex
+                </span>
+              ) : !log.loaded || log.tail ? (
+                "…"
               ) : (
                 `${matchLines.length ? selectedMatch + 1 : 0}/${matchLines.length}`
               )
@@ -392,6 +456,7 @@ export function LogsTab({ run }: { run: Run }) {
           <button
             type="button"
             className={regex ? "on" : ""}
+            aria-label="Regular expression"
             aria-pressed={regex}
             onClick={() => setRegex(!regex)}
             title="Regular expression"
@@ -401,6 +466,7 @@ export function LogsTab({ run }: { run: Run }) {
           <button
             type="button"
             className={caseSens ? "on" : ""}
+            aria-label="Match case"
             aria-pressed={caseSens}
             onClick={() => setCaseSens(!caseSens)}
             title="Match case"
@@ -428,11 +494,11 @@ export function LogsTab({ run }: { run: Run }) {
         </button>
         <button
           type="button"
-          className={`btn sm${filter ? " on" : ""}`}
-          aria-pressed={filter}
+          className={`btn sm${filtering ? " on" : ""}`}
+          aria-pressed={filtering}
           onClick={() => setFilter(!filter)}
           title="Show only matching lines"
-          disabled={!re}
+          disabled={!canFilter}
         >
           <IconFilter size={13} /> Only matches
         </button>
@@ -441,14 +507,18 @@ export function LogsTab({ run }: { run: Run }) {
           type="button"
           className="btn sm"
           onClick={jumpError}
-          disabled={!errLines.length}
+          disabled={!log.tail && !errLines.length}
           title="Jump to next error-looking line (e)"
         >
           <IconAlert
             size={13}
             style={{ color: errLines.length ? "var(--st-failed)" : undefined }}
           />
-          {errLines.length ? `${errLines.length} error lines` : "No errors"}
+          {log.tail
+            ? "Find errors"
+            : errLines.length
+              ? `${errLines.length} error lines`
+              : "No errors"}
         </button>
         <button
           type="button"
@@ -477,31 +547,75 @@ export function LogsTab({ run }: { run: Run }) {
         >
           <IconArrowDown size={13} /> Follow
         </button>
-        <a className="btn sm icon" href={logUrl(run.id, true)} title={downloadLabel}>
+        <a
+          className="btn sm icon"
+          href={logUrl(run.id, true)}
+          download={`${run.id}.log`}
+          title={downloadLabel}
+        >
           <IconDownload size={14} />
         </a>
       </div>
-      {(log.start > 0 || log.dropped > 0 || log.clipped) && (
-        <div
-          className="callout"
-          role="status"
-          style={
-            {
-              display: "block",
-              borderRadius: 0,
-              "--c": "var(--st-cancelled)",
-            } as React.CSSProperties
-          }
-        >
-          <div>Limited log preview. Search covers retained text only.</div>
-          {log.start > 0 && (
-            <div>The beginning was skipped; line numbers are relative to this window.</div>
+      {log.loaded && log.tail ? (
+        <div className="callout" role="status" style={{ flexWrap: "wrap", borderRadius: 0 }}>
+          <span className="grow">
+            Latest output only.{" "}
+            {log.expanding
+              ? log.error
+                ? "Earlier lines unavailable."
+                : "Loading earlier lines…"
+              : "Scroll to the top or search to load earlier lines and line numbers."}
+          </span>
+          {log.expanding ? (
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => {
+                pendingJump.current = null;
+                setQ("");
+                setHistory(null);
+                if (linked) setQuery({ err: null }, { hash: "" });
+              }}
+            >
+              {q ? "Stop loading and clear search" : "Stop loading earlier lines"}
+            </button>
+          ) : (
+            <button type="button" className="btn sm" onClick={() => setHistory("explicit")}>
+              Load earlier lines
+            </button>
           )}
-          {log.dropped > 0 && (
-            <div>{log.dropped.toLocaleString()} older lines were removed from this view.</div>
-          )}
-          {log.clipped && <div>Lines marked … show their ending; the beginning was omitted.</div>}
-          <a href={logUrl(run.id, true)}>{downloadLabel}</a>.
+        </div>
+      ) : (
+        (log.start > 0 || log.dropped > 0 || log.clipped) && (
+          <div
+            className="callout"
+            role="status"
+            style={
+              {
+                display: "block",
+                borderRadius: 0,
+                "--c": "var(--st-cancelled)",
+              } as React.CSSProperties
+            }
+          >
+            <div>Limited log preview. Search covers retained text only.</div>
+            {log.start > 0 && (
+              <div>The beginning was skipped; line numbers are relative to this window.</div>
+            )}
+            {log.dropped > 0 && (
+              <div>{log.dropped.toLocaleString()} older lines were removed from this view.</div>
+            )}
+            {log.clipped && <div>Lines marked … show their ending; the beginning was omitted.</div>}
+            <a href={logUrl(run.id, true)} download={`${run.id}.log`}>
+              {downloadLabel}
+            </a>
+            .
+          </div>
+        )
+      )}
+      {outside && (
+        <div className="callout" role="status">
+          The selected line is outside the retained log.
         </div>
       )}
       {log.resets > 0 && (
@@ -520,7 +634,7 @@ export function LogsTab({ run }: { run: Run }) {
       )}
       {!log.loaded && log.error ? (
         <Empty title="Could not load logs">
-          <p>{log.error}</p>
+          <p role="alert">{log.error}</p>
           <button type="button" className="btn sm" onClick={() => void log.retry()}>
             Retry
           </button>
@@ -528,17 +642,7 @@ export function LogsTab({ run }: { run: Run }) {
       ) : !log.loaded ? (
         <Loading what="Loading logs" />
       ) : log.lines.length === 0 ? (
-        <Empty
-          title={
-            run.state === "queued" ? "Waiting to start" : running ? "No output yet" : "No output"
-          }
-        >
-          {run.state === "queued"
-            ? run.reason
-            : running
-              ? "Lines appear here as the container writes them."
-              : null}
-        </Empty>
+        <EmptyLog run={run} running={running} />
       ) : (
         <div ref={scroller} className={`logview${wrap ? " wrap" : ""}`} onScroll={onScroll}>
           <div
@@ -551,7 +655,7 @@ export function LogsTab({ run }: { run: Run }) {
           >
             {v.getVirtualItems().map((item) => {
               const l = shown[item.index] as LogLine;
-              const hl = range && l.n >= range[0] && l.n <= range[1];
+              const hl = !log.tail && range && l.n >= range[0] && l.n <= range[1];
               return (
                 <div
                   key={item.key}
@@ -566,9 +670,11 @@ export function LogsTab({ run }: { run: Run }) {
                     transform: `translateY(${item.start}px)`,
                   }}
                 >
-                  <span className="ln" onClick={(e) => onLineClick(l.n, e)}>
-                    {l.n}
-                  </span>
+                  {!log.tail && (
+                    <span className="ln" onClick={(e) => onLineClick(l.n, e)}>
+                      {l.n}
+                    </span>
+                  )}
                   <span className="tx">
                     {l.clipped && (
                       <span className="faint" title="Beginning of line omitted from this preview">
@@ -599,12 +705,18 @@ export function LogsTab({ run }: { run: Run }) {
           fontSize: 11,
         }}
       >
-        <span className="num">
-          {log.lines.length.toLocaleString()} lines · {bytes(log.size)}
-        </span>
-        {filter && re && <span>· showing {shown.length.toLocaleString()} matching</span>}
+        {log.loaded && (
+          <span className="num">
+            {log.lines.length.toLocaleString()} lines · {bytes(log.size)}
+          </span>
+        )}
+        {filtering && <span>· showing {shown.length.toLocaleString()} matching</span>}
         <div className="spacer" />
-        {running ? (
+        {log.error ? (
+          <span>{log.loaded ? "Last loaded output" : "Log unavailable"}</span>
+        ) : !log.loaded ? null : run.state === "queued" ? (
+          <span>{run.stopRequested === "cancel" ? "cancelling" : "queued"}</span>
+        ) : running ? (
           <span className="row" style={{ gap: 6 }}>
             <span
               className="dot pulse"
@@ -617,38 +729,87 @@ export function LogsTab({ run }: { run: Run }) {
         ) : (
           <span>collecting…</span>
         )}
-        <span>
-          click a line number to link it · shift-click for a range · <Kbd>n</Kbd> <Kbd>N</Kbd>{" "}
-          <Kbd>e</Kbd> <Kbd>f</Kbd>
-        </span>
+        {log.loaded && (
+          <span>
+            {log.tail
+              ? "Load up to 48 MiB for line links"
+              : "click a line number to link it · shift-click for a range"}{" "}
+            · <Kbd>n</Kbd> <Kbd>N</Kbd> <Kbd>e</Kbd> <Kbd>f</Kbd>
+          </span>
+        )}
       </div>
     </div>
   );
 }
 
-function LineText({ line, re, current }: { line: LogLine; re: RegExp | null; current: boolean }) {
-  if (re && hasMatch(re, line.plain)) {
+function EmptyLog({ run, running }: { run: Run; running: boolean }) {
+  if (isActive(run.state) && run.stopRequested === "cancel")
+    return <Empty title="Cancellation requested">Waiting for confirmation.</Empty>;
+  if (run.state === "queued") {
+    if (run.placement?.mode === "manual")
+      return (
+        <Empty title="Waiting for manual assignment">
+          <Link href={`/resources?queue=${encodeURIComponent(run.id)}`}>Assign resources →</Link>
+        </Empty>
+      );
+    return <Empty title="Waiting to start">{run.reason}</Empty>;
+  }
+  return running ? (
+    <Empty title="No output yet">Lines appear here as the container writes them.</Empty>
+  ) : (
+    <Empty title="No output" />
+  );
+}
+
+const LineText = memo(function LineText({
+  line,
+  re,
+  current,
+}: {
+  line: LogLine;
+  re: RegExp | null;
+  current: boolean;
+}) {
+  if (re) {
     const parts: React.ReactNode[] = [];
     let last = 0;
     let k = 0;
     for (const m of line.plain.matchAll(re)) {
       if (m[0] === "") continue;
+      if (k === MAX_MARKS_PER_LINE)
+        return (
+          <span
+            title={`Only the first ${MAX_MARKS_PER_LINE} matches on this line are highlighted.`}
+          >
+            {parts}
+            {line.plain.slice(last)}
+          </span>
+        );
       const i = m.index ?? 0;
       parts.push(line.plain.slice(last, i));
       parts.push(
-        <mark key={k++} className={current && k === 1 ? "cur" : ""}>
+        <mark key={k} className={current && k === 0 ? "cur" : ""}>
           {m[0]}
         </mark>,
       );
+      k++;
       last = i + m[0].length;
     }
-    parts.push(line.plain.slice(last));
-    return <>{parts}</>;
+    if (k)
+      return (
+        <>
+          {parts}
+          {line.plain.slice(last)}
+        </>
+      );
   }
   if (!line.raw.includes("\x1b")) return <>{line.raw || " "}</>;
+  const spans = ansiSpans(line.raw);
+  if (!spans)
+    return <span title="Frequent color changes. Showing plain text.">{line.plain || " "}</span>;
   return (
     <>
-      {ansiSpans(line.raw).map((s, i) => (
+      {spans.map((s, i) => (
         <span
           key={String(i)}
           style={{
@@ -665,4 +826,4 @@ function LineText({ line, re, current }: { line: LogLine; re: RegExp | null; cur
       ))}
     </>
   );
-}
+});

@@ -1,6 +1,6 @@
 # Orbit status
 
-Updated 2026-12-25. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
+Updated 2026-12-26. [Current design](design.md) · [Target architecture](architecture.md) · [Scheduling plan](scheduling.md) · [Docs](README.md).
 
 **Positioning.** Two mainlines: **(A)** onboard benchmarks and agents and evaluate them Harbor-style; **(B)** schedule resources to speed up agent evaluation and large-scale RSI experiments. Other implemented features are maintained, not expanded.
 
@@ -30,7 +30,7 @@ Updated 2026-12-25. [Current design](design.md) · [Target architecture](archite
 - **RSI limits.** Portable Docker solves with separate verification can run on workers. Verification and scoring use retained local outputs. Host-dependent candidates remain local. FlashRSI supports text input with public prompts and mean scoring. HarnessGrad resumes by round and FlashRSI requires a stable call ID for replay. Live budgets and SICA statistical selection remain unverified.
 - **Real validation gaps.** Several GUI/KVM/GPU integrations, full-suite parity for every adapter.
 - **Known issues.** Docker userns-remap/rootless output-permission adaptation is missing; independent users' daemons can lease the same free GPU.
-- **[Local storage](guides/local-data.md).** Fresh installations group data under `~/.orbit/data` on demand. Existing flat layouts and configured paths are preserved. Settings shows the active data directory. `orbit config --json` shows the next startup paths.
+- **[Local storage](guides/local-data.md).** Fresh installations use `~/.orbit/data` on demand. Existing histories retain their data root. Settings reports the state and data disks independently. `orbit config --json` shows saved and effective startup paths.
 - **Auxiliary (maintained).** Notifications and Feishu read-only bots, folders, Run setup reuse, npm/PyPI distribution and agent plugins. Retired workflows (Warm, Scenario, Curricula, Gate, Evolver, Transfer Matrix, HarnessGrad commands) stay rejected with readable history.
 
 ## Next

@@ -2,13 +2,15 @@
 // report. The daemon samples tasks, runs the calibration methods, rescores from saved evidence and
 // judges the job; the CLI only prints the report it reads back.
 import { randomUUID } from "node:crypto";
-import type { OrbitClient } from "../client/index.ts";
+import { ApiError, type OrbitClient, submissionRejected } from "../client/index.ts";
 import {
   type BenchJob,
+  type BenchJobDetail,
   type CalibrationReport,
   CalibrationRequest,
   type CalibrationRequestInput,
 } from "../contracts/index.ts";
+import { parseInput } from "./options.ts";
 
 type WithoutBenchmark<T> = T extends unknown ? Omit<T, "benchmark"> : never;
 export type CalibrateOptions = WithoutBenchmark<CalibrationRequestInput> & {
@@ -19,20 +21,38 @@ export type CalibrateOptions = WithoutBenchmark<CalibrationRequestInput> & {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function calibrate(
-  c: OrbitClient,
+  client: () => Promise<OrbitClient>,
   benchmark: string,
   { waitMin, progress, ...request }: CalibrateOptions,
 ): Promise<CalibrationReport> {
-  const body = CalibrationRequest.parse({
-    benchmark,
-    ...request,
-    requestId: request.requestId ?? randomUUID(),
-  });
+  const [standard, policy] = CalibrationRequest.options;
+  const body = parseInput(
+    "policyRef" in request ? policy : standard,
+    {
+      benchmark,
+      ...request,
+      requestId: request.requestId ?? randomUUID(),
+    },
+    "bench calibrate",
+    {
+      seeds: "--seeds",
+      sample: "--sample",
+      budgetMin: "--budget",
+      samplePlan: "--sample-plan",
+      policyRef: "--policy",
+      requestId: "--request-id",
+    },
+  );
+  const c = await client();
   progress?.(`Calibration request ${body.requestId}`);
   let job: BenchJob;
   try {
     job = await c.benchCalibrate(body);
   } catch (error) {
+    if (error instanceof ApiError && submissionRejected(error.status)) {
+      if (progress) throw error;
+      throw new Error(`${error.message}\nCalibration request ${body.requestId}`, { cause: error });
+    }
     throw new Error(
       `${error instanceof Error ? error.message : String(error)}\nCalibration request ${body.requestId}. Check with orbit bench submission ${body.requestId}; retry the same inputs with --request-id ${body.requestId}.`,
       { cause: error },
@@ -41,16 +61,36 @@ export async function calibrate(
   for (const warning of job.policyWarnings ?? []) progress?.(`Warning: ${warning}`);
   const deadline = Date.now() + waitMin * 60_000;
   let phase = "";
+  let pollRunningJob = false;
   for (;;) {
-    const detail = await c.benchJob(job.id).catch((error: unknown) => {
+    if (phase) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0)
+        throw new Error(
+          `calibration job ${job.id} did not finish in time. Check progress with \`orbit bench show ${job.id}\`.`,
+        );
+      await sleep(Math.min(3000, remaining));
+    }
+    let detail: BenchJobDetail;
+    try {
+      if (pollRunningJob && (await c.benchJobOnly(job.id)).state === "running") continue;
+      detail = await c.benchJob(job.id);
+    } catch (error) {
       throw new Error(
-        `${error instanceof Error ? error.message : String(error)}\nCalibration job ${job.id}, request ${body.requestId}; inspect the saved Job before starting another calibration.`,
+        `${error instanceof Error ? error.message : String(error)}\nCalibration job ${job.id}, request ${body.requestId}; inspect it with orbit bench show ${job.id}.`,
         { cause: error },
       );
-    });
+    }
     const r = detail.calibration;
     if (!r) throw new Error(`job ${job.id} is not a calibration job`);
-    const stage = r.phase !== "done" && r.budget?.executionEndedAt ? "cleanup" : r.phase;
+    // Only ordinary calibrations stay in the same phase for the entire running state.
+    pollRunningJob = r.mode !== "policy" && detail.job.state === "running";
+    const stage =
+      r.phase !== "done" &&
+      r.budget?.executionEndedAt &&
+      detail.trials.every((t) => t.state === "done")
+        ? "cleanup"
+        : r.phase;
     if (stage !== phase) {
       phase = stage;
       progress?.(
@@ -66,7 +106,5 @@ export async function calibrate(
       );
     }
     if (r.phase === "done") return r;
-    if (Date.now() > deadline) throw new Error(`calibration job ${job.id} did not finish in time`);
-    await sleep(3000);
   }
 }

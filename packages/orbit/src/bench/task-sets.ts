@@ -62,24 +62,26 @@ const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const taskSetDigest = (ids: Iterable<string>) =>
   stableDigest([...new Set(ids)].sort(compare));
 export const fileSha256 = (content: string) => createHash("sha256").update(content).digest("hex");
-export const taskListingDigest = (tasks: BenchTask[]) =>
-  contentDigest(
-    tasks
-      .filter((t) => t.supported)
-      .map((t) => ({ id: t.id, suite: taskSuite(t) }))
-      .sort((a, b) => compare(a.id, b.id)),
-  ).slice(7);
 
 /** Largest-remainder totals, followed by suite quotas without changing the global totals. */
 export function splitTasks(
   tasks: BenchTask[],
   request: BenchSplitRequest,
   benchmark: TaskBenchmark,
+  expected?: BenchSplitManifest["population"],
 ): { manifest: BenchSplitManifest; content: Record<TaskPartition, string> } {
+  const supported = tasks
+    .filter((t) => t.supported)
+    .map((t) => ({ id: t.id, suite: taskSuite(t) }));
+  const ids = supported.map((t) => t.id);
+  const taskSet = taskSetDigest(ids);
+  // The v1 listing has exactly two string fields, already in canonical key order.
+  const listingSha256 = fileSha256(JSON.stringify(supported.sort((a, b) => compare(a.id, b.id))));
+  if (expected && (expected.taskSet !== taskSet || expected.listingSha256 !== listingSha256))
+    throw new UserError("benchmark task listing differs from the frozen split");
   if (new Set(tasks.map((t) => t.id)).size !== tasks.length)
     throw new UserError("benchmark lists duplicate task IDs");
-  const supported = tasks.filter((t) => t.supported);
-  const ids = TaskFileTasks.parse(supported.map((t) => t.id));
+  TaskFileTasks.parse(ids);
   const rank = (value: unknown) => contentDigest([request.seed, value]);
   const totals = parts.map((p) => Math.floor(ids.length * request[p]));
   const remainder = ids.length - totals.reduce((a, b) => a + b, 0);
@@ -89,7 +91,7 @@ export function splitTasks(
   for (const item of order.slice(0, remainder)) totals[item.i] = (totals[item.i] ?? 0) + 1;
   const buckets = new Map<string, string[]>();
   for (const t of supported) {
-    const suite = request.stratify ? taskSuite(t) : "";
+    const suite = request.stratify ? t.suite : "";
     const bucket = buckets.get(suite) ?? [];
     bucket.push(t.id);
     buckets.set(suite, bucket);
@@ -150,11 +152,7 @@ export function splitTasks(
     seed: request.seed,
     proportions: { evolve: request.evolve, gate: request.gate, final: request.final },
     stratify: request.stratify ?? null,
-    population: {
-      count: ids.length,
-      taskSet: taskSetDigest(ids),
-      listingSha256: taskListingDigest(tasks),
-    },
+    population: { count: ids.length, taskSet, listingSha256 },
     unsupported: tasks.length - ids.length,
     files: Object.fromEntries(
       parts.map((p) => [
@@ -177,30 +175,25 @@ export function resolveTaskFile(
   tasks: string[],
   all: BenchTask[],
   benchmark: TaskBenchmark,
-): { tasks: string[]; record: TaskFileRecord } {
+): { tasks: string[]; taskSet: string; record: TaskFileRecord } {
   if (Buffer.byteLength(input.content) > TASK_FILE_MAX_BYTES)
     throw new UserError("task file exceeds 8 MiB");
   if (fileSha256(input.content) !== input.sha256) throw new UserError("task file SHA-256 mismatch");
   const ids = parseTaskFile(input.content);
-  if (tasks.length && taskSetDigest(tasks) !== taskSetDigest(ids))
+  const taskSet = taskSetDigest(ids);
+  if (tasks.length && taskSetDigest(tasks) !== taskSet)
     throw new UserError("task file and submitted task set differ");
   if (input.frozen) {
     const { manifest, partition } = input.frozen;
     const expected = manifest.files[partition];
     if (
       expected.sha256 !== input.sha256 ||
-      expected.taskSet !== taskSetDigest(ids) ||
+      expected.taskSet !== taskSet ||
       expected.count !== ids.length
     )
       throw new UserError("task file differs from the frozen split; create a new split");
     if (contentDigest(manifest.benchmark) !== contentDigest(benchmark))
       throw new UserError("benchmark identity, version or settings differ from the frozen split");
-    if (
-      manifest.population.taskSet !==
-        taskSetDigest(all.filter((t) => t.supported).map((t) => t.id)) ||
-      manifest.population.listingSha256 !== taskListingDigest(all)
-    )
-      throw new UserError("benchmark task listing differs from the frozen split");
     const regenerated = splitTasks(
       all,
       {
@@ -210,12 +203,14 @@ export function resolveTaskFile(
         out: "/",
       },
       benchmark,
+      manifest.population,
     );
     if (contentDigest(regenerated.manifest.files) !== contentDigest(manifest.files))
       throw new UserError("frozen split does not match its seed, proportions or suite allocation");
   }
   return {
     tasks: ids,
+    taskSet,
     record: { sha256: input.sha256, ...(input.frozen ? { frozen: input.frozen } : {}) },
   };
 }

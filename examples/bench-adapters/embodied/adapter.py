@@ -137,9 +137,11 @@ def tasks(req):
     kind = environment.get("kind")
     calvin = kind == "calvin"
     robodojo = kind == "robodojo"
+    profile_digest = digest(reference)
     if kind in GENERATED_ENVIRONMENTS:
         listing = [{"id": task, "title": task.split("/")[-1].replace("_", " "),
-                    "supported": True, "reason": None, "tags": {"initialStateDigest": seed_asset(reference, task)}}
+                    "supported": True, "reason": None,
+                    "tags": {"initialStateDigest": seed_asset(reference, task, profile_digest=profile_digest)}}
                    for task in environment["tasks"]]
         for task in listing:
             reason = environment.get("unsupported", {}).get(task["id"])
@@ -257,7 +259,7 @@ def tasks(req):
                              "scoreKind": "scalar" if calvin or robodojo or kind in ("libero-mem", "cliport", "behavior1k") else "binary", "rescore": "evidence",
                              # A still policy can satisfy a goal that holds at the start.
                              "calibration": {"empty": "any", "oracle": "none", "seedsVary": True},
-                             "conditions": {"Protocol": reference["id"], "Profile digest": digest(reference),
+                             "conditions": {"Protocol": reference["id"], "Profile digest": profile_digest,
                                             "Source": source["commit"],
                                             "Environment": config["image"], "Renderer": config.get("renderer", "osmesa"),
                                             "Default simulator CPU": f'{resources["cpus"]} cores',

@@ -1,5 +1,6 @@
 // CLI wiring uses explicit client, stdin and browser-launch doubles; no external services.
 import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,14 +42,27 @@ afterEach(() => {
 });
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
+function browserOpener(result: Error | number | "running") {
+  const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    queueMicrotask(() => {
+      if (result instanceof Error) child.emit("error", result);
+      else if (result !== "running") child.emit("exit", result);
+    });
+    return child as unknown as ChildProcess;
+  });
+  return child;
+}
+
 it("opens only a one-time code in argv while keeping the printed token URL usable", async () => {
   const code = "a".repeat(48);
   const mint = vi
     .spyOn(client, "loginCode")
     .mockResolvedValue({ code, expiresAt: "2026-10-16T00:00:30.000Z" });
-  const child = { on: vi.fn().mockReturnThis(), unref: vi.fn() } as unknown as ChildProcess;
-  vi.mocked(spawn).mockReturnValue(child);
+  const child = browserOpener(0);
   await parse(["web", "fixture", "--open"]);
+  expect(child.unref).toHaveBeenCalledOnce();
+  expect(console.error).not.toHaveBeenCalled();
   expect(mint).toHaveBeenCalledOnce();
   expect(spawn).toHaveBeenCalledWith(
     `xdg-open`,
@@ -64,6 +78,41 @@ it("opens only a one-time code in argv while keeping the printed token URL usabl
   await parse(["web"]);
   expect(mint).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each(["missing opener", "unsuccessful opener"])(
+  "preserves manual web access with a %s",
+  async (failure) => {
+    const code = "a".repeat(48);
+    vi.spyOn(client, "loginCode").mockResolvedValue({
+      code,
+      expiresAt: "2026-10-16T00:00:30.000Z",
+    });
+    browserOpener(failure === "missing opener" ? new Error(`xdg-open ENOENT ${code}`) : 3);
+    const exitCode = process.exitCode;
+    await parse(["web", "--open"]);
+    expect(process.exitCode).toBe(exitCode);
+    expect(console.log).toHaveBeenCalledOnce();
+    expect(console.log).toHaveBeenCalledWith(`http://unused/login?token=${client.info.token}`);
+    expect(console.error).toHaveBeenCalledOnce();
+    const warning = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(warning).toContain("printed login URL");
+    expect(warning).not.toContain(code);
+    expect(warning).not.toContain(client.info.token);
+  },
+);
+
+it("returns without waiting for the browser window to close", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(client, "loginCode").mockResolvedValue({
+    code: "a".repeat(48),
+    expiresAt: "2026-10-16T00:00:30.000Z",
+  });
+  browserOpener("running");
+  const command = parse(["web", "--open"]);
+  await vi.advanceTimersByTimeAsync(1000);
+  await command;
+  expect(console.error).not.toHaveBeenCalled();
 });
 
 it.each(["stdin", "env", "argv"])(

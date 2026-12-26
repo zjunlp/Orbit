@@ -1,5 +1,5 @@
 import type { CompatibilityCell } from "@zjunlp/orbit/contracts";
-import { IconRefresh } from "../../components/icons.tsx";
+import { IconExternal, IconRefresh } from "../../components/icons.tsx";
 import { Link } from "../../components/ui.tsx";
 import { isCliAgent, type MethodDraft } from "./new-job.ts";
 import "./compatibility-status.css";
@@ -55,8 +55,17 @@ export function CompatibilityStatus({
       {cli && registryNotice && <p>{registryNotice}</p>}
       {cli && (
         <div className="bench-compatibility-links">
-          <Link href={`/agents?open=${encodeURIComponent(draft.agent)}`}>Agent details</Link>
-          <Link href="/settings">Credential settings</Link>
+          <Link
+            href={`/agents?open=${encodeURIComponent(draft.agent)}`}
+            target="_blank"
+            rel="noreferrer"
+            title="Open in a new tab"
+          >
+            Agent details <IconExternal size={13} />
+          </Link>
+          <Link href="/settings" target="_blank" rel="noreferrer" title="Open in a new tab">
+            Credential settings <IconExternal size={13} />
+          </Link>
         </div>
       )}
     </section>

@@ -7,6 +7,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -166,6 +168,24 @@ function fixture() {
   const request = (fields = {}) =>
     TrajectoryExportRequest.parse({ runs: [run.id], out, ...fields });
   return { root, home, paths, store, runs, run, add, app, client, out, request };
+}
+function exportFixture() {
+  const f = fixture();
+  const parent = join(f.root, "exports");
+  mkdirSync(parent);
+  const out = join(parent, "package");
+  const stage = () =>
+    join(parent, readdirSync(parent).find((name) => name.startsWith(".orbit-trajectory-export-"))!);
+  const source = trajectory();
+  source.steps = source.steps.slice(0, 1);
+  const deps = {
+    selected: [{ run: f.run, contexts: [] }],
+    protectedRoots: [f.home],
+    redactor: () => new Redactor([]),
+    trajectory: async () => source,
+    media: async () => new Response(image).body,
+  };
+  return { ...f, parent, out, stage, source, deps };
 }
 function outcome(evaluation: Outcome["evaluation"] = "valid", score = 1): Outcome {
   return {
@@ -599,6 +619,165 @@ describe("trajectory export", () => {
     expect(
       readdirSync(f.root).filter((name) => name.startsWith(".orbit-trajectory-export-")),
     ).toEqual([]);
+  });
+  it("binds the destination before waiting for protected roots", async () => {
+    const f = exportFixture();
+    const pending = exportTrajectories(f.request({ out: f.out }), f.deps);
+    renameSync(f.parent, join(f.root, "offline"));
+    mkdirSync(f.parent);
+    await expect(pending).rejects.toThrow(/changed/);
+    expect(readdirSync(f.parent)).toEqual([]);
+  });
+  it.each(["atif", "chat-jsonl"] as const)(
+    "stops when the export disk changes while waiting for %s",
+    async (format) => {
+      const f = exportFixture();
+      const old = join(f.root, "offline");
+      await expect(
+        exportTrajectories(f.request({ out: f.out, format }), {
+          ...f.deps,
+          trajectory: async () => {
+            renameSync(f.parent, old);
+            mkdirSync(f.parent);
+            return f.source;
+          },
+        }),
+      ).rejects.toThrow(/changed/);
+      expect(readdirSync(f.parent)).toEqual([]);
+      if (format === "chat-jsonl")
+        expect(statSync(join(old, readdirSync(old)[0]!, "dataset.jsonl")).size).toBe(0);
+    },
+  );
+  it("leaves a replacement staging directory alone on cancellation", async () => {
+    const f = exportFixture();
+    const controller = new AbortController();
+    await expect(
+      exportTrajectories(f.request({ out: f.out }), {
+        ...f.deps,
+        signal: controller.signal,
+        trajectory: async () => {
+          const stage = f.stage();
+          renameSync(stage, join(f.root, "original"));
+          mkdirSync(stage);
+          writeFileSync(join(stage, "keep"), "replacement");
+          controller.abort();
+          return f.source;
+        },
+      }),
+    ).rejects.toThrow();
+    expect(readFileSync(join(f.stage(), "keep"), "utf8")).toBe("replacement");
+    expect(existsSync(f.out)).toBe(false);
+  });
+  it("refuses to write or publish a replaced Chat dataset", async () => {
+    const f = exportFixture();
+    const saved = join(f.root, "original");
+    await expect(
+      exportTrajectories(f.request({ out: f.out, format: "chat-jsonl" }), {
+        ...f.deps,
+        trajectory: async () => {
+          const file = join(f.stage(), "dataset.jsonl");
+          renameSync(file, saved);
+          writeFileSync(file, "replacement");
+          return f.source;
+        },
+      }),
+    ).rejects.toThrow(/changed/);
+    expect(statSync(saved).size).toBe(0);
+    expect(readFileSync(join(f.stage(), "dataset.jsonl"), "utf8")).toBe("replacement");
+    expect(existsSync(f.out)).toBe(false);
+  });
+  it("checks earlier media directories before publishing later Runs", async () => {
+    const f = exportFixture();
+    const second = { ...f.run, id: "run-b" };
+    await expect(
+      exportTrajectories(f.request({ out: f.out }), {
+        ...f.deps,
+        selected: [...f.deps.selected, { run: second, contexts: [] }],
+        trajectory: async (run) => {
+          if (run.id === second.id) {
+            const media = join(f.stage(), "runs/1/media");
+            renameSync(media, join(f.root, "original"));
+            mkdirSync(media);
+            writeFileSync(join(media, "keep"), "replacement");
+          }
+          return trajectory();
+        },
+      }),
+    ).rejects.toThrow(/changed/);
+    expect(readFileSync(join(f.stage(), "runs/1/media/keep"), "utf8")).toBe("replacement");
+    expect(existsSync(f.out)).toBe(false);
+  });
+  it("never follows a substituted media directory while waiting for another image", async () => {
+    const f = exportFixture();
+    const outside = join(f.root, "other");
+    mkdirSync(outside);
+    const source = trajectory();
+    const otherPath = `media/${hash(image)}.jpg`;
+    source.steps[0]!.message = [
+      { type: "image", source: { media_type: "image/jpeg", path: otherPath } },
+    ];
+    await expect(
+      exportTrajectories(f.request({ out: f.out }), {
+        ...f.deps,
+        trajectory: async () => source,
+        media: async (_run, path) => {
+          if (path === mediaPath) {
+            const media = join(f.stage(), "runs/1/media");
+            renameSync(media, join(f.root, "original"));
+            symlinkSync(outside, media);
+          }
+          return new Response(image).body;
+        },
+      }),
+    ).rejects.toThrow(/changed/);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(f.out)).toBe(false);
+  });
+  it("closes completed files while exporting many Runs", async () => {
+    const f = exportFixture();
+    const selected = Array.from({ length: 128 }, (_, i) => ({
+      run: { ...f.run, id: `run-${i}` },
+      contexts: [],
+    }));
+    const result = await exportTrajectories(
+      f.request({ out: f.out, runs: selected.map(({ run }) => run.id) }),
+      {
+        ...f.deps,
+        selected,
+        trajectory: async (run) => {
+          if (run.id === "run-127" && existsSync("/proc/self/fd")) {
+            const prefix = `${f.stage()}/runs/`;
+            const retained = readdirSync("/proc/self/fd").some((fd) => {
+              try {
+                return readlinkSync(`/proc/self/fd/${fd}`).startsWith(prefix);
+              } catch {
+                return false;
+              }
+            });
+            expect(retained).toBe(false);
+          }
+          return f.source;
+        },
+      },
+    );
+    expect(result).toMatchObject({ runs: 128, files: 129 });
+    expect(readdirSync(join(f.out, "runs"))).toHaveLength(128);
+    expect(readdirSync(f.parent)).toEqual(["package"]);
+  });
+  it("keeps a destination created during the export", async () => {
+    const f = exportFixture();
+    await expect(
+      exportTrajectories(f.request({ out: f.out }), {
+        ...f.deps,
+        trajectory: async () => {
+          mkdirSync(f.out);
+          writeFileSync(join(f.out, "keep"), "other export");
+          return f.source;
+        },
+      }),
+    ).rejects.toThrow(/exist/);
+    expect(readFileSync(join(f.out, "keep"), "utf8")).toBe("other export");
+    expect(readdirSync(f.parent)).toEqual(["package"]);
   });
 });
 

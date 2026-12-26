@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { checkpointRemainingMin } from "@zjunlp/orbit/metrics";
+import { createContext, type RefObject, useContext, useEffect, useRef, useState } from "react";
 import { Sparkline } from "../../components/Chart.tsx";
 import {
   IconAlert,
@@ -13,8 +14,9 @@ import {
   IconX,
 } from "../../components/icons.tsx";
 import { type MetricSnapshot, MetricsFeedback } from "../../components/MetricControls.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { CopyButton, Link, StateIcon, stateColor, toast } from "../../components/ui.tsx";
-import { api, type Run, type RunEvent } from "../../lib/api.ts";
+import { api, HttpError, type Run } from "../../lib/api.ts";
 import {
   bytes,
   dateTime,
@@ -25,35 +27,31 @@ import {
   num,
   queuedFor,
   runDuration,
+  runPath,
   STATE_LABEL,
   shellQuote,
 } from "../../lib/format.ts";
 import { toLines } from "../../lib/log.ts";
-import { upsertRun } from "../../lib/runs-store.ts";
+import { navigate, useUnsavedChanges } from "../../lib/router.ts";
+import { loadRun, resumeRun, upsertRun, useResuming } from "../../lib/runs-store.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
+import type { EventRead } from "./Events.tsx";
 import { eventMessage } from "./event-message.ts";
 import { RunTabLink } from "./ReportLink.tsx";
 
 export function Overview({
   run,
   metrics,
+  events,
   now,
   onTab,
 }: {
   run: Run;
   metrics: Async<MetricSnapshot>;
+  events: EventRead;
   now: number;
   onTab: (t: string) => void;
 }) {
-  const active = isActive(run.state);
-  const events = useAsync(
-    () => api.events(run.id),
-    [run.id, run.state, run.cleanup, run.recordSync],
-    {
-      poll: active || run.cleanup === "pending" || run.recordSync === "pending",
-      pollMs: 4000,
-    },
-  );
   return (
     <div className="page-pad run-overview">
       <Outcome run={run} />
@@ -61,7 +59,7 @@ export function Overview({
       <Checkpoint run={run} />
       <div className="grid-2" style={{ marginTop: 14 }}>
         <div className="col" style={{ gap: 14 }}>
-          <Lifecycle run={run} events={events.data ?? []} now={now} />
+          <Lifecycle run={run} read={events} now={now} onEvents={() => onTab("events")} />
           <Spec run={run} />
           <section className="card">
             <div className="card-h">Token usage</div>
@@ -86,41 +84,85 @@ export function Overview({
 }
 
 function Checkpoint({ run }: { run: Run }) {
-  const [busy, setBusy] = useState(false);
+  const guard = useContext(RunNoteGuard);
+  const busy = useResuming(run.id);
+  const [created, setCreated] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const checkpoint = run.checkpoint;
   if (!checkpoint) return null;
-  const ready = checkpoint.state === "ready" && run.cleanup === "done";
+  const remaining = checkpointRemainingMin(run);
+  const blocked =
+    run.cleanup !== "done"
+      ? "Resume requires confirmed cleanup."
+      : remaining !== undefined && remaining <= 0
+        ? "The execution time budget is exhausted."
+        : null;
+  const resume = async (button: HTMLButtonElement) => {
+    if (guard?.editor.current) {
+      guard.editor.current.focus();
+      toast("Save or cancel your note before continuing this session.");
+      return;
+    }
+    const origin = location.href;
+    setError(null);
+    setCreated(null);
+    let next: Run | undefined;
+    try {
+      next = await resumeRun(run.id);
+    } catch (e) {
+      const message =
+        e instanceof HttpError && e.status < 500
+          ? `Could not continue session: ${e.message}`
+          : `Could not confirm session continuation. Check Runs before retrying. ${(e as Error).message}`;
+      if (button.isConnected) setError(message);
+      else toast(message);
+      return;
+    }
+    if (!next) return;
+    if (button.isConnected && location.href === origin && !guard?.editor.current) {
+      navigate(runPath(next.id));
+      return;
+    }
+    if (button.isConnected) setCreated(next.id);
+    else toast(`Session continued in Run ${next.id}.`);
+    // Without navigation the new detail view cannot fill the gap if the stream was offline.
+    void loadRun(next.id).catch(() =>
+      toast("Could not refresh the new Run. Check Runs for updates."),
+    );
+  };
   return (
     <div className="callout" style={{ marginTop: 12 }}>
       <div className="grow">
         {checkpoint.state === "ready" ? (
           <>
             Checkpoint saved
-            {checkpoint.sizeBytes === null ? "" : ` (${bytes(checkpoint.sizeBytes)})`}. Files and
-            session can be restored; running processes are restarted.
-            {checkpoint.session
-              ? " Continue in a new standalone run; benchmark results stay unchanged."
-              : ` Inspect with orbit resume ${run.id} --command '<command>'.`}
+            {checkpoint.sizeBytes === null ? "" : ` (${bytes(checkpoint.sizeBytes)})`}.{" "}
+            {blocked ??
+              (checkpoint.session ? (
+                "Continue this session in a new standalone Run. Files are restored, processes restart and benchmark results stay unchanged."
+              ) : (
+                <>
+                  Files only. Inspect them in a new Run with{" "}
+                  <code>orbit resume {run.id} --command 'ls "$ORBIT_OUTPUT"'</code>.
+                </>
+              ))}
           </>
         ) : (
           <>Checkpoint failed: {checkpoint.reason}</>
         )}
+        {created && (
+          <div role="status">
+            Session continued in <Link href={runPath(created)}>Run {created}</Link>.
+          </div>
+        )}
+        {error && <div role="alert">{error}</div>}
       </div>
-      {ready && checkpoint.session && (
+      {checkpoint.state === "ready" && !blocked && checkpoint.session && (
         <button
           type="button"
           className="btn sm"
           disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              const next = await api.resume(run.id);
-              window.location.assign(`/runs/${next.id}`);
-            } catch (e) {
-              toast((e as Error).message);
-              setBusy(false);
-            }
-          }}
+          onClick={(event) => void resume(event.currentTarget)}
         >
           {busy ? "Restoring…" : "Continue session"}
         </button>
@@ -201,7 +243,7 @@ function Outcome({ run }: { run: Run }) {
                 <>
                   <b>Queued{run.placement?.mode === "target" && ` on ${run.placement.node}`}</b>
                   {" — "}
-                  {run.reason ?? "waiting for resources"}.
+                  {run.reason ?? "awaiting a scheduling decision"}
                 </>
               )}{" "}
               <Link href={`/resources?queue=${encodeURIComponent(run.id)}`}>
@@ -255,7 +297,18 @@ const STEP_ICON: Record<string, React.ReactNode> = {
   note: <IconEdit size={13} />,
 };
 
-function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: number }) {
+function Lifecycle({
+  run,
+  read,
+  now,
+  onEvents,
+}: {
+  run: Run;
+  read: EventRead;
+  now: number;
+  onEvents: () => void;
+}) {
+  const { steps = [], samples = 0, stepCount = 0 } = read.data ?? {};
   const created = Date.parse(run.createdAt);
   const q = queuedFor(run, now);
   const d = runDuration(run, now) ?? 0;
@@ -279,38 +332,42 @@ function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: nu
             </div>
           )}
         </div>
+        <ReadStatus label="events" state={read} compact />
+        {steps.length < stepCount && (
+          <span className="muted">
+            Latest {steps.length} of {stepCount} lifecycle events
+          </span>
+        )}
         <ol className="steps">
-          {events
-            .filter((e) => e.kind !== "note")
-            .map((e) => {
-              const icon =
-                STEP_ICON[e.kind] ??
-                ([
-                  "succeeded",
-                  "failed",
-                  "cancelled",
-                  "lost",
-                  "running",
-                  "starting",
-                  "queued",
-                ].includes(e.kind) ? (
-                  <StateIcon state={e.kind as Run["state"]} size={13} />
-                ) : (
-                  <IconCircle size={9} />
-                ));
-              return (
-                <li key={e.seq}>
-                  <span className="ic">{icon}</span>
-                  <span>
-                    <b style={{ fontWeight: 500 }}>{e.kind}</b>{" "}
-                    <span className="muted">{eventMessage(e)}</span>
-                  </span>
-                  <span className="faint mono num" title={dateTime(e.at)}>
-                    +{duration(Date.parse(e.at) - created)}
-                  </span>
-                </li>
-              );
-            })}
+          {steps.map((e) => {
+            const icon =
+              STEP_ICON[e.kind] ??
+              ([
+                "succeeded",
+                "failed",
+                "cancelled",
+                "lost",
+                "running",
+                "starting",
+                "queued",
+              ].includes(e.kind) ? (
+                <StateIcon state={e.kind as Run["state"]} size={13} />
+              ) : (
+                <IconCircle size={9} />
+              ));
+            return (
+              <li key={e.seq}>
+                <span className="ic">{icon}</span>
+                <span>
+                  <b style={{ fontWeight: 500 }}>{e.kind}</b>{" "}
+                  <span className="muted">{eventMessage(e)}</span>
+                </span>
+                <span className="faint mono num" title={dateTime(e.at)}>
+                  +{duration(Date.parse(e.at) - created)}
+                </span>
+              </li>
+            );
+          })}
           {run.cleanup === "pending" && !isActive(run.state) && (
             <li>
               <span className="ic">
@@ -321,6 +378,16 @@ function Lifecycle({ run, events, now }: { run: Run; events: RunEvent[]; now: nu
             </li>
           )}
         </ol>
+        {read.data && (
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <span className="muted">
+              {samples.toLocaleString()} resource {samples === 1 ? "sample" : "samples"}
+            </span>
+            <button type="button" className="btn ghost sm" onClick={onEvents}>
+              View all events ({read.data.total.toLocaleString()}) →
+            </button>
+          </div>
+        )}
         <div className="row" style={{ gap: 14, fontSize: 12 }}>
           <Check
             ok={run.cleanup === "done"}
@@ -370,12 +437,20 @@ function Check({ ok, bad, label }: { ok: boolean; bad?: boolean; label: string }
   );
 }
 
+// The saved snapshot records the resolved subdirectory even when the project was a symlink.
+function workdirLabel({ spec, code }: Run) {
+  const workspace = code?.subdir ? `workspace/${code.subdir}` : "workspace";
+  if (spec.backend === "process") {
+    if (spec.cwd) return spec.cwd;
+    return code ? `${workspace} (relative to Run directory)` : (spec.project ?? "Run directory");
+  }
+  if (spec.workdir === "image") return "image default";
+  return spec.workdir ?? (code || spec.project ? `/${workspace}` : "/orbit");
+}
+
 function Spec({ run }: { run: Run }) {
   const s = run.spec;
   const cmd = shellQuote(s.command);
-  const workdir = run.code
-    ? `/workspace${run.code.subdir ? `/${run.code.subdir}` : ""}`
-    : "/workspace";
   return (
     <section className="card">
       <div className="card-h">Spec</div>
@@ -391,10 +466,21 @@ function Spec({ run }: { run: Run }) {
           <dt>Image</dt>
           <dd className="mono">
             {run.image ?? s.image ?? "—"}
-            {s.dockerfile && <span className="faint"> (built from {s.dockerfile})</span>}
+            {s.dockerfile && (
+              <span className="faint">
+                {" "}
+                (
+                {run.code?.dockerfile
+                  ? `snapshot · ${run.code.dockerfile}`
+                  : run.code?.dockerfile === null
+                    ? `external · ${s.dockerfile}`
+                    : s.dockerfile}
+                )
+              </span>
+            )}
           </dd>
-          <dt>Workdir</dt>
-          <dd className="mono">{s.snapshot && s.project ? workdir : "image default"}</dd>
+          <dt>{s.backend === "process" ? "Host" : "Container"} workdir</dt>
+          <dd className="mono">{workdirLabel(run)}</dd>
           <dt>Main request</dt>
           <dd>
             {s.resources.gpus} GPU{s.resources.gpuMemGB ? ` (≥${s.resources.gpuMemGB} GB)` : ""}
@@ -538,30 +624,69 @@ function Code({ run }: { run: Run }) {
   );
 }
 
+export const RunNoteGuard = createContext<{
+  editor: RefObject<HTMLTextAreaElement | null>;
+  stays: (current: URL, next: URL) => boolean;
+} | null>(null);
+
+const leaves = () => false;
+
 function Note({ run }: { run: Run }) {
-  const [editing, setEditing] = useState(false);
+  const guard = useContext(RunNoteGuard);
+  const [original, setOriginal] = useState<string | null>(null);
+  const editing = original !== null;
   const [text, setText] = useState(run.note);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedOlderDraft, setSavedOlderDraft] = useState(false);
   const pending = useRef(false);
   const revision = useRef(0);
+  const changedElsewhere = editing && !saving && original !== run.note && text !== run.note;
+  const warning = saving
+    ? "The note is being saved. Leaving will not cancel the request. Discard any newer edits and leave?"
+    : editing && text !== original && text !== run.note
+      ? "Leave this page and discard the unsaved Run note?"
+      : null;
+  useUnsavedChanges(warning, guard?.stays ?? leaves);
   useEffect(() => {
     if (!editing) setText(run.note);
   }, [run.note, editing]);
   const save = async () => {
-    if (pending.current) return;
+    if (pending.current || original === null || changedElsewhere) return;
     pending.current = true;
     setSaving(true);
     setError(null);
     setSavedOlderDraft(false);
     const submittedRevision = revision.current;
     try {
-      upsertRun(await api.note(run.id, text), run);
-      if (revision.current === submittedRevision) setEditing(false);
-      else setSavedOlderDraft(true);
+      const saved = await api.note(run.id, text, original);
+      const current = upsertRun(saved, run);
+      if (current && current.note !== saved.note) {
+        try {
+          await loadRun(run.id);
+        } catch (e) {
+          setError(
+            `Note saved, but the latest version could not be loaded: ${(e as Error).message}`,
+          );
+          return;
+        }
+      }
+      if (revision.current === submittedRevision) setOriginal(null);
+      else {
+        setOriginal(saved.note);
+        setSavedOlderDraft(true);
+      }
     } catch (e) {
-      setError(`Could not save the note: ${(e as Error).message}`);
+      if (e instanceof HttpError && e.status === 409) {
+        try {
+          const latest = await loadRun(run.id);
+          if (!latest || latest.note === original) setError(e.message);
+        } catch (readError) {
+          setError(
+            `The note changed. Could not load the latest note: ${(readError as Error).message}`,
+          );
+        }
+      } else setError(`Could not save the note: ${(e as Error).message}`);
     } finally {
       pending.current = false;
       setSaving(false);
@@ -569,7 +694,7 @@ function Note({ run }: { run: Run }) {
   };
   const cancel = () => {
     if (pending.current) return;
-    setEditing(false);
+    setOriginal(null);
     setError(null);
     setSavedOlderDraft(false);
   };
@@ -579,7 +704,7 @@ function Note({ run }: { run: Run }) {
         Notes <span className="sub">conclusions, hypotheses, what to try next</span>
         <div className="spacer" />
         {!editing && (
-          <button type="button" className="btn ghost sm" onClick={() => setEditing(true)}>
+          <button type="button" className="btn ghost sm" onClick={() => setOriginal(run.note)}>
             <IconEdit size={12} /> Edit
           </button>
         )}
@@ -588,6 +713,7 @@ function Note({ run }: { run: Run }) {
         {editing ? (
           <div className="col">
             <textarea
+              ref={warning ? guard?.editor : undefined}
               className="input"
               aria-label="Run note"
               rows={6}
@@ -614,6 +740,37 @@ function Note({ run }: { run: Run }) {
                 {error}
               </div>
             )}
+            {changedElsewhere && (
+              <div className="callout col" role="alert">
+                <strong>This note changed elsewhere</strong>
+                <div>Your draft is above. Review the latest saved note before replacing it.</div>
+                <div
+                  style={{
+                    whiteSpace: "pre-wrap",
+                    overflowWrap: "anywhere",
+                    maxHeight: "12rem",
+                    overflow: "auto",
+                  }}
+                >
+                  {run.note || "The saved note is empty."}
+                </div>
+                <div className="row" style={{ flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setOriginal(run.note);
+                      setError(null);
+                    }}
+                  >
+                    Keep editing my draft
+                  </button>
+                  <button type="button" className="btn sm" onClick={cancel}>
+                    Use saved note
+                  </button>
+                </div>
+              </div>
+            )}
             {savedOlderDraft && (
               <div className="muted" role="status">
                 Saved the submitted note. Your newer edits are not saved yet.
@@ -623,7 +780,7 @@ function Note({ run }: { run: Run }) {
               <button
                 type="button"
                 className="btn primary sm"
-                disabled={saving}
+                disabled={saving || changedElsewhere}
                 aria-busy={saving}
                 onClick={() => void save()}
               >
@@ -643,7 +800,7 @@ function Note({ run }: { run: Run }) {
         ) : (
           <div className="faint">
             No notes yet. Agents can record findings with{" "}
-            <span className="mono">orbit note {run.id.slice(0, 15)}… "…"</span>
+            <span className="mono">orbit note {run.id} "…"</span>
           </div>
         )}
       </div>
@@ -720,7 +877,7 @@ function MetricsSummary({
 function LogPeek({ run, onTab }: { run: Run; onTab: (t: string) => void }) {
   const active = isActive(run.state);
   const tail = useAsync(
-    () => api.logs(run.id, -16 * 1024, 16 * 1024),
+    (signal) => api.logs(run.id, -16 * 1024, 16 * 1024, undefined, signal),
     [run.id, run.state, run.cleanup, run.recordSync],
     {
       poll: active || run.cleanup === "pending" || run.recordSync === "pending",
@@ -738,6 +895,14 @@ function LogPeek({ run, onTab }: { run: Run; onTab: (t: string) => void }) {
         </button>
       </div>
       <div className="card-b">
+        {tail.error && (
+          <div className="faint" role="status">
+            Could not load log tail: {tail.error}. {lines.length > 0 && "Showing previous output."}
+            <button type="button" className="btn sm" disabled={tail.loading} onClick={tail.reload}>
+              Retry log tail
+            </button>
+          </div>
+        )}
         {lines.length ? (
           <div className="logpeek">
             {lines.map((l) => (
@@ -756,8 +921,8 @@ function LogPeek({ run, onTab }: { run: Run; onTab: (t: string) => void }) {
               </div>
             ))}
           </div>
-        ) : tail.error ? (
-          <div className="faint">Could not load log tail: {tail.error}</div>
+        ) : tail.error ? null : tail.loading ? (
+          <div className="faint">Loading log tail…</div>
         ) : (
           <div className="faint">{run.state === "queued" ? "Not started yet." : "No output."}</div>
         )}

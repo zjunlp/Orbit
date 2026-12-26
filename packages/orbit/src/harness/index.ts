@@ -1,10 +1,16 @@
 import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { type AuthEntry, parseCodexLogin, secretValues } from "../auth/index.ts";
 import type { AgentDefinition, AuthProfile, Method } from "../contracts/index.ts";
 import { AGENT_HOME } from "../executor/layout.ts";
 import { copyInspectedBundle } from "../lib/bundle.ts";
-import { copyTreeInto, readRegular, realDirs, writePrivateFile } from "../lib/safe-fs.ts";
+import {
+  copyTreeInto,
+  directoryIdentity,
+  readRegular,
+  realDirs,
+  writePrivateFile,
+} from "../lib/safe-fs.ts";
 import { renderTemplate } from "./definitions.ts";
 import { installAgentTools, preserveCodexMcp } from "./mcp.ts";
 import { AgentError, type HostCli, renderCommand } from "./registry.ts";
@@ -213,10 +219,13 @@ export function finishHarness(
   def?: AgentDefinition | null,
 ): { refreshed?: string } {
   const out: { refreshed?: string } = {};
+  // A Run can replace its Agent home with a link. Never import or remove credentials through it.
+  if (!directoryIdentity(agentDir)) return out;
+  for (const home of ["codex", "claude"]) directoryIdentity(join(agentDir, home));
   if (entry?.profile.harness === "codex" && entry.profile.kind === "login") {
     const file = join(agentDir, "codex", "auth.json");
     try {
-      const text = readRegular(file);
+      const text = lstatSync(file).nlink === 1 ? readRegular(file) : "";
       const now = parseCodexLogin(text);
       const before = parseCodexLogin(entry.secret);
       if ((now.last_refresh ?? "") > (before.last_refresh ?? "")) out.refreshed = text;
@@ -229,7 +238,14 @@ export function finishHarness(
     try {
       home = agentHomeDir(def, agentDir);
     } catch {}
-    if (home) for (const f of GENERIC_CREDENTIALS) rmSync(join(home, f), { force: true });
+    if (home) {
+      let part = agentDir;
+      for (const child of relative(agentDir, home).split(sep)) {
+        part = join(part, child);
+        if (!directoryIdentity(part)) return out;
+      }
+      for (const f of GENERIC_CREDENTIALS) rmSync(join(home, f), { force: true });
+    }
   }
   return out;
 }

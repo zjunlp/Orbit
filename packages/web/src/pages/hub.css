@@ -361,6 +361,7 @@ td.compat-unknown {
 }
 .method-table {
   min-width: 820px;
+  contain: paint;
 }
 .method-table th {
   white-space: nowrap;

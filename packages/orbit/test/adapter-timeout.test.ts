@@ -1,8 +1,48 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { callAdapter } from "../src/bench/library/adapter-client.ts";
+
+it("lists Python tasks without writing bytecode into the adapter or the benchmark checkout", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orbit-python-adapter-"));
+  const pkg = join(root, "package");
+  const cwd = join(root, "checkout");
+  try {
+    mkdirSync(pkg);
+    mkdirSync(cwd);
+    const script = join(pkg, "adapter.py");
+    writeFileSync(join(pkg, "adapter_helper.py"), 'prefix = "task-"');
+    writeFileSync(join(cwd, "checkout_helper.py"), "number = 1");
+    writeFileSync(
+      script,
+      `import json, sys
+sys.path.insert(0, ".")
+import adapter_helper, checkout_helper
+print(json.dumps({"tasks": [{"id": adapter_helper.prefix + str(checkout_helper.number)}]}))
+`,
+    );
+    const reply = await callAdapter(
+      ["python3", "-S", script],
+      cwd,
+      { protocol: 1, op: "tasks", benchmark: { name: "fixture", path: cwd, config: {} } },
+      5000,
+    );
+    expect(reply).toEqual({ tasks: [{ id: "task-1" }] });
+    expect(readdirSync(pkg).sort()).toEqual(["adapter.py", "adapter_helper.py"]);
+    expect(readdirSync(cwd)).toEqual(["checkout_helper.py"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it("rejects on timeout and kills a grandchild that ignores TERM while holding stdout", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orbit-adapter-timeout-"));

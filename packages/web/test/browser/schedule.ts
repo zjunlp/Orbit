@@ -277,6 +277,8 @@ try {
   const compressed = join(output, "roundtrip.json.gz");
   await gz.saveAs(compressed);
   assert.deepEqual(JSON.parse(gunzipSync(await readFile(compressed)).toString()), measured);
+  await button("Show all runs").click();
+  await page.locator(".si-meta").getByText("r-GPU2", { exact: true }).waitFor();
   await page.reload();
   await file.setInputFiles(compressed);
   await page.getByText(measured.title, { exact: true }).first().waitFor();
@@ -287,6 +289,79 @@ try {
   });
   await page.getByRole("alert").filter({ hasText: /gzip/ }).waitFor();
   assert(await canvas.isVisible());
+
+  const batches = {
+    format: "orbit.schedule",
+    version: 3,
+    title: "Large batch history",
+    startMs: 0,
+    endMs: 2_000_000,
+    runs: Array.from({ length: 20_000 }, (_, i) => ({
+      id: `run-${i}`,
+      phase: "solve",
+      benchmark: i % 2 ? "odd" : "even",
+      batch: `批次-${i}`,
+      round: Math.floor(i / 20),
+      submittedMs: i * 100,
+      leasedMs: i * 100,
+      releasedMs: (i + 1) * 100,
+      spans: [{ kind: "solve", startMs: i * 100, endMs: (i + 1) * 100 }],
+    })),
+  };
+  await file.setInputFiles({
+    name: "large.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(batches)),
+  });
+  await page.getByText(batches.title, { exact: true }).first().waitFor();
+  await button("Filters").click();
+  const batch = page.getByRole("combobox", { name: "Filter by batch" });
+  const choices = page.getByRole("listbox", { name: "Batch" });
+  assert.equal(await page.locator(".sc-filters option").count(), 3);
+  await batch.click();
+  await choices.getByRole("option").first().waitFor();
+  assert((await choices.getByRole("option").count()) < 24);
+  await batch.fill("批次-19999");
+  await batch.press("Enter");
+  await page.getByText("1/20000 runs", { exact: true }).waitFor();
+  assert.equal(await batch.inputValue(), "批次-19999");
+  await batch.click();
+  await choices.getByRole("option", { selected: true, name: "批次-19999" }).waitFor();
+  await batch.fill("unmatched");
+  await page.getByRole("status").filter({ hasText: "No matching options" }).waitFor();
+  await batch.press("Enter");
+  await batch.press("Escape");
+  assert.equal(await batch.inputValue(), "批次-19999");
+  await page.getByLabel("Filter by benchmark").selectOption("even");
+  await page.getByText("0/20000 runs", { exact: true }).waitFor();
+  assert.equal(await batch.inputValue(), "批次-19999");
+  await button("Clear filters").click();
+  assert.equal(await batch.inputValue(), "");
+  await page.setViewportSize({ width: 320, height: 650 });
+  await batch.click();
+  await batch.press("End");
+  await choices.getByRole("option", { name: "批次-19999" }).waitFor();
+  assert(
+    await batch.evaluate((input) => {
+      const active = document.getElementById(input.getAttribute("aria-activedescendant") ?? "");
+      const box = active?.getBoundingClientRect();
+      return (
+        active?.textContent === "批次-19999" &&
+        box &&
+        box.top >= 0 &&
+        box.bottom <= innerHeight &&
+        box.left >= 0 &&
+        box.right <= innerWidth
+      );
+    }),
+  );
+  await capture("mobile-batches");
+  await batch.press("ArrowUp");
+  await batch.press("Enter");
+  assert.equal(await batch.inputValue(), "批次-19998");
+  await button("Show all runs").click();
+  assert.equal(await batch.inputValue(), "");
+  await page.setViewportSize(desktop);
 
   if (process.env.ORBIT_SCHEDULE_FILE) {
     await page.setViewportSize(desktop);
@@ -307,7 +382,7 @@ try {
   assert.deepEqual(await client.list(), []);
   assert.deepEqual(await client.benchJobs(), []);
   console.log(
-    "passed: local round trip, timeline selection and zoom, run search, invalid version recovery, mobile width, v2 call filters, v3 gzip round trip, filters, overlap, windows, pending, no uploads",
+    "passed: local round trip, timeline selection and zoom, run search, invalid version recovery, mobile width, v2 call filters, v3 gzip round trip, filters, overlap, windows, pending, 20,000 batches, no uploads",
   );
 } finally {
   console.log(`artifacts: ${output}`);

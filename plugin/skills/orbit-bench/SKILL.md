@@ -16,14 +16,17 @@ is a complete example. In a checkout these are `docs/guides/bench-adapter.md` an
 
 Use `orbit` when it is on PATH. Otherwise replace `orbit` in the commands below with
 `npx -y @zjunlp/orbit` (requires Node.js 24.18+ in the 24.x line); no source checkout is needed
-to use the CLI. Run `doctor` before the first benchmark job.
+to use the CLI. If startup fails, use `orbit doctor` to identify missing prerequisites.
 
 Discover existing integrations with `orbit bench catalog`; use `orbit bench catalog <family>`
 for protocol profiles, support scope, verification sources and local setup facts. Registration does
 not establish resource readiness or calibration. For an already supported benchmark, continue with
-`orbit bench resources <family>` and
-`orbit bench prepare <family>`. This downloads official resources, reuses local paths with
-`--reuse RESOURCE=PATH`, and lists authorization or native environment prerequisites.
+`orbit bench resources <family>` and follow the instructions for the selected integration.
+For automatic preparation, `orbit bench prepare <family>` downloads resources or reuses local
+files with `--reuse RESOURCE=PATH`. For integrations that require a prepared definition,
+follow the native setup guide and run
+`orbit bench prepare <family> --registration-file /absolute/benchmark.json`.
+For a non-default integration, include `--integration <id>` from the family resource list.
 Follow `orbit logs <run> -f`, then check `orbit bench preparation <run>` for registration
 and next steps. When only the data is missing, `orbit data search` lists pinned dataset versions
 and `orbit pull <id>[@version] [--to DIR]` downloads one (also `hf:ORG/NAME@REV`); preparation

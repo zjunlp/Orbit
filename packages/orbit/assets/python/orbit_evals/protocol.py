@@ -64,7 +64,7 @@ def _capture(source, *, expected_digest=None):
                 raise ValueError("candidate source exceeds byte limit")
             parts, size = [], 0
             while size <= before.st_size:
-                block = os.read(fd, min(1024 * 1024, before.st_size + 1 - size))
+                block = os.read(fd, before.st_size + 1 - size)
                 if not block:
                     break
                 parts.append(block)
@@ -80,6 +80,7 @@ def _capture(source, *, expected_digest=None):
             os.close(fd)
 
     walk(source, 0)
+    del walk  # Break the recursive closure retaining the file contents.
     if not captured:
         raise ValueError("candidate source is empty")
     captured.sort(key=lambda item: item[0].encode("utf-8"))
@@ -111,6 +112,7 @@ def snapshot(source, destination):
             with target.open("xb") as stream:
                 stream.write(body)
             target.chmod(mode)
+        del captured, body
         if source_digest(destination) != before or source_digest(source) != before:
             raise ValueError("candidate source changed while snapshotting")
     except BaseException:

@@ -85,8 +85,14 @@ orbit evidence query <job> --report 2 --tasks-file tasks.txt --include verificat
 orbit evidence query --input query.json --json      # or --input - for stdin
 ```
 
-Pass `--cursor <value>` from `nextCursor` to continue. A cursor only continues the revision and
-selection it came from; changing a filter or the revision is rejected. The HTTP interface is
+When querying by Job ID, add the options shown after `Next page` to your original command.
+If you started with the latest report, the first page includes `--report` to pin that revision.
+Keep the filters and `--report` on later pages. Replace only the `--cursor` value.
+
+With `--input`, set `reportRevision` in the input JSON and keep the same Job and filters.
+Only `--cursor` and `--limit` can override query fields. Both forms support `--json` output,
+which returns the revision in `reportRevision` and the next cursor in `nextCursor`.
+The HTTP interface is
 `POST /api/v1/evidence/query` with the same JSON body.
 
 ## From Python
@@ -114,6 +120,9 @@ With `content=True` the daemon caps each page at 100 samples.
 
 `trajectories(..., strict=True)` raises instead of yielding an undeliverable sample. `export`
 writes a [trajectory export](trajectory-export.md) package on the daemon host for that revision.
+For `export(tasks=...)`, pass one ID per string without surrounding whitespace. To select a
+partition, use `tasks=Path("gate.txt").read_text(encoding="utf-8-sig").splitlines()` with
+`from pathlib import Path`.
 
 ## Export
 

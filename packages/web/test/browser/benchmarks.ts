@@ -1,13 +1,10 @@
 // Interaction checks use synthetic HTTP catalog data, never a real benchmark backend.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { chromium } from "playwright-core";
+import { browserFixture } from "../fixtures/browser.ts";
 
-const base = process.env.ORBIT_WEB_URL ?? "http://127.0.0.1:4187";
-const output = resolve(process.env.ORBIT_BROWSER_OUTPUT ?? `${tmpdir()}/orbit-benchmarks-browser`);
-await mkdir(output, { recursive: true });
+await using resources = new AsyncDisposableStack();
+const { base, browser, output } = await browserFixture(resources, "benchmarks");
 const definition = {
   id: "synthetic",
   name: "Synthetic benchmark",
@@ -47,10 +44,6 @@ const entries = definition.registrationNames.map((name) => ({
   jobs: 0,
   methods: [],
 }));
-const browser = await chromium.launch({
-  ...(process.env.ORBIT_CHROMIUM_PATH ? { executablePath: process.env.ORBIT_CHROMIUM_PATH } : {}),
-  args: ["--no-sandbox"],
-});
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
 const errors: string[] = [];
@@ -218,5 +211,5 @@ try {
     "passed: synthetic HTTP benchmark filters, keyboard setup selection, same-profile matching, profile URL reload, history back, empty states, setup clear, desktop action alignment and setup search",
   );
 } finally {
-  await browser.close();
+  await context.close();
 }

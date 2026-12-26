@@ -151,8 +151,9 @@ Docker 或 CLI Agent 推导任务领域、允许接口与评分方法。若包�
   模型、harness、权重与工具配置属于评测配置（兼容类型 `Method`）；Run 记录执行设施，均不由分类代替。
 - 旧领域词只迁移有明确语义对应的值：`software`、`machine-learning`、`science`、`games` 同值和 `embodied` → `robotics`；
   `knowledge`、`gui-web`、`data-analysis` 等不猜新字段，也不从旧类别推断任何六维取值。分类不改变准入、Policy binding、校准或评分行为。
-- `orbit bench label --taxonomy '<JSON>'` 或 `--taxonomy-file <file>` 替换登记的 taxonomy 部分，保留已有 identity；
-  `--clear` 清除全部 labels。HumanEval 与原生 embodied adapter 已声明可核实的协议事实，未指定的评测目标保持未知；
+- `orbit bench label <name> --taxonomy '<JSON>'` 或 `--taxonomy-file <file>` 替换登记的 taxonomy 部分，保留已有 identity。
+  使用 `--id` 设置 identity，可同时指定 `--title`、`--version` 和 `--variant`，也可同时更新 taxonomy。
+  清除全部标签时单独使用 `orbit bench label <name> --clear`。HumanEval 与原生 embodied adapter 已声明可核实的协议事实，未指定的评测目标保持未知；
   其他适配器逐步补充，未标注不等于不具备该条件。
 
 **Benchmarks 页面**：六张维度卡分别提供领域、任务类型、评测目标、接口与模态、环境与交互条件、评分方式的取值筛选；

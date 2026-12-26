@@ -1,5 +1,6 @@
 // Real store, converters and HTTP handlers; scheduler resources and HTTP transport are explicit fakes.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerTrajectory } from "../src/cli/trajectory.ts";
@@ -23,6 +24,7 @@ import { createWorkerApp } from "../src/cluster/worker.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type AtifSource, AtifTrajectory, Run, RunTranscript } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
+import { dirBytes } from "../src/records/index.ts";
 import { RunService } from "../src/runs/service.ts";
 import { agentResponded, projectTranscript, runAgentFailure } from "../src/sessions/index.ts";
 import { trajectoryTokens } from "../src/sessions/tokens.ts";
@@ -31,7 +33,9 @@ import { Store } from "../src/store/index.ts";
 
 const homes: string[] = [];
 const stores: Store[] = [];
-afterEach(() => {
+const services: RunService[] = [];
+afterEach(async () => {
+  for (const runs of services.splice(0)) await runs.stop();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   process.exitCode = 0;
@@ -47,6 +51,7 @@ function fixture(id = "run-fixture") {
   const store = new Store(":memory:");
   stores.push(store);
   const runs = new RunService({ store, paths, probe: vi.fn() });
+  services.push(runs);
   const run = Run.parse({
     id,
     spec: { backend: "process", command: ["true"] },
@@ -86,6 +91,36 @@ function client(f: ReturnType<typeof fixture>, cluster?: ClusterService) {
 }
 
 describe("Run trajectories", () => {
+  it("refreshes the measured Run and folder after late generation and versioned rebuilds", async () => {
+    const f = fixture();
+    const id = f.run.id;
+    const root = f.runs.dirs(id).root;
+    const file = f.source();
+    const original = await dirBytes(root);
+    f.store.putRun({ ...f.run, folder: "reviews", sizeBytes: original });
+    const { c } = client(f);
+    const check = async () => {
+      const expected = await dirBytes(root);
+      await expect.poll(() => f.store.getRun(id)?.sizeBytes).toBe(expected);
+      expect(f.store.folders()[0]?.sizeBytes).toBe(expected);
+      return expected;
+    };
+    await c.trajectory(id);
+    const generated = await check();
+    expect(generated).toBeGreaterThan(Number(original));
+    const before = f.store.getRun(id);
+    await c.trajectory(id);
+    expect(f.store.getRun(id)).toEqual(before);
+    writeFileSync(file, native("codex").replaceAll("fixture", "larger-fixture"));
+    const archived = JSON.parse(readFileSync(f.path, "utf8"));
+    archived.extra.orbit.importer.version = 91;
+    writeFileSync(f.path, JSON.stringify(archived));
+    await c.rebuildTrajectory(id);
+    const rebuilt = await check();
+    expect(rebuilt).toBeGreaterThan(Number(generated));
+    expect(f.store.getRun(id)?.cleanup).toBe("done");
+  });
+
   it("reads and rebuilds declared ATIF from a literal Agent home path", async () => {
     const f = fixture();
     const transcript = RunTranscript.parse({
@@ -293,16 +328,52 @@ describe("Run trajectories", () => {
     expect(statSync(backup).nlink).toBe(1);
     const current = readFileSync(f.path, "utf8");
     writeFileSync(file, " ");
+    const fullHistory = vi.spyOn(f.store, "events");
     await expect(c.rebuildTrajectory(f.run.id)).rejects.toThrow(/missing or empty/);
+    await expect(c.rebuildTrajectory(f.run.id)).rejects.toThrow(/missing or empty/);
+    expect(fullHistory).not.toHaveBeenCalled();
+    expect(f.store.eventsPage(f.run.id, { kind: "trajectory_error", limit: 2 })).toHaveLength(1);
     expect(readFileSync(f.path, "utf8")).toBe(current);
     writeFileSync(file, native("codex"));
-    rmSync(join(f.runs.dirs(f.run.id).orbit, "trajectory", "media"), { recursive: true });
+    expect(existsSync(join(f.runs.dirs(f.run.id).orbit, "trajectory", "media"))).toBe(false);
     symlinkSync(f.home, join(f.runs.dirs(f.run.id).orbit, "trajectory", "media"));
     await expect(c.rebuildTrajectory(f.run.id)).rejects.toThrow(/unsafe trajectory/);
     expect(readFileSync(f.path, "utf8")).toBe(current);
     expect(f.runs.get(f.run.id)?.state).toBe("succeeded");
     expect(f.runs.events(f.run.id).some((e) => e.kind === "trajectory_error")).toBe(true);
   });
+  it("pins local image bytes across rebuilds and reports corrupt media without replacing it", async () => {
+    const f = fixture();
+    const file = f.source(
+      "claude",
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: [{ type: "image", source: { media_type: "image/png", path: "frame.png" } }],
+        },
+      }),
+    );
+    const { c } = client(f);
+    const paths = [];
+    for (const data of ["first", "last!"]) {
+      writeFileSync(join(dirname(file), "frame.png"), data);
+      const path = `media/${createHash("sha256").update(data).digest("hex")}.png`;
+      const saved = await c.rebuildTrajectory(f.run.id);
+      expect(saved?.steps[0]?.message).toMatchObject([{ source: { path } }]);
+      paths.push(join(dirname(f.path), path));
+    }
+    const [first, last] = paths;
+    assert(first && last);
+    expect(readFileSync(first, "utf8")).toBe("first");
+    expect(readFileSync(last, "utf8")).toBe("last!");
+    const previous = readFileSync(f.path);
+    writeFileSync(last, "wrong");
+    await expect(c.rebuildTrajectory(f.run.id)).rejects.toThrow(/trajectory media differs/);
+    expect(readFileSync(last, "utf8")).toBe("wrong");
+    expect(readFileSync(f.path)).toEqual(previous);
+    expect(f.runs.events(f.run.id).at(-1)?.kind).toBe("trajectory_error");
+  });
+
   it("materializes inline media and restricts media API paths", async () => {
     const f = fixture();
     f.source(

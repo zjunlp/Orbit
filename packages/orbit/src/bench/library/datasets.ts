@@ -9,7 +9,9 @@ import {
   type DatasetVersion,
   type PreparationResource,
 } from "../../contracts/index.ts";
+import { shellQuote } from "../../contracts/naming.ts";
 import { UserError } from "../../lib/errors.ts";
+import { packageLayout } from "../../lib/package.ts";
 import { verifiedSplit } from "./benchmarks/swebench.ts";
 import { terminalBench21Hub } from "./benchmarks/terminal-bench-2-1.ts";
 import { terminalBenchHub } from "./benchmarks/terminal-bench-4.ts";
@@ -60,6 +62,8 @@ const source = (repo: string, revision: string, label = "Original benchmark sour
   label,
 });
 const guide = (family: string) => `Setup guide: orbit bench resources ${family} --guide`;
+
+const healthbenchMainSha256 = "e99dd3c6372c10d6fcc5e385c5fae69d0dd40392dae56836ef9493ae324ecd2f";
 
 const CURATED: z.input<typeof DatasetEntry>[] = [
   {
@@ -210,8 +214,8 @@ const CURATED: z.input<typeof DatasetEntry>[] = [
         ],
         size: "80 MB",
         usage: [
-          'Copy each test set into the checkout: for d in {path:data}/data/*/; do cp "$d/test.tsv" "{path:source}/tasks/$(basename "$d")/"; done',
-          "Register: orbit bench add legalbench {path:source} --adapter <bundle>/examples/bench-adapters/legalbench/adapter.py",
+          'Copy each test set into the checkout: for d in {path:data}/data/*/; do cp "$d/test.tsv" {path:source}/tasks/"$(basename "$d")"/; done',
+          "Register: orbit bench add legalbench {path:source} --adapter <bundle>/examples/bench-adapters/legalbench/adapter.py --create-only",
           guide("legalbench"),
         ],
       },
@@ -272,8 +276,8 @@ const CURATED: z.input<typeof DatasetEntry>[] = [
         ],
         size: "3 GB (oracle only: 15 MB)",
         usage: [
-          "Select a condition: orbit pull longmemeval --include longmemeval_oracle.json",
-          "The adapter reads <data>/data/longmemeval_<variant>.json; record its SHA-256 as dataSha256.",
+          "Match the file to the variant (oracle, s or m). Pass the file's SHA-256 as -c dataSha256=SHA256.",
+          "Oracle example: -c variant=oracle -c data={path:data}/longmemeval_oracle.json",
           guide("longmemeval"),
         ],
       },
@@ -291,7 +295,9 @@ const CURATED: z.input<typeof DatasetEntry>[] = [
         ],
         size: "3 GB",
         usage: [
-          "The files carry no .json extension; the adapter expects data/longmemeval_<variant>.json.",
+          "Set -c data to the full path of the extensionless file in {path:data}.",
+          "Pass its SHA-256 as -c dataSha256=SHA256 and set -c variant to oracle, s or m.",
+          guide("longmemeval"),
         ],
       },
     ],
@@ -314,7 +320,7 @@ const CURATED: z.input<typeof DatasetEntry>[] = [
           file(
             "main",
             "https://openaipublic.blob.core.windows.net/simple-evals/healthbench/2025-05-07-06-14-12_oss_eval.jsonl",
-            "e99dd3c6372c10d6fcc5e385c5fae69d0dd40392dae56836ef9493ae324ecd2f",
+            healthbenchMainSha256,
             "HealthBench main set",
             "healthbench.jsonl",
           ),
@@ -333,7 +339,7 @@ const CURATED: z.input<typeof DatasetEntry>[] = [
         ],
         size: "110 MB",
         usage: [
-          "Main set: {path:main}; register with -c data=<directory holding healthbench.jsonl> -c dataSha256=e99dd3c6372c10d6fcc5e385c5fae69d0dd40392dae56836ef9493ae324ecd2f",
+          `Main set registration flags: -c data={path:main} -c dataSha256=${healthbenchMainSha256}`,
           guide("healthbench"),
         ],
       },
@@ -375,7 +381,7 @@ const CURATED: z.input<typeof DatasetEntry>[] = [
           "Questions, document metadata and source PDFs at the adapter's pinned revision.",
         resources: [source("patronus-ai/financebench", "cc39aeb4afdf33909ee1412188bf89035950c2eb")],
         usage: [
-          "Register: orbit bench add financebench {path} --adapter <bundle>/examples/bench-adapters/financebench/adapter.py -c variant=full-document",
+          "Register: orbit bench add financebench {path} --adapter <bundle>/examples/bench-adapters/financebench/adapter.py -c variant=full-document --create-only",
           guide("financebench"),
         ],
       },
@@ -477,14 +483,21 @@ export function resolveDatasetTarget(
   input: Pick<DatasetPullInput, "version" | "sha256" | "includes"> = {},
 ): DatasetTarget {
   const at = ref.lastIndexOf("@");
-  const [base, inline] =
-    at > 0 && !ref.slice(at).includes("/")
-      ? [ref.slice(0, at), ref.slice(at + 1)]
-      : [ref, undefined];
+  const prefix = at > 0 && at > ref.lastIndexOf("/") ? ref.slice(0, at) : ref;
+  const entry = datasetCatalog().find((d) => d.id === prefix);
+  const hfMatch = HF_REF.exec(prefix);
+  const gitMatch = GIT_REF.exec(prefix);
+  // Only catalog entries and repositories accept revisions. A file URL keeps its literal @.
+  const base = entry || hfMatch || gitMatch ? prefix : ref;
+  const inline = base === ref ? undefined : ref.slice(at + 1);
+  if (inline === "") throw new UserError("Specify a revision after @ or omit @ for the default.");
   if (inline && input.version && inline !== input.version)
     throw new UserError(`Conflicting versions: ${ref} and --version ${input.version}`);
   const wanted = inline ?? input.version;
-  const entry = datasetCatalog().find((d) => d.id === base);
+  if (input.sha256 && (entry || hfMatch || gitMatch))
+    throw new UserError(
+      "--sha256 applies only to direct file URLs. Use @version to pin a dataset or repository.",
+    );
   if (entry) {
     const version = wanted
       ? entry.versions.find((v) => v.version === wanted)
@@ -515,7 +528,6 @@ export function resolveDatasetTarget(
     },
   });
   const instructions = "Downloaded directly from the given source.";
-  const hfMatch = HF_REF.exec(base);
   if (hfMatch) {
     const [, type = "datasets", repo = ""] = hfMatch;
     return direct(
@@ -532,7 +544,10 @@ export function resolveDatasetTarget(
       repo.split("/")[1] ?? repo,
     );
   }
-  const gitMatch = GIT_REF.exec(base);
+  if (input.includes?.length)
+    throw new UserError(
+      "--include selects Hugging Face files. Use hf:ORG/NAME or omit --include to fetch the entire source.",
+    );
   if (gitMatch) {
     const url = gitMatch[1] as string;
     return direct(
@@ -584,11 +599,12 @@ export function resourcePaths(version: DatasetVersion, directory: string): Recor
   );
 }
 
-/** Usage lines with `{path}` and `{path:<resource>}` filled in. */
+/** Fill in dataset and installed adapter paths for shell commands. */
 export function renderUsage(lines: string[], directory: string, paths: Record<string, string>) {
   return lines.map((line) =>
-    line
-      .replace(/\{path:([\w-]+)\}/g, (whole, id: string) => paths[id] ?? whole)
-      .replaceAll("{path}", directory),
+    line.replace(/<bundle>|\{path(?::([\w-]+))?\}/g, (whole, id?: string) => {
+      const path = whole === "<bundle>" ? packageLayout().benchmarks : id ? paths[id] : directory;
+      return path ? shellQuote([path]) : whole;
+    }),
   );
 }

@@ -1,8 +1,10 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
+import { formatUsageTable } from "../src/cli/bench-format.ts";
+import { MIN_FREE_DISK_GB } from "../src/resources/allocate.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -56,6 +58,32 @@ it("keeps every relative markdown link resolvable", () => {
   expect(files.flatMap(brokenLinks)).toEqual([]);
 });
 
+it("separates guide previews, submissions and recovery into independent copy blocks", () => {
+  function blocks(guide: string) {
+    const text = readFileSync(join(repoRoot, "docs/guides", guide), "utf8");
+    return [...text.matchAll(/^```bash\n([\s\S]*?)^```/gm)].map((match) => match[1]?.trim());
+  }
+  const reruns = blocks("experiment-config.md");
+  const batch = "orbit bench rerun study.yaml -f reruns/round3";
+  expect(reruns).toContain(`${batch} --check`);
+  expect(reruns).toContain(batch);
+  expect(reruns).toContain(`${batch} --resume TOKEN`);
+  for (const block of reruns) {
+    expect(block?.match(/^orbit bench rerun /gm)?.length ?? 0).toBeLessThanOrEqual(1);
+    if (block?.includes("orbit agent install"))
+      expect(block).not.toContain("orbit agent uninstall");
+  }
+
+  const nodes = blocks("multi-node.md");
+  expect(nodes).toContain("orbit node add gpu-lab --observe-only");
+  expect(nodes).toContain("orbit node add gpu-lab");
+  expect(nodes).toContain("orbit data add imagenet /data/imagenet");
+  const placement = "orbit place RUN_ID --node gpu-lab --gpu-ids GPU_UUID_1,GPU_UUID_2";
+  expect(nodes).toContain(`${placement} --check`);
+  expect(nodes).toContain(`${placement} &&\norbit show RUN_ID`);
+  expect(blocks("evaluation-recovery.md")).toContain("orbit bench submission REQUEST_UUID --json");
+});
+
 it("lists every shipped benchmark family once on the public homepage with a local guide", () => {
   const html = readFileSync(join(repoRoot, "docs/index.html"), "utf8");
   const links = [...html.matchAll(/<a\s+[^>]*data-family="([^"]+)"[^>]*>/g)];
@@ -83,10 +111,24 @@ it("keeps homepage documentation links and user guide sections reachable", () =>
 
   for (const section of ["header", "footer"]) {
     const area = homepage.split(`<${section}>`)[1]?.split(`</${section}>`)[0];
-    expect(area).toContain('href="guide/"');
+    expect(area).toContain('href="guide/index.html"');
   }
-  for (const [, id] of homepage.matchAll(/href="guide\/#([^"]+)"/g)) {
+  for (const [, id] of homepage.matchAll(/href="guide\/index\.html#([^"]+)"/g)) {
     expect(targets.has(id), id).toBe(true);
+  }
+  for (const file of [
+    "README.md",
+    "README.zh-CN.md",
+    "docs/README.md",
+    "packages/orbit/README.md",
+    "packages/python/README.md",
+  ]) {
+    const text = readFileSync(join(repoRoot, file), "utf8");
+    for (const [url, guide, id] of text.matchAll(
+      /https:\/\/zjunlp\.github\.io\/Orbit\/(guide\/)?(?:\?lang=(?:en|zh))?#([\w-]+)/g,
+    )) {
+      expect(guide ? manual : homepage, `${file} → ${url}`).toContain(`id="${id}"`);
+    }
   }
   for (const [, id] of manual.matchAll(/(?:href="#|aria-controls=")([^"]+)"/g)) {
     expect(targets.has(id), id).toBe(true);
@@ -98,7 +140,26 @@ it("keeps homepage documentation links and user guide sections reachable", () =>
   }
 });
 
-it("connects homepage controls and keeps the calibration steps in sync with the guide", () => {
+it("resolves the public site's local assets and accessible labels", () => {
+  for (const file of ["index.html", "guide/index.html"]) {
+    const path = join(repoRoot, "docs", file);
+    const html = readFileSync(path, "utf8");
+    for (const [, ref] of html.matchAll(/(?:src|href)="([^"#?]+)(?:[#?][^"]*)?"/g)) {
+      if (!ref || /^https?:/.test(ref)) continue;
+      const asset = join(dirname(path), ref);
+      expect(statSync(asset, { throwIfNoEntry: false })?.isFile(), `${file} → ${ref}`).toBe(true);
+      if (!asset.endsWith(".css")) continue;
+      for (const [, target] of readFileSync(asset, "utf8").matchAll(/url\("([^"]+)"\)/g)) {
+        expect(target && existsSync(join(dirname(asset), target)), target).toBe(true);
+      }
+    }
+    for (const [, ids] of html.matchAll(/aria-(?:labelledby|describedby)="([^"]+)"/g)) {
+      for (const id of ids?.split(" ") ?? []) expect(html).toContain(`id="${id}"`);
+    }
+  }
+});
+
+it("connects homepage controls and keeps the first run in sync with the guide and READMEs", () => {
   const home = readFileSync(join(repoRoot, "docs/index.html"), "utf8");
   const guide = readFileSync(join(repoRoot, "docs/guide/index.html"), "utf8");
   const ids = [...home.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
@@ -111,9 +172,47 @@ it("connects homepage controls and keeps the calibration steps in sync with the 
     expect(home).toContain(`data-tool="${tool}"`);
     expect(targets.has(`cmd-${tool}`)).toBe(true);
   }
-  const commands = home
-    .match(/<code id="calibrate">(.*?)<\/code>/s)?.[1]
-    ?.replace(/<\/?span>/g, "");
-  expect(commands).toBeTruthy();
-  expect(guide).toContain(`<code class="language-bash">${commands}</code>`);
+  const examples = new Map(
+    [...home.matchAll(/<code id="([^"]+)"[^>]*>(.*?)<\/code>/gs)].map(([, id, text]) => [
+      id,
+      text?.replace(/<\/?span>/g, ""),
+    ]),
+  );
+  const diagnostics = ["check-install", "doctor", "check-image"];
+  const shared = ["cmd-npm", "cmd-pip", "cmd-uv", "tutorial", "sdk-install", ...diagnostics];
+  expect(examples.get("check-install")).toBe("orbit --version &amp;&amp; orbit config");
+  expect(examples.get("doctor")).toBe("orbit doctor");
+  expect(examples.get("check-image")).toContain("docker image ls --quiet python:3.12-slim");
+  expect(examples.get("tutorial")).toMatch(/^orbit bench init /);
+  for (const id of [...shared, "calibrate", "read-cli", "read-python"]) {
+    const language = id === "read-python" ? "python" : "bash";
+    expect(examples.get(id), id).toBeTruthy();
+    expect(guide).toContain(`<code class="language-${language}">${examples.get(id)}</code>`);
+  }
+  const checkStorage = (text: string) => {
+    expect(text).toContain(`${MIN_FREE_DISK_GB} GB`);
+    expect(text).toContain("orbit resources");
+  };
+  checkStorage(home);
+  checkStorage(guide);
+  const [emptyUsage] = formatUsageTable({ jobs: ["demo"], rows: [] }).split(".");
+  expect(guide).toContain(`<code>${emptyUsage}</code>`);
+  for (const file of ["README.md", "README.zh-CN.md"]) {
+    const readme = readFileSync(join(repoRoot, file), "utf8");
+    for (const id of shared)
+      expect(readme, `${file} → ${id}`).toContain(examples.get(id)?.replaceAll("&amp;", "&"));
+    expect(readme).not.toMatch(/orbit doctor\s*&&/);
+    expect(readme).toContain("orbit bench usage AGENT_JOB_ID");
+    expect(readme).toContain("orbit bench show JOB_ID --json");
+    const inspect = [
+      "orbit_job='JOB_ID'",
+      'orbit bench show "$orbit_job"',
+      'orbit bench report "$orbit_job"',
+      'orbit bench report "$orbit_job" --revision 1',
+      'orbit evidence query "$orbit_job" --report 1 --outcome fail --include verification --json',
+      "orbit web --open",
+    ];
+    expect(readme, `${file} should stop at a failed inspection`).toContain(inspect.join(" &&\n"));
+    checkStorage(readme);
+  }
 });

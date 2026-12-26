@@ -2,7 +2,6 @@
 // arrived from a primary, and code bundles; local runs and secrets are not exposed.
 
 import { existsSync } from "node:fs";
-import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { type Context, Hono } from "hono";
@@ -14,19 +13,22 @@ import {
   isTerminal,
   type NodeInfo,
   type NodeProfile,
+  needsLogRedaction,
   RemoteSubmit,
   type Run,
+  RunEventQuery,
   TRAJECTORY_MEDIA_PATH,
   TRAJECTORY_VERSION_PATH,
 } from "../contracts/index.ts";
-import { NotFoundError, UserError } from "../lib/errors.ts";
+import { httpErrorReporter, NotFoundError, StorageUnavailable, UserError } from "../lib/errors.ts";
 import { tokenMatches } from "../lib/tokens.ts";
 import { VERSION } from "../lib/version.ts";
-import { decodePath, listArtifacts, outputFile } from "../records/index.ts";
+import { decodePath, listArtifacts, openRecordFile, outputFile } from "../records/index.ts";
 import type { RunService } from "../runs/service.ts";
 import {
-  bundleDir,
+  cachedBundle,
   isBundleHash,
+  MAX_BUNDLE_BYTES,
   packBundle,
   receiveBundle,
   treeHash,
@@ -35,6 +37,8 @@ import type { DatasetRegistry } from "../workspace/datasets.ts";
 import { inspectSolveOutput } from "./solve-output.ts";
 
 export const MAX_RAW_CHUNK = 4 * 1024 * 1024;
+const cursor = z.coerce.number().int().nonnegative().default(0);
+const rawLimit = z.coerce.number().int().positive().default(MAX_RAW_CHUNK);
 
 export interface WorkerDeps {
   runs: RunService;
@@ -46,14 +50,11 @@ export interface WorkerDeps {
 }
 
 export async function nodeInfo(deps: Omit<WorkerDeps, "bundles" | "token">): Promise<NodeInfo> {
-  const ledger = deps.runs.ledger();
   return {
     name: deps.runs.nodeName,
     version: VERSION,
     protocol: CLUSTER_PROTOCOL,
-    resources: await deps.runs.resources(),
-    leases: ledger.leases,
-    queued: ledger.queued.length,
+    ...(await deps.runs.workerLoad()),
     datasets: deps.datasets
       .list()
       .filter((d) => existsSync(d.path))
@@ -84,17 +85,27 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
 
   api.get("/bundles/:hash", (c) => {
     const hash = c.req.param("hash");
-    return c.body(
-      null,
-      isBundleHash(hash) && existsSync(bundleDir(deps.bundles, hash)) ? 200 : 404,
-    );
+    if (!isBundleHash(hash)) return c.body(null, 404);
+    runs.checkBundleStorage();
+    return c.body(null, cachedBundle(deps.bundles, hash) ? 200 : 404);
   });
   api.put("/bundles/:hash", async (c) => {
     const body = c.req.raw.body;
     if (!body) throw new UserError("empty bundle");
     try {
-      await receiveBundle(deps.bundles, c.req.param("hash"), body);
+      await receiveBundle(
+        deps.bundles,
+        c.req.param("hash"),
+        body,
+        MAX_BUNDLE_BYTES,
+        c.req.raw.signal,
+        () => runs.checkBundleStorage(),
+      );
+      runs.checkBundleStorage();
     } catch (e) {
+      if (e instanceof StorageUnavailable) throw e;
+      if ((e as NodeJS.ErrnoException)?.syscall)
+        throw new StorageUnavailable("worker bundle storage unavailable", { cause: e });
       throw new UserError((e as Error).message);
     }
     return c.json({ ok: true });
@@ -109,30 +120,33 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
     return c.json(run);
   });
   api.post("/runs/:id/cancel", async (c) => c.json(await runs.cancel(own(c).id)));
-  api.get("/runs/:id/events", (c) =>
-    c.json({ events: runs.events(own(c).id, Number(c.req.query("after") ?? 0)) }),
-  );
+  api.get("/runs/:id/events", (c) => {
+    const id = own(c).id;
+    const after = cursor.parse(c.req.query("after"));
+    const limit = c.req.query("limit");
+    if (limit === undefined) return c.json({ events: runs.events(id, after) });
+    return c.json(runs.eventPage(id, RunEventQuery.parse({ after, limit: Number(limit) })));
+  });
 
   api.get("/runs/:id/raw/:kind", async (c) => {
     const run = own(c);
     const kind = z.enum(["log", "metrics"]).parse(c.req.param("kind"));
-    const file = kind === "log" ? runs.dirs(run.id).log : runs.dirs(run.id).metrics;
-    const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
-    const limit = Math.min(
-      MAX_RAW_CHUNK,
-      Math.max(1, Number(c.req.query("limit") ?? MAX_RAW_CHUNK) || MAX_RAW_CHUNK),
-    );
-    const fh = await open(file, "r").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (!fh) {
+    if (kind === "log" && needsLogRedaction(run))
+      return c.json({ error: "Process log cleanup is incomplete" }, 409);
+    const offset = cursor.parse(c.req.query("offset"));
+    const limit = Math.min(MAX_RAW_CHUNK, rawLimit.parse(c.req.query("limit")));
+    const file =
+      kind === "log"
+        ? runs.recordDirs(run.id, "root").log
+        : runs.recordDirs(run.id, "orbit").metrics;
+    const record = await openRecordFile(file, kind);
+    if (!record) {
       c.header("x-orbit-file-exists", "0");
       c.header("x-orbit-size", "0");
       return c.body(new Uint8Array(0));
     }
+    const { handle: fh, size } = record;
     try {
-      const size = (await fh.stat()).size;
       const len = Math.max(0, Math.min(limit, size - offset));
       const buf = Buffer.alloc(len);
       const bytesRead = len > 0 ? (await fh.read(buf, 0, len, offset)).bytesRead : 0;
@@ -159,7 +173,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
     if (!TRAJECTORY_MEDIA_PATH.test(rel) && !TRAJECTORY_VERSION_PATH.test(rel))
       return c.json({ error: "not found" }, 404);
     const f = await outputFile(
-      runs.dirs(run.id).root,
+      runs.recordDirs(run.id, "orbit").root,
       join("orbit", "trajectory", rel),
       c.req.raw.signal,
     );
@@ -176,7 +190,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
     const run = own(c);
     if (!run.spec.solveInputs || !isTerminal(run.state) || run.cleanup !== "done")
       return c.json({ error: "solve output is not ready" }, 409);
-    const output = runs.dirs(run.id).output;
+    const output = runs.recordDirs(run.id).output;
     try {
       await inspectSolveOutput(output);
       c.header("x-orbit-tree", await treeHash(output));
@@ -188,12 +202,12 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
   });
 
   api.get("/runs/:id/artifacts", async (c) =>
-    c.json(await listArtifacts(runs.dirs(own(c).id).output, c.req.query("path"))),
+    c.json(await listArtifacts(runs.recordDirs(own(c).id).output, c.req.query("path"))),
   );
   api.get("/runs/:id/files/*", async (c) => {
     const run = own(c);
     const f = await outputFile(
-      runs.dirs(run.id).output,
+      runs.recordDirs(run.id).output,
       decodePath(c.req.path, "/files/"),
       c.req.raw.signal,
     );
@@ -208,13 +222,15 @@ export function createWorkerApp(deps: WorkerDeps): Hono {
 
   app.route(CLUSTER_PREFIX, api);
   app.notFound((c) => c.json({ error: "not found" }, 404));
+  const report = httpErrorReporter("orbit cluster");
   app.onError((err, c) => {
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
+    if (err instanceof StorageUnavailable) return c.json({ error: err.message }, 503);
     if (err instanceof UserError) return c.json({ error: err.message }, 400);
     if (err instanceof z.ZodError) return c.json({ error: z.prettifyError(err) }, 400);
     if (err instanceof SyntaxError) return c.json({ error: `invalid JSON: ${err.message}` }, 400);
     if (err instanceof URIError) return c.json({ error: err.message }, 400);
-    console.error("orbit cluster:", err);
+    report(err);
     return c.json({ error: err.message }, 500);
   });
   return app;

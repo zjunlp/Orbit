@@ -3,9 +3,15 @@
 // semantics, environments, agent protocol and verifier; Orbit keeps the lease, the docker shim that
 // labels and binds every compose project to it, cleanup, validity and evidence. The runner verifies
 // inside the Run, so Orbit starts no verify Run and imports Harbor's result instead.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, relative } from "node:path";
 import { runAgentDir } from "../../../config/paths.ts";
 import {
   type AdapterRunRef,
@@ -13,6 +19,7 @@ import {
   isCliMethod,
   type ScoreResult,
 } from "../../../contracts/index.ts";
+import { packageLayout } from "../../../lib/package.ts";
 import { agentResponse } from "../../../sessions/index.ts";
 import type { RunDescription, ScoreReply, TrialRequest } from "../handlers.ts";
 import type { ComposePlan } from "./compose.ts";
@@ -47,12 +54,14 @@ function harborAgent(method: TrialRequest["trial"]["method"]): "oracle" | "nop" 
 }
 
 export function runnerScript(): string {
-  let dir = dirname(fileURLToPath(import.meta.url));
-  for (let i = 0; i < 6; i++, dir = dirname(dir)) {
-    const file = join(dir, "assets", "python", RUNNER);
-    if (existsSync(file)) return file;
-  }
-  throw new Error(`${RUNNER} is missing; reinstall the complete Orbit package`);
+  const file = join(packageLayout().assets, "python", RUNNER);
+  try {
+    if (realpathSync(file) === file) {
+      const info = statSync(file);
+      if (info.isFile() && info.size > 0) return file;
+    }
+  } catch {}
+  throw new Error(`Harbor runner unavailable at ${file}. Reinstall the complete Orbit package.`);
 }
 
 /** Unbounded services, including Harbor's egress sidecar, count as 1 CPU / 1 GB each. */
@@ -105,6 +114,7 @@ export function officialSolve(
 ) {
   const { trial } = req;
   const agent = harborAgent(trial.method);
+  const script = runnerScript();
   mkdirSync(trial.staging, { recursive: true });
   const request = join(trial.staging, "harbor-trial.json");
   writeFileSync(
@@ -138,7 +148,7 @@ export function officialSolve(
   const verifierSec = phases * (t.verifierTimeoutSec ?? 600);
   // Harbor applies the task build timeout to every independent environment start.
   const buildSec = t.buildTimeoutSec * (t.verifier.mode === "separate" ? 1 + phases : 1);
-  const runner = [opts.harborPython, "-I", runnerScript(), request];
+  const runner = [opts.harborPython, "-I", script, request];
   const spec: RunDescription = {
     backend: "process",
     // Orbit appends the Harness argv (with its auth, bundle and network) after the runner's own.

@@ -138,19 +138,52 @@ result:
 `;
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
+type TutorialPaths = Pick<OrbitPaths, "home" | "data">;
+const exists = "directory already exists; choose a new directory";
+
+async function inspect(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
 export async function scaffoldBenchmark(
-  paths: Pick<OrbitPaths, "home" | "data">,
+  paths: TutorialPaths,
   input: BenchInitRequest,
 ): Promise<BenchInitResult> {
-  const request = BenchInitRequest.parse(input);
+  try {
+    return await createTutorial(paths, BenchInitRequest.parse(input));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") throw new UserError(exists);
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS")
+      throw new UserError("choose a parent directory writable by the daemon");
+    if (code === "ENOSPC" || code === "EDQUOT")
+      throw new UserError("free space or quota on the tutorial filesystem and try again");
+    throw error;
+  }
+}
+
+async function createTutorial(
+  paths: TutorialPaths,
+  request: BenchInitRequest,
+): Promise<BenchInitResult> {
   if (!isAbsolute(request.directory))
     throw new UserError("directory must be absolute on the daemon host");
   const requested = resolve(request.directory);
   // Reject symlink ancestors rather than silently writing through them.
   let ancestor = dirname(requested);
   while (true) {
-    if ((await lstat(ancestor)).isSymbolicLink())
-      throw new UserError("directory must not have symlink ancestors");
+    const info = await inspect(ancestor);
+    if (info?.isSymbolicLink()) throw new UserError("directory must not have symlink ancestors");
+    if (!info?.isDirectory())
+      throw new UserError(
+        `${ancestor} is missing or not a directory on the daemon host. Choose an existing parent directory.`,
+      );
     if (dirname(ancestor) === ancestor) break;
     ancestor = dirname(ancestor);
   }
@@ -160,6 +193,8 @@ export async function scaffoldBenchmark(
     if (directory === actual || directory.startsWith(actual + sep))
       throw new UserError("create tutorials outside Orbit home and data directories");
   }
+  // Avoid staging a known conflict. The exclusive mkdir below still decides concurrent creates.
+  if (await inspect(directory)) throw new UserError(exists);
   const definition = {
     config: {},
     env: {},
@@ -170,7 +205,6 @@ export async function scaffoldBenchmark(
     resources: join(directory, "resources.json"),
   };
   const nextSteps = [
-    `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --check --json`,
     `orbit bench add-file ${quote(join(directory, "benchmark.json"))} --create-only`,
     `orbit bench coverage ${quote(request.name)}`,
     `orbit bench calibrate ${quote(request.name)} --sample 1`,
@@ -196,19 +230,17 @@ the oracle scores one. Grader errors are invalid. Python uses only its standard 
 
 ${request.template === "adapter" ? "The adapter plans independent solve and verify containers. Only verify receives grader.py; Agent solve receives the instruction, not private grading files." : "The manifest supports only empty/oracle tutorial controls. The trusted native runner owns grading and writes results; manifest verify checks copied result evidence, but does not rerun the grader. Do not let a model write its own score. Replace this with a trusted isolated native runner before evaluating models."}
 
-## Check, register, then calibrate
+## Register and calibrate
 
-Run these commands in order on a machine with an Orbit CLI connected to the intended daemon.
-The combined command stops if any step fails; resolve that error before continuing:
+Run these commands in order with an Orbit CLI connected to the intended daemon.
+If a step fails, resolve the error before continuing.
 
-1. Check the definition and inspect the JSON: paths, adapter, resources, supported tasks and any
-   same-name registration. Checking enumerates tasks without registering or starting experiments.
-2. Register a new local setup. If the name already exists, registration stops and preserves its
-   settings. Inspect the existing setup or choose a different name; do not remove the protection
-   merely to get past the conflict.
-3. Review task coverage. Registration and task enumeration do not establish runtime readiness.
-4. Run the one-task tutorial calibration. This step starts Docker Runs and requires the tutorial
-   image. It checks execution and grading, repetition, cleanup and rescore for this example only.
+1. Register the tutorial. Orbit validates the definition and checks that the adapter can
+   enumerate tasks. If the name is taken, choose another name or review the existing setup.
+   Its settings are preserved.
+2. Review task coverage. Registration and task enumeration do not establish runtime readiness.
+3. Calibrate one task. This starts Docker Runs and requires the tutorial image. It checks
+   execution, grading, repetition, cleanup and rescoring for this example only.
 
 \`\`\`sh
 ${nextSteps.join(" &&\n")}
@@ -220,7 +252,8 @@ An explicit evaluation timeout wins over all three. Omitted fields retain the ad
 verify and service budgets are separate. For example, changing the adapter to request a GPU will
 still produce a CPU solve while resources.json declares gpus: 0. Update the file's default or
 the relevant task entry as well; gpuReservationGB requires a positive GPU count.
-Check definition previews the file values without running solve. Review them again after editing.
+After editing, you can preview paths, resources and task coverage without registering by running
+\`orbit bench add-file ${quote(join(directory, "benchmark.json"))} --check --json\` before registration.
 Runs use the mutable python:3.12-slim image; obtain it before offline execution and pin a digest
 for reproducible work. Paths in benchmark.json refer to files on the daemon machine.
 
@@ -259,8 +292,6 @@ larger evaluation; the tutorial's resource defaults are not measurements of your
     };
   } catch (error) {
     if (created && !published) await rmdir(directory).catch(() => {});
-    if ((error as NodeJS.ErrnoException).code === "EEXIST")
-      throw new UserError("directory already exists; choose a new directory");
     throw error;
   } finally {
     if (!published) await rm(stage, { recursive: true, force: true });

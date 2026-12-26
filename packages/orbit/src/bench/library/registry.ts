@@ -1,6 +1,5 @@
 // Registered benchmark checkouts in one JSON file written only by the daemon. Entries hold paths
 // and non-secret settings; `passEnv` names variables read from the daemon environment at launch.
-import { readFileSync, statSync } from "node:fs";
 import {
   type BenchCapabilities,
   type BenchJob,
@@ -11,7 +10,12 @@ import {
 } from "../../contracts/index.ts";
 import { contentDigest } from "../../lib/content-digest.ts";
 import { nowIso } from "../../lib/ids.ts";
-import { writePrivateJson } from "../../lib/private-json.ts";
+import {
+  PrivateRegistry,
+  readRegistry,
+  registryVersion,
+  writePrivateJson,
+} from "../../lib/private-json.ts";
 
 /** What a registration runs: the settings that make jobs of two registrations comparable. */
 export function benchmarkExecutionSettings(b: Benchmark) {
@@ -30,19 +34,18 @@ export function benchmarkExecutionDigest(b: Benchmark): string {
 }
 
 /** Registration settings only; changing checkout contents still requires fresh evidence. */
-export function jobMatchesRegistration(
-  job: BenchJob,
+export function matchesRegistration(
   benchmark: Benchmark,
   content?: { benchmarkContentDigest?: string; benchmarkContentIssue?: string },
-): boolean {
-  return (
+) {
+  const digest = benchmarkExecutionDigest(benchmark);
+  return (job: BenchJob) =>
     !job.benchmarkContentIssue &&
     !content?.benchmarkContentIssue &&
     job.benchmarkContent?.digest === content?.benchmarkContentDigest &&
     job.spec.benchmark === benchmark.name &&
     job.benchmarkSnapshot !== undefined &&
-    benchmarkExecutionDigest(job.benchmarkSnapshot) === benchmarkExecutionDigest(benchmark)
-  );
+    benchmarkExecutionDigest(job.benchmarkSnapshot) === digest;
 }
 
 export function benchmarkReviewDigest(b: Benchmark, resources: BenchJob["resources"]): string {
@@ -110,24 +113,17 @@ function upgrade(v: unknown): unknown {
   };
 }
 
-export class BenchmarkRegistry {
-  private readonly file: string;
+export class BenchmarkRegistry extends PrivateRegistry {
   private cached: { version: string; benchmarks: Benchmark[] } | null = null;
 
-  constructor(file: string) {
-    this.file = file;
-  }
-
   private read(): Benchmark[] {
-    const stat = statSync(this.file, { bigint: true, throwIfNoEntry: false });
-    if (!stat) {
+    const version = registryVersion(this.file);
+    if (!version) {
       this.cached = null;
       return [];
     }
-    const version = `${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${stat.size}`;
     if (this.cached?.version === version) return this.cached.benchmarks;
-    const raw = JSON.parse(readFileSync(this.file, "utf8")) as { benchmarks?: unknown[] };
-    const benchmarks = (raw.benchmarks ?? []).map((b) => Benchmark.parse(upgrade(b)));
+    const benchmarks = readRegistry(this.file, "benchmarks", (b) => Benchmark.parse(upgrade(b)));
     this.cached = { version, benchmarks };
     return benchmarks;
   }

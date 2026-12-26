@@ -43,12 +43,17 @@ and submit the next evaluation.
 
 ### 1. Install Orbit
 
-Use Linux with Git and Docker available to your user without `sudo`. Choose one installer.
+The [CPU example](https://zjunlp.github.io/Orbit/?lang=en#report) needs Linux, Git, Python 3,
+Docker without `sudo` and the `python:3.12-slim` image. If the image is missing, run
+`docker pull python:3.12-slim` or load it offline. No GPU or model account is needed.
 
 > [!NOTE]
-> **Upgrading from 0.2.x?** Let active jobs finish and run `orbit daemon --stop` before upgrading.
-> [Migrate existing Harbor registrations](docs/guides/benchmark-resources.md#harbor-task-registrations)
+> **Already using Orbit?** Follow the [upgrade steps](https://zjunlp.github.io/Orbit/guide/?lang=en#install-upgrade)
+> for your installer. Let work and cleanup finish, run `orbit daemon --stop` and wait for the old process to exit.
+> From 0.2.x, [migrate existing Harbor registrations](docs/guides/benchmark-resources.md#harbor-task-registrations)
 > before submitting new tasks. Historical reports remain readable.
+
+Choose one installer. All three include the CLI, daemon, Web UI and Python SDK source.
 
 | Installer | Command | Runtime requirement |
 | --- | --- | --- |
@@ -56,48 +61,54 @@ Use Linux with Git and Docker available to your user without `sudo`. Choose one 
 | pip | `python -m pip install zjunlp-orbit` | Python 3.10+ |
 | uv | `uv tool install zjunlp-orbit` | uv and Python 3.10+ |
 
-Both npm and PyPI packages include the CLI, daemon, local Web UI and Python SDK source. The [pip and uv installers](packages/python/README.md)
-supply Node automatically. Use a virtual environment for pip.
+[pip and uv](packages/python/README.md) supply Node automatically. Use a virtual environment for pip.
 
-Run `orbit config` to check **where Orbit stores local data** before you start. By default Orbit keeps its
-database, settings and credentials in `~/.orbit`. Fresh builds from this checkout use `~/.orbit/data`
-for runs and large files. Existing installations keep their original paths.
-To use a separate disk, see [local storage and backups](docs/guides/local-data.md) before running `orbit doctor`.
+Before starting the daemon, run `command -v orbit && orbit config` to check which CLI, `home`
+and `data` this shell selects. All three installers share the same history at those paths.
+[Uninstalling the CLI](docs/guides/local-data.md#switch-installers-or-uninstall) leaves local
+records and credentials in place.
+
+**Using a dedicated disk?** [Save the directory](https://zjunlp.github.io/Orbit/guide/?lang=en#install-data)
+before first launch or set `ORBIT_DATA` to its absolute path before each daemon start.
+The variable overrides the saved setting. For existing runs, keep the original path and mount.
+Changing paths [does not move files](docs/guides/local-data.md).
 
 <a id="usage"></a>
 
 ### 2. Calibrate a sample benchmark
 
-This [CPU example](https://zjunlp.github.io/Orbit/?lang=en#report) needs Python 3 and the
-`python:3.12-slim` Docker image. It uses two built-in controls and needs no model account or GPU.
+Pick a benchmark name you haven't registered and a
+[new directory](https://zjunlp.github.io/Orbit/guide/?lang=en#faq-directory) outside Orbit's storage.
+The CLI starts the local daemon automatically.
 
 ```bash
-orbit doctor
+orbit bench init demo "$HOME/orbit-demo" &&
+orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only &&
+orbit bench coverage demo &&
+orbit bench calibrate demo --sample 1
 ```
 
-On a CPU-only machine, you can continue if the only `FAIL` on v0.3.0 is a missing `nvidia-smi`.
-Resolve any other failures first. Choose an unused name and a new directory outside Orbit’s data paths.
+Run the block once. It creates an addition task and a grader, registers the benchmark, shows
+task coverage and calibrates it. Registration checks the generated definition. You can skip
+the commands printed by `init`. The first error stops the chain.
 
-```bash
-orbit bench init demo "$HOME/orbit-demo"
-```
-
-`init` writes a small addition task and a grader. Review the generated `benchmark.json`, then run
-the `&&`-joined commands printed by `init`. They check the definition, register it locally, list
-task coverage and run `orbit bench calibrate demo --sample 1`.
-
-Look for **demo: calibrated**. The empty answer should score zero and the reference answer should
-receive full credit. Calibration also checks repeated runs, cleanup and rescoring for this example.
+Look for **demo: calibrated**. The empty answer scores zero and the reference answer gets full credit.
+Calibration also checks repeatability, cleanup and rescoring.
 
 ### 3. Inspect the result
 
-Replace `JOB_ID` with the job ID printed by calibration.
+Replace `JOB_ID` on the first line with the ID in `demo: calibrated (job JOB_ID)`.
+If you missed it, [look up the job](https://zjunlp.github.io/Orbit/guide/?lang=en#faq-report).
+Use the earlier `Calibration request` ID to [recover an interrupted submission](docs/guides/evaluation-recovery.md).
+If `bench show` omits the verdict, use `orbit bench show JOB_ID --json`. For this example,
+look for `calibration.phase` set to `done` and `calibration.calibrated` set to `true`.
 
 ```bash
-orbit bench show JOB_ID
-orbit bench report JOB_ID
-orbit bench report JOB_ID --revision 1
-orbit evidence query JOB_ID --report 1 --outcome fail --include verification --json
+orbit_job='JOB_ID' &&
+orbit bench show "$orbit_job" &&
+orbit bench report "$orbit_job" &&
+orbit bench report "$orbit_job" --revision 1 &&
+orbit evidence query "$orbit_job" --report 1 --outcome fail --include verification --json &&
 orbit web --open
 ```
 
@@ -109,8 +120,33 @@ invalid evaluations. Each row identifies the solve and verification Runs.
 Orbit averages valid results per task and then across tasks. The report also shows the benchmark's
 own aggregate when the benchmark defines one.
 
-`orbit web --open` opens the **local** dashboard. Keep the printed login URL private.
+`orbit web --open` tries to launch a browser on the Orbit host. If no window opens, use the
+printed login URL on that machine. Keep it private. [Connecting over SSH](https://zjunlp.github.io/Orbit/guide/?lang=en#workspace-open)
+requires forwarding the port in that URL.
 See [evaluation history](docs/guides/evaluation-history.md) and [trajectory export](docs/guides/trajectory-export.md).
+
+<details>
+<summary>Troubleshoot installation, startup or a queued run</summary>
+
+- **Version or paths** — `orbit --version && orbit config` shows the CLI version and next startup paths.
+  By default, `home` is `~/.orbit` and holds the database, settings and credentials. The v0.3.0
+  release also stores runs and large files there. Fresh builds from this checkout default to
+  `~/.orbit/data` for those files.
+- **Startup errors** — `orbit doctor` starts the daemon and checks the environment. On CPU-only
+  hosts, you can continue if the only failure on v0.3.0 is a missing `nvidia-smi`.
+- **[Queued runs](https://zjunlp.github.io/Orbit/guide/?lang=en#resources-queue)** — `orbit resources`
+  shows capacity. If the data disk has less than **5 GB free**, free up space. The queue resumes
+  without resubmission.
+- **Python or image errors** — check for an image ID and the shell's Python version separately.
+  With npm or the v0.3.0 release, start the daemon with `python3` on its PATH.
+  A pip or uv build from this checkout can fall back to its own virtual environment.
+
+```bash
+docker image ls --quiet python:3.12-slim
+python3 --version
+```
+
+</details>
 
 <a id="benchmarks"></a>
 
@@ -133,17 +169,28 @@ for required data, compatible tasks and validation evidence before running a sui
 
 ### Run a Harbor task with Codex
 
-Orbit schedules each attempt as one process Run. The official [Harbor](https://github.com/harbor-framework/harbor)
-Trial runs the task and its verifier. Prepare a Harbor task directory and a Python environment
-with Harbor on the daemon host. Replace both paths below and choose an unused registration name.
+Orbit runs the official [Harbor](https://github.com/harbor-framework/harbor) Trial and its verifier
+in one process Run on the submitting daemon’s host. Run the commands there as the daemon user.
+Replace the two quoted paths with the Python interpreter that has Harbor installed and a trusted
+task directory. The first check imports `Trial` in the same isolated Python mode used at runtime.
+
+Run `orbit bench ls` first. **`bench add` replaces a registration with the same name.** If
+`harbor-demo` is taken, choose a new name throughout the example. On builds from this checkout,
+add `--create-only` before `--adapter` to reject conflicts. The v0.3.0 release of `bench add`
+lacks this option.
 
 ```bash
-orbit bench add harbor-demo /absolute/path/to/tasks --adapter harbor -c harborPython=/opt/harbor-venv/bin/python
-orbit bench coverage harbor-demo --method codex
+harbor_python='/opt/harbor-venv/bin/python'
+"$harbor_python" -I -B -c 'from harbor.trial.trial import Trial' &&
+orbit bench add harbor-demo '/absolute/path/to/tasks' \
+  --adapter harbor -c "harborPython=$harbor_python" &&
+orbit bench coverage harbor-demo --method codex &&
 orbit bench tasks harbor-demo --method codex
 ```
 
-Choose a supported `TASK_ID` and prepare the Codex CLI, model access and task dependencies.
+If the import fails, check the interpreter path and install Harbor in that environment.
+Copy a supported task’s full ID into `TASK_ID`, keeping the quotes. Prepare the Codex CLI,
+model access and task dependencies.
 Run `orbit auth list` first. If you already have a suitable profile, skip the login and use its name
 in `auth=`. Otherwise choose an unused profile name. `auth add` replaces a profile of the same name.
 
@@ -154,7 +201,7 @@ orbit auth add codex --harness codex --kind login
 After login, the following command submits one job and can incur model charges.
 
 ```bash
-orbit bench run harbor-demo -t TASK_ID -m candidate=codex,auth=codex --seeds 1
+orbit bench run harbor-demo -t 'TASK_ID' -m candidate=codex,auth=codex --seeds 1
 ```
 
 Use `orbit bench wait JOB_ID` to wait for completion and cleanup, then inspect the report as above.
@@ -192,8 +239,9 @@ and [current validation limits](docs/status.md).
 
 ## Resource scheduling
 
-Use `orbit resources` to check availability, `orbit bench usage JOB_ID` for measured solve usage
-and `orbit bench timeline JOB_ID` to see time spent queueing, starting, running and cleaning up.
+Use `orbit resources` to check availability. For the CPU example, `orbit bench timeline JOB_ID`
+shows time spent queueing, starting, running and cleaning up. Use `orbit bench usage AGENT_JOB_ID`
+for measured Agent solves. It excludes the `empty` and `oracle` controls.
 
 Orbit accounts for [CPU and memory](docs/guides/cpu-scheduling.md) and offers exclusive GPUs or
 [shared GPU reservations](docs/guides/gpu-memory-sharing.md). A reservation affects scheduling
@@ -239,11 +287,11 @@ orbit run --image python:3.12-slim --cpus 1 --mem 1 -n hello -w -- python -c 'pr
 ```
 
 For a GPU sweep, use an image with your training dependencies and a host with NVIDIA drivers
-and the NVIDIA Container Toolkit or CDI.
+and the NVIDIA Container Toolkit or CDI. Orbit generates a new group for this sweep.
+`-w` waits for the three Runs submitted by this command.
 
 ```bash
-orbit sweep --image my-project:tag --gpus 1 --mem 32 -g sweep -p seed=1,2,3 -- python train.py --seed {seed}
-orbit wait -g sweep
+orbit sweep --image my-project:tag --gpus 1 --mem 32 -w -p seed=1,2,3 -- python train.py --seed {seed}
 ```
 
 </details>
@@ -258,7 +306,10 @@ repetitions. The benchmark defines grading and aggregation. Orbit returns the re
 evidence after cleanup. You can also save a candidate from one framework and reuse it as another
 framework's starting harness.
 
-Once `orbit` is on your PATH, install the bundled SDK in your framework's **Python 3.11+** environment.
+Install the bundled SDK with pip in your framework's **Python 3.11+** environment.
+Keep `orbit` on PATH for installation and the example. If the CLI uses a
+[separate virtual environment](https://zjunlp.github.io/Orbit/guide/?lang=en#sdk-install),
+keep it active and use the framework's Python executable for both steps.
 
 ```bash
 python -m pip install "$(orbit sdk-path)"
@@ -297,19 +348,18 @@ for submission, feedback and portable harnesses.
 ## Build from source
 
 From a checkout of `main`, use the versions in [.node-version](.node-version) and
-[package.json](package.json). When switching installations, let active work finish and
-stop the old daemon with `orbit daemon --stop` first.
+[package.json](package.json). To switch installations, let work and cleanup finish, run
+`orbit daemon --stop` and wait for the old process to exit.
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm pack:release
 orbit_version=$(node -p 'require("./packages/orbit/package.json").version')
 npm install -g "./dist/zjunlp-orbit-${orbit_version}.tgz"
-orbit doctor
-orbit sdk-path
 ```
 
-`orbit sdk-path` prints the bundled SDK directory. For development, install the test dependencies in
+[Run the CPU example](#quickstart) or use `orbit sdk-path` to locate the bundled SDK.
+For development, install the test dependencies in
 a Python 3.11 virtual environment with `python3 -m pip install -r examples/sdk/requirements-ci.txt`,
 then run `pnpm verify`.
 

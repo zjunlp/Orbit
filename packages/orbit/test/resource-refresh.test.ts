@@ -1,11 +1,12 @@
 // Real RunService, scheduler and SQLite; hardware probes and launches are explicit test doubles.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { Lease, NodeResources, Run, type RunSpec } from "../src/contracts/index.ts";
 import { RunService } from "../src/runs/service.ts";
+import { initializeRun } from "../src/runs/submission.ts";
 import { Store } from "../src/store/index.ts";
 
 const fixtures: { home: string; runs: RunService; store: Store }[] = [];
@@ -107,10 +108,12 @@ it("recomputes CPU, RAM and GPU budgets from current leases while sharing hardwa
   const probe = vi.fn(() => gate.promise);
   const f = fixture(probe);
   const reading = f.runs.resources(true);
+  const heartbeat = f.runs.workerLoad();
   const lease = held();
   f.store.putLease(lease);
   gate.resolve(resource());
   const occupied = await reading;
+  expect(await heartbeat).toEqual({ resources: occupied, leases: [lease], queued: 0 });
   expect(occupied.cpu.scheduling?.reservedCpus).toBe(2);
   expect(occupied.memory.scheduling?.pendingGB).toBe(4);
   expect(occupied.gpus[0]?.scheduling?.reservedMiB).toBe(4096);
@@ -176,6 +179,8 @@ it("lets scheduling join an API refresh and still accounts for its newly granted
   };
   vi.spyOn(internal, "localBlocker").mockResolvedValue(null);
   const launch = vi.spyOn(internal, "launch").mockResolvedValue();
+  mkdirSync(f.runs.dirs("queued").root, { recursive: true });
+  initializeRun(f.runs.dirs("queued"), { deferOutput: true });
   f.store.putRun(
     Run.parse({
       id: "queued",

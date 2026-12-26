@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
+  BenchIdentity,
   type BenchLabels,
   BenchmarkInput,
   BenchSplitRequest,
@@ -11,6 +10,7 @@ import {
   formatCalibration,
   MethodAgent,
   PolicyDefinition,
+  ProfileName,
   SamplePlan,
 } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
@@ -22,28 +22,44 @@ import {
   formatTasks,
 } from "./bench-format.ts";
 import { registerBenchInit } from "./bench-init.ts";
-import { registerBenchJobs } from "./bench-jobs.ts";
+import { readSamplePlan, registerBenchJobs } from "./bench-jobs.ts";
 import { registerBenchSubmission } from "./bench-submission.ts";
-import { calibrate } from "./calibrate.ts";
+import { type CalibrateOptions, calibrate } from "./calibrate.ts";
 import { registerExperiment } from "./experiment.ts";
 import { compactTable as table } from "./format.ts";
-import { kv, numericOption } from "./options.ts";
+import {
+  checkInput,
+  integer,
+  kv,
+  num,
+  numericOption,
+  parseInput,
+  resolveCliPath,
+} from "./options.ts";
 import { registerPreparation } from "./preparation.ts";
-import { readBounded } from "./task-file.ts";
+import { parseJson, readDefinition } from "./task-file.ts";
 
-async function listedTasks(client: OrbitClient, name: string, method?: string) {
-  if (method === undefined) return client.benchTasks(name);
-  const agent = MethodAgent.parse(method);
-  return (await client.benchInfo(name, agent)).tasks;
+async function listedTasks(
+  client: () => Promise<OrbitClient>,
+  name: string,
+  { method, json }: { method?: string; json?: boolean },
+) {
+  checkInput(ProfileName, name, "benchmark");
+  const agent = method === undefined ? undefined : parseInput(MethodAgent, method, "--method");
+  const api = await client();
+  const { tasks, resourceError } = await api.benchInfo(name, agent);
+  if (!json && resourceError) console.error(`Warning: ${resourceError}`);
+  return tasks;
 }
 
 export function registerBench(program: Command, client: () => Promise<OrbitClient>, print: Print) {
   const policy = program.command("policy").description("independent model service definitions");
   policy
     .command("add <file>")
+    .description("register a policy from a UTF-8 JSON file (max 1 MiB)")
     .option("--json", "print JSON")
     .action(async (file: string, options: { json?: boolean }) => {
-      const definition = PolicyDefinition.parse(JSON.parse(readFileSync(resolve(file), "utf8")));
+      const definition = readDefinition(PolicyDefinition, "policy add", file);
       const saved = await (await client()).policyPut(definition);
       print(options.json, saved, () => `registered policy ${saved.name} (${saved.version})`);
     });
@@ -60,6 +76,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
       );
     });
   policy.command("rm <name>").action(async (name: string) => {
+    checkInput(ProfileName, name, "policy");
     await (await client()).policyRemove(name);
     print(false, { ok: true }, () => `removed policy ${name}`);
   });
@@ -73,7 +90,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
   registerBenchSubmission(bench, client);
   bench
     .command("add-file <file>")
-    .description("check or register a benchmark JSON definition (executes its adapter tasks)")
+    .description("check or register a UTF-8 JSON definition (max 1 MiB, executes adapter tasks)")
     .option("--json", "print JSON")
     .option("--check", "validate and preview task coverage without registering")
     .option("--create-only", "reject an existing registration instead of replacing it")
@@ -81,13 +98,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
       async (file: string, options: { json?: boolean; check?: boolean; createOnly?: boolean }) => {
         if (options.check && options.createOnly)
           throw new Error("--check and --create-only cannot be combined");
-        const definition = BenchmarkInput.parse(
-          JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(
-              readBounded(resolve(file), 1024 * 1024),
-            ),
-          ),
-        );
+        const definition = readDefinition(BenchmarkInput, "bench add-file", file);
         const c = await client();
         if (options.check) {
           const result = await c.benchmarkCheck(definition);
@@ -105,7 +116,8 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     );
   bench
     .command("add <name> <path>")
-    .description("register a benchmark checkout (its adapter must list the tasks)")
+    .description("register or replace a benchmark checkout (its adapter must list the tasks)")
+    .option("--create-only", "reject an existing registration instead of replacing it")
     .requiredOption(
       "--adapter <adapter>",
       "harbor (task.toml tasks) | asi (ASI-Bench seed31415) | manifest (orbit-bench.yaml) | path of an adapter executable",
@@ -139,6 +151,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
         path: string,
         o: {
           adapter: string;
+          createOnly?: boolean;
           resources?: string;
           config: string[];
           env: string[];
@@ -146,15 +159,16 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           json?: boolean;
         },
       ) => {
-        const b = await (await client()).benchmarkPut({
+        const definition = BenchmarkInput.parse({
           name,
-          adapter: o.adapter.includes("/") ? resolve(o.adapter) : o.adapter,
-          path: resolve(path),
+          adapter: o.adapter.includes("/") ? resolveCliPath(o.adapter) : o.adapter,
+          path: path && resolveCliPath(path),
           config: kv(o.config, "--config"),
           env: kv(o.env, "--env"),
           passEnv: o.passEnv,
-          resources: o.resources ? resolve(o.resources) : undefined,
+          resources: o.resources && resolveCliPath(o.resources),
         });
+        const b = await (await client()).benchmarkPut(definition, { createOnly: o.createOnly });
         print(o.json, b, () => `saved ${b.name}: ${b.adapter} ${b.path}`);
       },
     );
@@ -172,6 +186,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .command("rm <name>")
     .description("unregister a benchmark (its jobs are kept)")
     .action(async (name: string) => {
+      checkInput(ProfileName, name, "benchmark");
       await (await client()).benchmarkRemove(name);
       console.log(`removed ${name}`);
     });
@@ -182,17 +197,17 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .option("--method <agent>", "apply adapter and task limits for this Agent or control")
     .option("--json", "print JSON")
     .action(async (name: string, o: { json?: boolean; method?: string }) => {
-      const ts = await listedTasks(await client(), name, o.method);
+      const ts = await listedTasks(client, name, o);
       print(o.json, ts, () => formatTasks(ts));
     });
 
   bench
     .command("split <benchmark>")
     .description("freeze supported tasks into evolve, gate and final files on the daemon host")
-    .requiredOption("--evolve <p>", "evolve proportion (0–1)", numericOption())
-    .requiredOption("--gate <p>", "gate proportion (0–1)", numericOption())
-    .requiredOption("--final <p>", "final proportion (0–1)", numericOption())
-    .requiredOption("--seed <n>", "nonnegative integer split seed", numericOption())
+    .requiredOption("--evolve <p>", "evolve proportion (0–1)", num)
+    .requiredOption("--gate <p>", "gate proportion (0–1)", num)
+    .requiredOption("--final <p>", "final proportion (0–1)", num)
+    .requiredOption("--seed <n>", "nonnegative integer split seed", integer)
     .option("--stratify <tag>", "preserve suite representation (suite)")
     .requiredOption("--out <directory>", "new directory on the daemon host; parent must exist")
     .option("--json", "print result as JSON")
@@ -209,8 +224,12 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           json?: boolean;
         },
       ) => {
+        checkInput(ProfileName, name, "benchmark");
         const { json: _json, ...options } = opts;
-        const request = BenchSplitRequest.parse({ ...options, out: resolve(opts.out) });
+        const request = BenchSplitRequest.parse({
+          ...options,
+          out: opts.out && resolveCliPath(opts.out),
+        });
         const result = await (await client()).benchSplit(name, request);
         print(
           opts.json,
@@ -228,7 +247,7 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
     .option("--method <agent>", "apply adapter and task limits for this Agent or control")
     .option("--json", "print JSON")
     .action(async (name: string, o: { all?: boolean; json?: boolean; method?: string }) => {
-      const c = benchCoverage(await listedTasks(await client(), name, o.method));
+      const c = benchCoverage(await listedTasks(client, name, o));
       print(o.json, c, () => formatCoverage(c, Boolean(o.all)));
     });
 
@@ -238,20 +257,24 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
       "run empty (and oracle) on sampled tasks and check validity, expected scores, repeatability, cleanup and rescore",
     )
     .option("-t, --task <id...>", "calibrate these tasks instead of a sample")
-    .option("--sample <n>", "tasks to sample, spread over suites", numericOption("integer"), 3)
+    .option("--sample <n>", "tasks to sample, spread over suites", integer, 3)
     .option("--suite <suite>", "sample only this suite")
-    .option("--seeds <n>", "repetitions per task × method", numericOption("integer"), 2)
+    .option("--seeds <n>", "repetitions per task × method", numericOption("integer", "--seeds"), 2)
     .option("--no-oracle", "skip the oracle method")
     .option("--no-rescore", "skip rescoring from saved evidence")
     .option("--policy <name>", "check a registered real model policy on a frozen sample plan")
-    .option("--sample-plan <file>", "2–5 frozen C6 episodes for --policy")
+    .option("--sample-plan <file>", "2–5 frozen C6 episodes for --policy (UTF-8 JSON, max 64 MiB)")
     .option(
       "--budget <min>",
       "total policy-check wall-clock budget, including queue and rescore (default 20, maximum 30)",
-      numericOption("float"),
+      num,
     )
-    .option("--timeout <min>", "solve timeout per trial in minutes", numericOption("float"))
-    .option("--wait <min>", "give up waiting after this many minutes", numericOption("float"), 240)
+    .option(
+      "--timeout <min>",
+      "solve timeout per trial in minutes",
+      numericOption("number", "--timeout"),
+    )
+    .option("--wait <min>", "give up waiting after this many minutes", num, 240)
     .option("--request-id <uuid>", "reuse the same calibration inputs after an uncertain response")
     .option("--json", "print JSON")
     .action(
@@ -274,7 +297,19 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
         },
         command: Command,
       ) => {
-        if (o.policy || o.samplePlan || o.budget !== undefined) {
+        if (o.wait < 0 || !Number.isFinite(o.wait * 60_000))
+          throw new Error("--wait must be a nonnegative duration in minutes");
+        if (o.timeout !== undefined && o.timeout <= 0)
+          throw new Error("--timeout must be positive");
+        const common = {
+          ...(o.requestId !== undefined ? { requestId: o.requestId } : {}),
+          rescore: o.rescore,
+          ...(o.timeout === undefined ? {} : { timeoutMin: o.timeout }),
+          waitMin: o.wait,
+          progress: o.json ? undefined : (t: string) => t && console.error(t),
+        };
+        let options: CalibrateOptions;
+        if (o.policy !== undefined || o.samplePlan !== undefined || o.budget !== undefined) {
           if (!o.policy || !o.samplePlan)
             throw new Error("--policy and --sample-plan are required together");
           if (
@@ -285,32 +320,23 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
             throw new Error(
               "policy checks use the frozen sample plan; --task, --suite, --sample, --seeds and --no-oracle do not apply",
             );
-          const r = await calibrate(await client(), name, {
-            ...(o.requestId !== undefined ? { requestId: o.requestId } : {}),
+          options = {
+            ...common,
             policyRef: o.policy,
-            samplePlan: SamplePlan.parse(JSON.parse(readFileSync(resolve(o.samplePlan), "utf8"))),
+            samplePlan: parseInput(SamplePlan, readSamplePlan(o.samplePlan), "--sample-plan"),
             ...(o.budget === undefined ? {} : { budgetMin: o.budget }),
-            rescore: o.rescore,
-            ...(o.timeout ? { timeoutMin: o.timeout } : {}),
-            waitMin: o.wait,
-            progress: o.json ? undefined : (t) => t && console.error(t),
-          });
-          print(o.json, r, () => formatCalibration(r));
-          if (!r.calibrated) process.exitCode = 1;
-          return;
+          };
+        } else {
+          options = {
+            ...common,
+            ...(o.task ? { tasks: o.task } : {}),
+            sample: o.sample,
+            ...(o.suite ? { suite: o.suite } : {}),
+            seeds: o.seeds,
+            oracle: o.oracle,
+          };
         }
-        const r = await calibrate(await client(), name, {
-          ...(o.requestId !== undefined ? { requestId: o.requestId } : {}),
-          ...(o.task ? { tasks: o.task } : {}),
-          sample: o.sample,
-          ...(o.suite ? { suite: o.suite } : {}),
-          seeds: o.seeds,
-          oracle: o.oracle,
-          rescore: o.rescore,
-          ...(o.timeout ? { timeoutMin: o.timeout } : {}),
-          waitMin: o.wait,
-          progress: o.json ? undefined : (t) => t && console.error(t),
-        });
+        const r = await calibrate(client, name, options);
         print(o.json, r, () => formatCalibration(r));
         if (!r.calibrated) process.exitCode = 1;
       },
@@ -325,12 +351,12 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
       "set what benchmark a registration is and its taxonomy (labels do not change how it runs)",
     )
     .option("--id <id>", "benchmark identity; registrations with the same id are one benchmark")
-    .option("--title <name>", "display name of the benchmark (default: the id)")
-    .option("--version <version>", "benchmark version")
-    .option("--variant <variant>", "protocol variant")
-    .option("--clear", "remove the labels")
+    .option("--title <name>", "display name with --id (default: the id)")
+    .option("--version <version>", "benchmark version with --id")
+    .option("--variant <variant>", "protocol variant with --id")
+    .option("--clear", "remove all labels, used alone")
     .option("--taxonomy <json>", "replace six-axis taxonomy defaults with a JSON object")
-    .option("--taxonomy-file <path>", "read six-axis taxonomy defaults from a JSON file")
+    .option("--taxonomy-file <path>", "read six-axis taxonomy defaults from UTF-8 JSON (max 1 MiB)")
     .option("--json", "print JSON")
     .action(
       async (
@@ -346,35 +372,40 @@ export function registerBench(program: Command, client: () => Promise<OrbitClien
           json?: boolean;
         },
       ) => {
+        checkInput(ProfileName, name, "benchmark");
         if (o.taxonomy !== undefined && o.taxonomyFile !== undefined)
           throw new Error("use only one of --taxonomy and --taxonomy-file");
-        if (o.clear && (o.taxonomy !== undefined || o.taxonomyFile !== undefined))
-          throw new Error("--clear cannot be combined with taxonomy options");
-        const taxonomy =
-          o.taxonomy !== undefined || o.taxonomyFile !== undefined
-            ? BenchTaxonomy.parse(
-                JSON.parse(o.taxonomy ?? readFileSync(resolve(o.taxonomyFile as string), "utf8")),
-              )
-            : undefined;
+        const hasTaxonomy = o.taxonomy !== undefined || o.taxonomyFile !== undefined;
+        const detail = (["title", "version", "variant"] as const).find(
+          (key) => o[key] !== undefined,
+        );
+        if (o.clear && (o.id !== undefined || detail || hasTaxonomy))
+          throw new Error("bench label: --clear cannot be combined with label updates");
+        if (detail && o.id === undefined) throw new Error(`bench label: --${detail} requires --id`);
+        if (!o.clear && o.id === undefined && !hasTaxonomy)
+          throw new Error("bench label: specify --id, --taxonomy, --taxonomy-file or --clear");
+        const changes: BenchLabels = {};
+        if (o.id !== undefined) {
+          changes.identity = {
+            id: o.id,
+            name: o.title ?? o.id,
+            ...(o.version ? { version: o.version } : {}),
+            ...(o.variant ? { variant: o.variant } : {}),
+          };
+          checkInput(BenchIdentity, changes.identity, "bench label");
+        }
+        if (o.taxonomyFile !== undefined)
+          changes.taxonomy = readDefinition(BenchTaxonomy, "--taxonomy-file", o.taxonomyFile);
+        else if (o.taxonomy !== undefined)
+          changes.taxonomy = parseInput(
+            BenchTaxonomy,
+            parseJson("--taxonomy", o.taxonomy),
+            "--taxonomy",
+          );
         const c = await client();
-        const current =
-          (await c.benchmarks()).find((b) => b.name === name)?.labels ?? ({} as BenchLabels);
-        const labels: BenchLabels = o.clear
+        const labels = o.clear
           ? {}
-          : {
-              ...current,
-              ...(o.id
-                ? {
-                    identity: {
-                      id: o.id,
-                      name: o.title ?? o.id,
-                      ...(o.version ? { version: o.version } : {}),
-                      ...(o.variant ? { variant: o.variant } : {}),
-                    },
-                  }
-                : {}),
-              ...(taxonomy !== undefined ? { taxonomy } : {}),
-            };
+          : { ...(await c.benchmarks()).find((b) => b.name === name)?.labels, ...changes };
         const b = await c.benchLabel(name, labels);
         print(o.json, b, () => {
           const l = b.labels ?? {};

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Run } from "../src/lib/api.ts";
+import { runListHash, runListState } from "../src/pages/runs/filters.tsx";
 
 vi.mock("../src/lib/router.ts", () => ({
   useLocation: () => ({ query: new URLSearchParams(), path: "/runs" }),
@@ -33,10 +34,43 @@ const run = {
 
 vi.mock("../src/lib/runs-store.ts", () => ({
   useRuns: () => [run],
-  useRunsState: () => ({ loaded: true, error: null }),
+  useRunsState: () => ({ loaded: true, error: null, receivedAt: run.createdAt }),
 }));
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("keeps group overrides, focus and selected IDs distinct in the Run list fragment", () => {
+  const focus = "x,y+z & #? 01";
+  const requested = [focus, "a%2Cb", "评测"];
+  const groups = new Map([
+    ["train,+ &= #", true],
+    ["评测/未完成", false],
+  ]);
+  expect(runListState(runListHash(requested, groups, focus))).toEqual({ requested, groups, focus });
+  expect(runListHash(["old", "link"], new Map())).toBe("sel=old,link");
+  expect(runListHash([], new Map())).toBe("");
+});
+
+it("hides stale queue reasons when a queued Run has been stopped from starting", async () => {
+  const { RunRow } = await import("../src/pages/runs/RunRow.tsx");
+  const queued: Run = { ...run, state: "queued", reason: "waiting for manual placement" };
+  const row = (run: Run) =>
+    renderToStaticMarkup(
+      <RunRow
+        run={run}
+        inGroup={false}
+        cursor={false}
+        selected={false}
+        onCursor={() => {}}
+        onOpen={() => {}}
+        now={0}
+      />,
+    );
+  expect(row(queued)).toContain("waiting for manual placement");
+  const stopping = row({ ...queued, stopRequested: "cancel" });
+  expect(stopping).toContain("Cancel requested");
+  expect(stopping).not.toContain("/resources?queue=");
+});
 
 it("pins the run list to fixed columns so it cannot overflow its container", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null });

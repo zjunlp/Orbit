@@ -1,8 +1,9 @@
-import type { BenchInitRequest, BenchInitResult, BenchmarkInput } from "@zjunlp/orbit/contracts";
+import type { BenchInitRequest, BenchInitResult } from "@zjunlp/orbit/contracts";
 import { useEffect, useRef, useState } from "react";
 import { CopyButton, Link } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
-import { RegistrationForm } from "./Registration.tsx";
+import { useUnsavedChanges } from "../../lib/router.ts";
+import { RegistrationForm, showOnboardingError } from "./Registration.tsx";
 import "./onboarding.css";
 
 export function onboardingError(name: string, directory: string): string | null {
@@ -27,10 +28,21 @@ export const tutorialFiles = (template: BenchInitRequest["template"]) => [
   ...(template === "adapter" ? ["adapter.py"] : ["orbit-bench.yaml", "manifest-runtime.py"]),
 ];
 
+const keepsDraft = (current: URL, next: URL) =>
+  current.pathname === next.pathname && next.searchParams.get("mode") === "add";
+
 export function OnboardingView() {
   const [mode, setMode] = useState<"tutorial" | "import">("tutorial");
-  const [definition, setDefinition] = useState<BenchmarkInput | undefined>();
-  const [registrationVersion, setRegistrationVersion] = useState(0);
+  const [definition, setDefinition] = useState("");
+  const [registering, setRegistering] = useState(false);
+  useUnsavedChanges(
+    registering
+      ? "Registration is in progress. Leaving this page will not cancel it. Leave anyway?"
+      : definition.trim()
+        ? "Leave this page and discard the unregistered benchmark definition?"
+        : null,
+    keepsDraft,
+  );
   const [name, setName] = useState("");
   const [directory, setDirectory] = useState("");
   const [template, setTemplate] = useState<BenchInitRequest["template"]>("adapter");
@@ -111,6 +123,7 @@ export function OnboardingView() {
           type="button"
           className="btn"
           aria-label="Show tutorial form"
+          disabled={registering}
           aria-pressed={mode === "tutorial"}
           onClick={() => setMode("tutorial")}
         >
@@ -126,14 +139,23 @@ export function OnboardingView() {
         </button>
       </nav>
       {mode === "import" ? (
-        <RegistrationForm key={registrationVersion} definition={definition} />
+        <RegistrationForm
+          text={definition}
+          setText={setDefinition}
+          registering={registering}
+          setRegistering={setRegistering}
+        />
       ) : !result ? (
         <form onSubmit={create} className="onboarding-form">
           <h2>Create a synthetic tutorial</h2>
           <p>
             This fixture teaches integration. Tutorial calibration is not real benchmark validation.
           </p>
-          <fieldset disabled={pending}>
+          <fieldset
+            disabled={pending}
+            onChange={() => setError(null)}
+            ref={error ? showOnboardingError : null}
+          >
             <label>
               Template
               <select
@@ -171,6 +193,11 @@ export function OnboardingView() {
                 aria-describedby="onboarding-directory-help"
               />
             </label>
+            {error && (
+              <div className="callout" role="alert">
+                {error}
+              </div>
+            )}
             <p id="onboarding-directory-help">
               The parent directory must exist. The target must be new, outside Orbit home and data
               directories, with no symlink ancestors. Existing files are never overwritten.
@@ -195,11 +222,6 @@ export function OnboardingView() {
               or calibrate.
             </p>
           </section>
-          {error && (
-            <div className="callout" role="alert">
-              {error}
-            </div>
-          )}
           <button type="submit" className="btn primary" disabled={pending}>
             {pending ? "Creating tutorial…" : "Create tutorial"}
           </button>
@@ -236,8 +258,7 @@ export function OnboardingView() {
               type="button"
               className="btn primary"
               onClick={() => {
-                setDefinition(result.definition);
-                setRegistrationVersion((value) => value + 1);
+                setDefinition(JSON.stringify(result.definition, null, 2));
                 setMode("import");
               }}
             >
@@ -252,9 +273,8 @@ export function OnboardingView() {
           </p>
           <h3>Next steps to run yourself</h3>
           <p>
-            Review the generated README and run these commands in order. Checking and registration
-            do not start experiments. Calibration runs the tutorial controls in Docker and requires
-            the tutorial image.
+            Review the generated README and run these commands in order. Registration validates the
+            definition and keeps existing setups intact. Only calibration starts Docker runs.
           </p>
           <ol className="onboarding-steps" aria-label="Tutorial commands">
             {result.nextSteps.map((command, index) => (

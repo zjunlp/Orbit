@@ -1055,6 +1055,11 @@ textarea.input {
   color: var(--text-3);
   gap: 8px;
 }
+.main > .empty {
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .empty h3 {
   margin: 0;
   color: var(--text);
@@ -1369,6 +1374,10 @@ textarea.input {
 }
 .toast {
   position: fixed;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+  pointer-events: none;
   bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
@@ -1427,8 +1436,21 @@ textarea.input {
   font-weight: 500;
 }
 .queue-reason {
-  display: block;
-  max-width: 100%;
+  margin: 2px 0 4px;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.queue-reason summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.queue-reason details[open] > summary {
+  margin-bottom: 6px;
+}
+.queue-reason details:not([open]) > summary {
+  white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
@@ -2554,13 +2576,30 @@ a.score:hover {
   color: var(--text-3);
   font-size: var(--fs-xs);
 }
+.matrix {
+  --task-width: min(32vw, 280px);
+}
 .matrix td,
 .matrix th {
   text-align: center;
 }
 .matrix td:first-child,
 .matrix th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  max-width: var(--task-width);
+  white-space: normal;
+  overflow-wrap: break-word;
+  padding-inline: 8px;
+  border-right: 1px solid var(--border);
   text-align: left;
+}
+.matrix td:first-child {
+  background: var(--surface);
+}
+.matrix a {
+  scroll-margin-left: var(--task-width);
 }
 .matrix tr.mean td {
   border-top: 1px solid var(--border-strong);
@@ -3182,6 +3221,25 @@ a.card.phase:hover {
   overflow-y: auto;
   color: var(--text);
 }
+.action-dialog {
+  max-height: 90dvh;
+  margin: auto;
+  padding: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.action-dialog textarea {
+  max-height: 35dvh;
+  background: var(--bg);
+}
+.action-dialog [role="status"]:empty {
+  display: none;
+}
+.action-dialog .dialog-f {
+  flex-wrap: wrap;
+}
+.action-dialog::backdrop,
 .merge-dialog::backdrop {
   background: var(--scrim);
 }

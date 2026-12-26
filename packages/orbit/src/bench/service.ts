@@ -2,11 +2,16 @@
 // solve Run's after phase, for verifiers that need its container) on the same lease model as every
 // other run. BenchService owns job-level operations; the TrialMachine (trials.ts) advances trials
 // when their runs change and recovers open trials from the store after a daemon restart.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { cp, mkdtemp, realpath, rename, rm } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AuthEntry, AuthStore } from "../auth/index.ts";
-import type { OrbitPaths } from "../config/paths.ts";
+import {
+  checkedDataTree,
+  checkedRecordDirectory,
+  ensureDataTree,
+  type OrbitPaths,
+  recordRemoval,
+} from "../config/paths.ts";
 import {
   type AgentCatalog,
   type AgentDefinition,
@@ -15,14 +20,21 @@ import {
   type BenchCompatibility,
   type BenchConsolidateInput,
   type BenchConsolidateResult,
+  type BenchDeleteJobInput,
   type BenchJob,
   BenchJobCheck,
+  type BenchJobCursor,
   type BenchJobDetail,
   type BenchJobFilter,
   type BenchJobList,
+  type BenchJobMethodsList,
+  type BenchJobPoll,
+  type BenchJobRecord,
   type BenchJobSubmissionInput,
+  type BenchJobSummaryList,
   type Benchmark,
   type BenchReport,
+  type BenchReportVersion,
   BenchRescore,
   type BenchRescoreInput,
   type BenchRescoreResult,
@@ -34,6 +46,7 @@ import {
   type BenchTaskList,
   type BenchTimeline,
   type BenchUsage,
+  benchWaitIssue,
   CalibrationRequest,
   type CalibrationRequestInput,
   calibrationMethods,
@@ -42,6 +55,7 @@ import {
   Folder,
   type FolderExportResult,
   type FolderMoveResult,
+  isAgentMethod,
   isCliMethod,
   type Method,
   MethodAgent,
@@ -55,14 +69,14 @@ import {
   type Trial,
   trialRunIds,
 } from "../contracts/index.ts";
+import { matchesJobDeletion } from "../contracts/metrics.ts";
 import { type AgentRegistry, builtinRegistry } from "../harness/registry.ts";
 import { createWithId } from "../lib/creation.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
-import { pinInput } from "../lib/input-pins.ts";
 import { VERSION } from "../lib/version.ts";
-import { dirBytes } from "../records/index.ts";
-import { AUTH_TEST_GROUP, type RunService } from "../runs/service.ts";
+import { requireStateDisk } from "../resources/disk.ts";
+import { AUTH_TEST_GROUP, type RunChange, type RunService } from "../runs/service.ts";
 import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
 import { gitSource } from "../workspace/snapshot.ts";
@@ -75,6 +89,7 @@ import {
   sameMethodSetup,
 } from "./consolidate.ts";
 import { experimentConfig } from "./experiment.ts";
+import { exportFolder } from "./folder-export.ts";
 import {
   agentBlocker,
   agentCatalog,
@@ -87,7 +102,7 @@ import {
 import { contentReview } from "./library/content.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
-import { benchmarkReviewDigest, jobMatchesRegistration } from "./library/registry.ts";
+import { benchmarkReviewDigest, matchesRegistration } from "./library/registry.ts";
 import { freezePlan, methodAgent, type PlanningDeps } from "./planning.ts";
 import { retainedSolveDigest } from "./portable.ts";
 import { readSchedule } from "./schedule-worker.ts";
@@ -114,6 +129,18 @@ import {
 import { TrialMachine } from "./trials.ts";
 import { usageRows } from "./usage.ts";
 
+async function removeStaging(
+  dir: ReturnType<typeof recordRemoval>,
+  leftovers: string[],
+): Promise<void> {
+  try {
+    using directory = dir;
+    await directory.remove();
+  } catch {
+    leftovers.push(dir.path);
+  }
+}
+
 export interface BenchServiceDeps {
   store: Store;
   runs: RunService;
@@ -128,6 +155,7 @@ export interface BenchServiceDeps {
 }
 
 export class BenchSubmissionConflict extends UserError {}
+export class JobDeletionConflict extends UserError {}
 
 export class BenchService {
   readonly policies: PolicyRegistry;
@@ -139,9 +167,11 @@ export class BenchService {
   private readonly planning: PlanningDeps;
   private readonly calibrations: CalibrationLifecycle;
   private readonly trials: TrialMachine;
+  private readonly onChange = ({ run }: RunChange) => this.trials.onRun(run);
   private stopped = false;
   private readonly submissions = new Map<string, { digest: string; promise: Promise<BenchJob> }>();
   private readonly publisher: ReportPublisher;
+  private pendingPolls?: { version: string; jobs: Set<string> };
 
   constructor(deps: BenchServiceDeps) {
     this.deps = deps;
@@ -165,13 +195,13 @@ export class BenchService {
     });
     this.publisher = new ReportPublisher({
       store: deps.store,
-      getRun: (id) => deps.runs.get(id),
-      calibration: (id) => this.calibrations.afterTrials(id),
+      deferCalibration: (id) => this.calibrations.deferAfterTrials(id),
       log: deps.log,
     });
     this.trials = new TrialMachine({
       store: deps.store,
       runs: deps.runs,
+      datasets: this.library.datasets,
       paths: deps.paths,
       auth: deps.auth,
       log: deps.log,
@@ -180,9 +210,9 @@ export class BenchService {
       benchmark: (name) => this.library.benchmark(name),
       adapter: (b) => this.library.adapter(b),
       agentDef: (m) => this.agentDef(m),
-      report: (id) => this.publisher.publish(id),
+      report: (id, pendingTrial) => this.publisher.publish(id, pendingTrial),
     });
-    deps.runs.on("change", ({ run }) => this.trials.onRun(run));
+    deps.runs.on("change", this.onChange);
   }
 
   /**
@@ -190,25 +220,25 @@ export class BenchService {
    * background: advancing them may call adapters, which must not hold up the daemon's start.
    */
   start(): void {
+    if (this.stopped) this.deps.runs.on("change", this.onChange);
     this.stopped = false;
     this.library.preparation.recover();
     this.library.pulls.recover();
-    for (const job of this.deps.store.recoveryJobs()) this.calibrations.arm(job);
-    for (const t of this.deps.store.pendingTrialCleanup()) {
-      if (this.trials.reconcileCleanup(t))
-        this.deps.log?.(`bench trial ${t.id}: repaired outcome cleanup`);
-    }
-    this.trials.advanceAll(this.deps.store.openTrials().map((t) => t.id));
+    for (const job of this.deps.store.recoveryJobs("calibration")) this.calibrations.arm(job);
+    this.trials.recoverCleanup();
+    this.trials.recover();
     this.publisher.start();
     // A calibration job that ended while the daemon was down still gets its rescore step.
-    for (const j of this.deps.store.recoveryJobs())
-      if (j.spec.calibration && j.state !== "running" && j.rescore?.state !== "done")
-        if (!this.deps.store.hasOpenTrials(j.id)) this.calibrations.afterTrials(j.id);
+    for (const j of this.deps.store.recoveryJobs("calibration"))
+      if (j.state !== "running" && j.rescore?.state !== "done") this.calibrations.afterTrials(j.id);
   }
 
   stop(): void {
     this.stopped = true;
+    this.deps.runs.off("change", this.onChange);
+    this.trials.stop();
     this.publisher.stop();
+    this.pendingPolls = undefined;
     this.library.preparation.stop();
     this.library.pulls.stop();
     this.calibrations.stop();
@@ -217,7 +247,7 @@ export class BenchService {
   /** Restore cancellation and budget stop intent before RunService schedules recovered work. */
   async enforceCalibrationBudgets(): Promise<void> {
     this.trials.captureLiveRuns();
-    for (const stored of this.deps.store.recoveryJobs()) {
+    for (const stored of this.deps.store.recoveryJobs("all")) {
       const adapter =
         stored.benchmarkSnapshot?.adapter ??
         this.library.registry.get(stored.spec.benchmark)?.adapter;
@@ -225,7 +255,7 @@ export class BenchService {
         stored.state === "cancelled" &&
         (this.trials.hasLiveRuns(stored.id) || this.deps.store.hasOpenTrials(stored.id))
       )
-        await this.trials.stopRuns(stored, this.deps.store.trials(stored.id));
+        await this.trials.stopRuns(this.trials.stopPlan(stored).targets);
       if (adapter === "scenario") {
         await this.cancel(stored.id);
         continue;
@@ -262,23 +292,28 @@ export class BenchService {
   async split(name: string, input: unknown): Promise<BenchSplitResult> {
     const request = BenchSplitRequest.parse(input);
     const b = this.library.benchmark(name);
-    const info = await this.library.infoOf(b);
+    const info = await this.library.infoOf(b, { pinInputs: false });
     const fingerprint = taskBenchmark(b, info, await gitSource(b.path));
     return writeTaskSplit(this.deps.paths, request, splitTasks(info.tasks, request, fingerprint));
   }
 
   // ---- jobs ----
 
-  taskFile(id: string): TaskFileInput {
+  jobRecord(id: string): BenchJobRecord {
     const job = this.deps.store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
-    return readJobTaskFile(this.deps.paths, job);
+    return { job };
+  }
+
+  taskFile(id: string): TaskFileInput {
+    return readJobTaskFile(this.deps.paths, this.jobRecord(id).job);
   }
 
   async check(
     input: BenchJobSubmissionInput,
     opts: { folder?: string } = {},
   ): Promise<BenchJobCheck> {
+    await requireStateDisk(this.deps.paths, true);
     const { job } = await freezePlan(this.planning, input, opts);
     return BenchJobCheck.parse({
       ...contentReview(job),
@@ -348,8 +383,11 @@ export class BenchService {
     opts: { folder?: string },
     submission?: BenchSubmissionIdentity,
   ): Promise<BenchJob> {
+    await requireStateDisk(this.deps.paths);
     const plan = await freezePlan(this.planning, input, opts, submission);
-    return createWithId(this.deps.paths.bench, (id, keep) => {
+    // An adapter may take longer than the cached disk reading to prepare a plan.
+    await requireStateDisk(this.deps.paths);
+    return createWithId(ensureDataTree(this.deps.paths, "bench"), (id, keep) => {
       const job = { ...plan.job, id };
       const { spec } = job;
       const created: Trial[] = [];
@@ -379,7 +417,7 @@ export class BenchService {
           created.push(t);
         }
         assignSolveBatches(job, created);
-        for (const trial of created) this.deps.store.putTrial(trial, "create");
+        this.deps.store.createTrials(created);
         return null;
       });
       if (accepted) return accepted;
@@ -398,14 +436,13 @@ export class BenchService {
 
   /** Per-Run requests, usage and timestamps of a job, for scheduling analysis and replay. */
   timeline(id: string): BenchTimeline {
-    const job = this.deps.store.getJob(id);
-    if (!job) throw new NotFoundError(`bench job not found: ${id}`);
+    const { job } = this.jobRecord(id);
     return jobTimeline(
       job,
-      this.deps.runs.storeList({ group: benchGroup(job.id), limit: 100_000 }),
-      (runId) => this.deps.runs.events(runId),
-      this.deps.store.trials(id),
-      this.deps.store.latestReport(id),
+      this.deps.runs.groupRuns(benchGroup(job.id)),
+      (runId) => this.deps.store.timingEvents(runId),
+      this.deps.store.trialRecords(id, "links"),
+      () => this.deps.store.reportVersions(id, "latest")[0],
     );
   }
 
@@ -424,11 +461,57 @@ export class BenchService {
     }
   }
 
-  job(id: string): BenchJobDetail {
-    const job = this.deps.store.getJob(id);
-    if (!job) throw new NotFoundError(`bench job not found: ${id}`);
-    const trials = this.deps.store.trials(id);
+  private jobTrials(id: string, table = false) {
+    const { job } = this.jobRecord(id);
+    const { store } = this.deps;
+    const trials =
+      table && !job.spec.calibration
+        ? Array.from(store.trialRecords(id, "links"))
+        : store.trials(id);
+    return { job, trials };
+  }
+
+  job(id: string, table = false): BenchJobDetail {
+    const { job, trials } = this.jobTrials(id, table);
+    return this.detail(job, trials);
+  }
+
+  pollJob(id: string, table = false): BenchJobPoll {
+    const { store } = this.deps;
+    const state = store.jobState(id);
+    if (!state) throw new NotFoundError(`bench job not found: ${id}`);
+    const pending = { status: "pending" as const, jobId: id };
+    if (state === "running") return pending;
+    // A rollback can leave total_changes unchanged from an uncommitted read.
+    const version = store.db.isTransaction ? null : store.readVersion();
+    if (version && this.pendingPolls?.version === version && this.pendingPolls.jobs.has(id))
+      return pending;
+    const open = store.hasOpenTrials(id);
+    const result = table && !open ? this.jobTrials(id, true) : undefined;
+    const trials = open
+      ? Array.from(store.trialRecords(id, "links"))
+      : (result?.trials ?? store.trials(id));
+    const ids = new Set(trials.flatMap(trialRunIds));
+    const issue = benchWaitIssue(id, trials, store.runCompletions(ids));
+    if (issue?.status === "cleanup_failed") return issue;
+    if (issue || store.hasActiveLeaseFor(ids)) {
+      if (version) {
+        if (this.pendingPolls?.version !== version)
+          this.pendingPolls = { version, jobs: new Set() };
+        if (this.pendingPolls.jobs.size < 256) this.pendingPolls.jobs.add(id);
+      }
+      return pending;
+    }
+    const { job } = result ?? this.jobRecord(id);
+    return { status: "ready", detail: this.detail(job, trials) };
+  }
+
+  private detail(job: BenchJob, trials: Trial[]): BenchJobDetail {
     const calibration = this.calibrations.report(job, trials);
+    return { ...this.summarized(job, trials), ...(calibration ? { calibration } : {}) };
+  }
+
+  private summarized(job: BenchJob, trials: Trial[]) {
     return {
       job,
       trials,
@@ -438,17 +521,29 @@ export class BenchService {
         job.metrics,
         job.official,
       ),
-      ...(calibration ? { calibration } : {}),
     };
+  }
+
+  /** Export one job at a time so the whole folder's trials never accumulate in memory. */
+  private *experimentDetails(ids: string[]) {
+    const { store } = this.deps;
+    for (const id of new Set(ids)) {
+      const { job } = this.jobRecord(id);
+      // History omits official scores. Legacy jobs also need trials to recover the task order.
+      if (job.official || !job.spec.tasks.length)
+        yield this.summarized(job, store.comparisonTrials(id));
+      else yield { job, summary: store.historySummaries([job]).get(id) ?? [] };
+    }
   }
 
   /** What the jobs ran with (benchmark, dataset versions, Agent releases) and how to rerun them. */
   experimentConfig(ids: string[]): ExperimentConfig {
     if (!ids.length) throw new UserError("name at least one job");
-    return experimentConfig(
-      [...new Set(ids)].map((id) => this.job(id)),
-      { version: VERSION, node: this.deps.runs.nodeName, exportedAt: nowIso() },
-    );
+    return experimentConfig(this.experimentDetails(ids), {
+      version: VERSION,
+      node: this.deps.runs.nodeName,
+      exportedAt: nowIso(),
+    });
   }
 
   // ---- calibration and catalog (design §7.7, §7.8) ----
@@ -500,8 +595,9 @@ export class BenchService {
     if (!tasks.length) throw new UserError(`${r.benchmark} has no supported tasks to calibrate`);
     const methods = calibrationMethods(info.capabilities, r.oracle);
     if (!methods.length) throw new UserError(`${r.benchmark} admits neither empty nor oracle`);
+    const selected = new Set(tasks);
     const noOracle = info.tasks
-      .filter((t) => tasks.includes(t.id) && t.tags.oracle && t.tags.oracle !== "full")
+      .filter((t) => t.tags.oracle && t.tags.oracle !== "full" && selected.has(t.id))
       .map((t) => t.id);
     const taskIds = info.tasks.map((task) => task.id);
     const overrides = b.resources
@@ -522,39 +618,50 @@ export class BenchService {
     };
   }
 
-  /** Product support plus local registrations and their separate execution evidence. */
-  catalog(refresh: string[] = []): BenchCatalog {
-    return this.catalogEvidence(refresh).catalog;
+  private catalogEvidence(uses: (m: Method) => boolean, refresh: string[] = []) {
+    const benchmarks = this.library.registry.list();
+    const history = this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name));
+    const jobs = this.withSummaries(
+      history,
+      history.filter((j) => !j.spec.calibration && j.spec.methods.some(uses)),
+    );
+    const setups = benchmarks.map((benchmark) => {
+      this.library.refreshListing(benchmark, refresh.includes(benchmark.name));
+      return { benchmark, listing: this.library.listing(benchmark) };
+    });
+    return { benchmarks, setups, jobs };
   }
 
-  private catalogEvidence(refresh: string[] = []) {
-    const benchmarks = this.library.registry.list();
-    const jobs = this.withSummaries(this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name)));
-    const entries = benchmarks.map((b) => {
-      this.library.refreshListing(b, refresh.includes(b.name));
-      const own = jobs.filter((j) => j.spec.benchmark === b.name);
-      const listed = this.library.listing(b).data;
-      const matching = own.filter((job) =>
-        jobMatchesRegistration(job, b, listed ? contentReview(listed) : undefined),
+  /** Product support plus local registrations and their separate execution evidence. */
+  catalog(refresh: string[] = []): BenchCatalog {
+    const { benchmarks, setups, jobs } = this.catalogEvidence(isAgentMethod, refresh);
+    const byBenchmark = Map.groupBy(jobs, (j) => j.spec.benchmark);
+    const entries = setups.map(({ benchmark: b, listing }) => {
+      const own = byBenchmark.get(b.name) ?? [];
+      const matches = matchesRegistration(
+        b,
+        listing.data ? contentReview(listing.data) : undefined,
       );
+      const matching = own.filter((job) => job.spec.calibration && matches(job));
       const selected = [
-        ...matching
-          .filter((j) => j.spec.calibration && j.spec.calibration.mode !== "policy")
-          .slice(0, 5),
+        ...matching.filter((j) => j.spec.calibration?.mode !== "policy").slice(0, 5),
         ...matching.filter((j) => j.spec.calibration?.mode === "policy").slice(0, 5),
       ];
       const calibrations = selected
         .map((j) => this.calibrations.report(j, this.deps.store.trials(j.id)))
         .filter((r) => r !== null);
-      return catalogEntry(b, this.library.listing(b), own, calibrations);
+      return catalogEntry(b, listing, own, calibrations);
     });
-    return { catalog: { entries, supported: this.library.supported(benchmarks) }, jobs };
+    return { entries, supported: this.library.supported(benchmarks) };
   }
 
   /** Every Agent with its wiring, profiles, evidence and use (design §5). */
   async agentCatalog(): Promise<AgentCatalog> {
     const infos = await Promise.all(this.agents.list().map((d) => this.agents.info(d)));
-    const runs = this.deps.store.listRuns({ group: AUTH_TEST_GROUP, limit: 500 });
+    const profiles = this.deps.auth?.list() ?? [];
+    const runs = profiles.length
+      ? this.deps.store.listRuns({ group: AUTH_TEST_GROUP, limit: 500 })
+      : [];
     const passed = (r: Run) => {
       if (r.state !== "succeeded") return false;
       try {
@@ -563,26 +670,21 @@ export class BenchService {
         return false;
       }
     };
+    const jobs = this.deps.store.methodJobs();
     return agentCatalog(
       infos,
-      this.withSummaries(this.deps.store.methodJobs()),
-      this.deps.auth?.list() ?? [],
-      authTests(runs, passed),
-      (job, agent) => {
-        const j = this.deps.store.getJob(job);
-        const names = new Set(j?.spec.methods.filter((m) => m.agent === agent).map((m) => m.name));
-        return (
-          this.deps.store
-            .trials(job)
-            .filter((t) => names.has(t.method) && t.outcome?.evaluation === "valid")
-            .sort((a, b) => ((a.endedAt ?? "") < (b.endedAt ?? "") ? 1 : -1))[0] ?? null
-        );
-      },
+      this.withSummaries(
+        jobs,
+        jobs.filter((j) => j.spec.methods.some(isCliMethod)),
+      ),
+      profiles,
+      authTests(runs, profiles, passed),
+      (job, methods) => this.deps.store.latestValidTrial(job, methods),
     );
   }
 
   async benchmarkCompatibility(name: string): Promise<BenchCompatibility> {
-    const info = await this.library.infoOf(this.library.benchmark(name));
+    const info = await this.library.previewInfo(this.library.benchmark(name));
     const defs = this.agents.list();
     const profiles = this.deps.auth?.list() ?? [];
     return {
@@ -604,14 +706,8 @@ export class BenchService {
 
   /** Which CLI Agent can take which registered benchmark, by the submission checks. */
   compatibility(): BenchCompatibility {
-    const { catalog, jobs } = this.catalogEvidence();
-    return compatibility(
-      this.agents.list(),
-      catalog.entries,
-      jobs,
-      this.deps.auth?.list() ?? [],
-      (b) => this.library.listing(b).data?.tasks,
-    );
+    const { setups, jobs } = this.catalogEvidence(isCliMethod);
+    return compatibility(this.agents.list(), setups, jobs, this.deps.auth?.list() ?? []);
   }
 
   /** Method lines with revisions and results compared with the previous revision. */
@@ -619,9 +715,9 @@ export class BenchService {
     return {
       methods: methodLines(
         this.withSummaries(this.deps.store.methodJobs()),
-        (id) => this.deps.store.trials(id),
-        (id) => {
-          const latest = this.report(id);
+        (id) => this.deps.store.comparisonTrials(id),
+        (job) => {
+          const latest = this.currentReport(job.id, job.state, !!job.reportDue);
           return latest ? [latest] : [];
         },
         metric,
@@ -629,18 +725,37 @@ export class BenchService {
     };
   }
 
-  private withSummaries(jobs: BenchJob[]) {
-    const summaries = this.deps.store.jobSummaries(jobs);
+  private withSummaries(jobs: BenchJob[], selected = jobs) {
+    const summaries = this.deps.store.historySummaries(selected);
     return jobs.map((job) => ({ ...job, summary: summaries.get(job.id) ?? [] }));
   }
 
   jobs(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJobList {
-    const page = this.deps.store.listJobs(limit > 0 ? limit + 1 : limit, filter);
+    const { jobs, next } = this.jobPage(limit, (count) => this.deps.store.listJobs(count, filter));
+    return { jobs: this.withSummaries(jobs), next };
+  }
+
+  jobSummaries(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJobSummaryList {
+    const { jobs, next } = this.jobKeys(limit, filter);
+    return { jobs: this.deps.store.summarizedJobs(jobs), next };
+  }
+
+  jobMethods(limit = 200, filter: Omit<BenchJobFilter, "limit"> = {}): BenchJobMethodsList {
+    const { jobs, next } = this.jobKeys(limit, filter);
+    return { jobs: this.deps.store.jobMethods(jobs), next };
+  }
+
+  private jobKeys(limit: number, filter: Omit<BenchJobFilter, "limit">) {
+    return this.jobPage(limit, (count) => this.deps.store.listJobKeys(count, filter));
+  }
+
+  private jobPage<T extends BenchJobCursor>(limit: number, read: (count: number) => T[]) {
+    const page = read(limit > 0 ? limit + 1 : limit);
     const more = limit > 0 && page.length > limit;
     const jobs = more ? page.slice(0, limit) : page;
     const last = jobs.at(-1);
     return {
-      jobs: this.withSummaries(jobs),
+      jobs,
       next: more && last ? { createdAt: last.createdAt, id: last.id } : null,
     };
   }
@@ -649,8 +764,8 @@ export class BenchService {
     if (ids.length === 0) throw new UserError("no jobs to compare");
     if (new Set(ids).size !== ids.length) throw new UserError("a job is listed more than once");
     return compareJobs(
-      ids.map((id) => this.job(id)),
-      (id) => this.deps.runs.get(id),
+      ids.map((id) => ({ ...this.jobRecord(id), trials: this.deps.store.comparisonTrials(id) })),
+      (id) => this.deps.store.reportRun(id),
     );
   }
 
@@ -659,119 +774,31 @@ export class BenchService {
    * moves with its whole job, so a job and its runs are always in one folder.
    */
   move(ids: string[], folder: string): FolderMoveResult {
+    const { store } = this.deps;
     const jobs = new Map<string, BenchJob>();
-    const runs: string[] = [];
+    const runIds = new Set<string>();
     for (const id of new Set(ids)) {
-      const job = this.deps.store.getJob(id);
-      const owner = job ?? this.ownerJob(id);
+      const jobId = store.hasJob(id) ? id : store.jobIdByRun(id);
+      const owner = jobId && (jobs.get(jobId) ?? store.getJob(jobId));
       if (owner) jobs.set(owner.id, owner);
-      else if (this.deps.runs.get(id)) runs.push(id);
+      else if (this.deps.runs.get(id)) runIds.add(id);
       else throw new NotFoundError(`no run or bench job ${id}`);
     }
     for (const job of jobs.values()) {
-      job.folder = folder;
-      this.deps.store.putJob(job);
-      runs.push(...this.deps.store.trials(job.id).flatMap(trialRunIds));
+      for (const trial of store.trialRecords(job.id, "links")) {
+        for (const id of trialRunIds(trial)) runIds.add(id);
+      }
     }
-    this.deps.runs.setFolder(runs, folder);
+    const runs = [...runIds];
+    store.tx(() => {
+      for (const job of jobs.values()) store.putJob({ ...job, folder });
+      this.deps.runs.setFolder(runs, folder);
+    });
     return { runs, jobs: [...jobs.keys()] };
   }
 
-  private ownerJob(runId: string): BenchJob | null {
-    const t = this.deps.store.trialsByRun(runId)[0];
-    return t ? this.deps.store.getJob(t.jobId) : null;
-  }
-
-  /**
-   * Copy a folder (with subfolders) into `dest`: `runs/<id>/` with each run's files and record,
-   * `jobs/<id>.json` with each job and its trials, and `index.json`. Runs whose outputs stay on
-   * another node are listed in `skipped`. `dest` must not exist yet or be empty.
-   */
-  async exportFolder(folder: string, dest: string): Promise<FolderExportResult> {
-    if (existsSync(dest) && readdirSync(dest).length > 0)
-      throw new UserError(`${dest} is not empty`);
-    // Resolve existing ancestors even when exporting to a new, nested directory.
-    const requested = resolve(dest);
-    let parent = requested;
-    while (!existsSync(parent) && parent !== dirname(parent)) parent = dirname(parent);
-    const target = join(await realpath(parent), relative(parent, requested));
-    for (const root of [this.deps.paths.home, this.deps.paths.data]) {
-      const actual = await realpath(root);
-      if (target === actual || target.startsWith(actual + sep))
-        throw new UserError("export outside Orbit's home and data directories");
-    }
-    const runs = this.deps.runs.storeList({ folder, limit: 1_000_000 });
-    const jobs = this.deps.store.jobsIn(folder);
-    if (folder && runs.length === 0 && jobs.length === 0)
-      throw new UserError(`folder ${folder} is empty or does not exist`);
-    mkdirSync(join(dest, "runs"), { recursive: true, mode: 0o700 });
-    mkdirSync(join(dest, "jobs"), { recursive: true, mode: 0o700 });
-    const skipped: string[] = [];
-    let bytes = 0;
-    let copied = 0;
-    for (const r of runs) {
-      const digest = retainedSolveDigest(r);
-      if (r.remote && !digest) {
-        skipped.push(`${r.id}: outputs stay on ${r.node}`);
-        continue;
-      }
-      const to = join(dest, "runs", r.id);
-      let staging: string | undefined;
-      try {
-        const dirs = this.deps.runs.dirs(r.id);
-        if (digest) {
-          const current = await pinInput(dirs.output, undefined, { rejectHardLinks: true });
-          if (current.digest !== digest) throw new Error("retained solve output changed");
-          staging = await mkdtemp(join(dest, "runs", ".copy-"));
-        }
-        await cp(dirs.root, staging ?? to, {
-          recursive: true,
-          verbatimSymlinks: true,
-          errorOnExist: true,
-        });
-        if (staging) {
-          const output = join(staging, relative(dirs.root, dirs.output));
-          const copied = await pinInput(output, undefined, { rejectHardLinks: true });
-          if (copied.digest !== digest)
-            throw new Error("retained solve output changed during export");
-          await rename(staging, to);
-          staging = undefined;
-        }
-      } catch (e) {
-        skipped.push(`${r.id}: ${(e as Error).message}`);
-        continue;
-      } finally {
-        if (staging) await rm(staging, { recursive: true, force: true });
-      }
-      writeFileSync(join(to, "run.json"), `${JSON.stringify(r, null, 2)}\n`);
-      bytes += (await dirBytes(to)) ?? 0;
-      copied++;
-    }
-    for (const j of jobs)
-      writeFileSync(
-        join(dest, "jobs", `${j.id}.json`),
-        `${JSON.stringify({ job: j, trials: this.deps.store.trials(j.id) }, null, 2)}\n`,
-      );
-    writeFileSync(
-      join(dest, "index.json"),
-      `${JSON.stringify(
-        {
-          folder,
-          exportedAt: nowIso(),
-          runs: runs.map((r) => ({
-            id: r.id,
-            name: r.spec.name ?? null,
-            folder: r.folder,
-            state: r.state,
-          })),
-          jobs: jobs.map((j) => ({ id: j.id, name: j.spec.name ?? null, folder: j.folder })),
-          skipped,
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    return { dest, runs: copied, jobs: jobs.length, bytes, skipped };
+  exportFolder(folder: string, dest: string): Promise<FolderExportResult> {
+    return exportFolder(this.deps, folder, dest);
   }
 
   /** Measured solve use per task over the given jobs, with suggested resources (never applied). */
@@ -780,7 +807,7 @@ export class BenchService {
     return {
       jobs: ids,
       rows: usageRows(
-        ids.map((id) => this.job(id)),
+        ids.map((id) => ({ ...this.jobRecord(id), trials: this.deps.store.trialRecords(id) })),
         (id) => this.deps.runs.get(id),
       ),
     };
@@ -791,35 +818,45 @@ export class BenchService {
     const f = consolidateOptions(id, input);
     const sources = f.sources;
     const failures = new Map<string, AgentFailure>();
+    const checked = new Set<string>();
     for (const jobId of [id, ...sources]) {
-      const snapshot = this.job(jobId);
+      const snapshot = this.jobTrials(jobId);
       if (snapshot.trials.some((t) => t.state !== "done" || this.trials.isBusy(t.id)))
         throw new UserError(`job ${jobId} has active trials`);
       for (const t of snapshot.trials) {
-        const run = t.solveRunId ? this.deps.runs.get(t.solveRunId) : null;
+        if (!t.solveRunId || checked.has(t.solveRunId)) continue;
+        checked.add(t.solveRunId);
+        const run = this.deps.runs.get(t.solveRunId);
         if (!run) continue;
         const failure = await this.trials.agentFailure(run);
         if (failure) failures.set(run.id, failure);
       }
     }
     // Reload after reading session files; validate ownership and terminal state before any mutation.
-    const target = this.job(id);
-    const donors = sources.map((source) => this.job(source));
+    const target = this.jobTrials(id);
+    const donors = sources.map((source) => this.jobTrials(source));
     const all = [target, ...donors];
-    const oldRuns = new Map<string, Run>();
+    const references = new Map<string, Set<string>>();
     for (const d of all) {
       if (d.trials.some((t) => t.state !== "done" || this.trials.isBusy(t.id)))
         throw new UserError(`job ${d.job.id} has active trials`);
       for (const t of d.trials)
         for (const rid of trialRunIds(t)) {
-          const run = this.deps.runs.get(rid);
-          if (!run) throw new UserError(`missing run ${rid}`);
-          const blocker = this.deps.runs.deleteBlocker(run, true);
-          if (blocker) throw new UserError(blocker);
-          if (!this.deps.store.trialsByRun(rid).some((owner) => owner.id === t.id))
-            throw new UserError(`inconsistent run ownership: ${rid}`);
-          oldRuns.set(rid, run);
+          const trials = references.get(rid) ?? new Set<string>();
+          trials.add(t.id);
+          references.set(rid, trials);
         }
+    }
+    const oldRuns = new Map<string, Run>();
+    for (const [rid, trials] of references) {
+      const run = this.deps.runs.get(rid);
+      if (!run) throw new UserError(`missing run ${rid}`);
+      const blocker = this.deps.runs.deleteBlocker(run, true);
+      if (blocker) throw new UserError(blocker);
+      const owners = this.deps.store.trialIdsByRun(rid);
+      if (owners.length !== trials.size || owners.some((owner) => !trials.has(owner)))
+        throw new UserError(`inconsistent run ownership: ${rid}`);
+      oldRuns.set(rid, run);
     }
     const benchmarks = new Map<string, Benchmark>();
     const profiles = new Map<string, AuthEntry>();
@@ -844,7 +881,7 @@ export class BenchService {
       target,
       donors,
       reportRevisions: new Map(
-        all.map(({ job }) => [job.id, this.deps.store.latestReport(job.id)?.revision ?? null]),
+        all.map(({ job }) => [job.id, this.deps.store.latestReportRevision(job.id)]),
       ),
       oldRuns,
       failures,
@@ -852,21 +889,22 @@ export class BenchService {
       transport: { benchmarks, profiles },
     });
     if (f.dryRun) return out;
+    checkedDataTree(this.deps.paths, "bench");
+    checkedDataTree(this.deps.paths, "runs");
+    using scope = new DisposableStack();
+    const staging = sources.map((source) => recordRemoval(scope, this.deps.paths, "bench", source));
+    for (const runId of out.removedRuns) checkedRecordDirectory(this.deps.paths, "runs", runId);
     // No await between validation and this transaction: concurrent HTTP mutations cannot interleave.
     for (const { job: original } of all) this.publisher.beforeChange(original);
     job.reportDue = { reason: "consolidate" };
-    this.deps.store.consolidateJob(job, trials, sources, moved);
-    this.publisher.publish(id);
-    const deleted = await this.deps.runs.delete(out.removedRuns);
+    const deleted = await this.deps.runs.delete(out.removedRuns, {
+      replaceTrials: () => {
+        this.deps.store.consolidateJob(job, trials, sources, moved);
+        this.deps.store.afterCommit(() => this.publisher.publish(id));
+      },
+    });
     out.leftovers = deleted.leftovers;
-    for (const source of sources) {
-      const path = join(this.deps.paths.bench, source);
-      try {
-        rmSync(path, { recursive: true, force: true });
-      } catch {
-        out.leftovers.push(path);
-      }
-    }
+    for (const dir of staging) await removeStaging(dir, out.leftovers);
     return out;
   }
 
@@ -874,24 +912,27 @@ export class BenchService {
    * Delete a finished or cancelled job: its trials, all their solve and verify runs (with their
    * directories) and its staging files. Irreversible; refused while any of its runs is not done.
    */
-  async deleteJob(id: string): Promise<RunDeletion> {
+  async deleteJob(id: string, expected?: BenchDeleteJobInput): Promise<RunDeletion> {
     const job = this.deps.store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
     if (job.state === "running") throw new UserError(`bench job ${id} is running; cancel it first`);
-    const trials = this.deps.store.trials(id);
-    if (trials.some((t) => this.trials.isBusy(t.id)))
-      throw new UserError(`bench job ${id} is still being updated; try again shortly`);
-    const ids = trials.flatMap(trialRunIds).filter((r) => this.deps.runs.get(r));
-    for (const runId of new Set(ids))
-      if (this.deps.store.trialsByRun(runId).some((owner) => owner.jobId !== id))
-        throw new UserError(`shared run ${runId} is still referenced by another job`);
-    const out = await this.deps.runs.delete(ids, { jobId: id });
-    const path = join(this.deps.paths.bench, id);
-    try {
-      rmSync(path, { recursive: true, force: true });
-    } catch {
-      out.leftovers.push(path);
+    const ids = new Set<string>();
+    let trialCount = 0;
+    for (const trial of this.deps.store.trialRecords(id)) {
+      trialCount++;
+      if (this.trials.isBusy(trial.id))
+        throw new UserError(`bench job ${id} is still being updated; try again shortly`);
+      for (const runId of trialRunIds(trial)) ids.add(runId);
     }
+    // Keep this check and the deletion transaction in a single synchronous turn.
+    if (expected && !matchesJobDeletion(expected, ids, trialCount))
+      throw new JobDeletionConflict(
+        `Job ${id} changed since confirmation. Refresh and review it before deleting.`,
+      );
+    using scope = new DisposableStack();
+    const staging = recordRemoval(scope, this.deps.paths, "bench", id);
+    const out = await this.deps.runs.delete(ids, { jobId: id });
+    await removeStaging(staging, out.leftovers);
     return out;
   }
 
@@ -917,23 +958,31 @@ export class BenchService {
     if (this.deps.store.hasOpenTrials(id))
       throw new UserError(`bench job ${id} has active trials; wait for them to finish`);
     this.publisher.beforeChange(job);
-    const all = this.deps.store.trials(id);
-    const unknown = [
-      ...f.tasks.filter((x) => !all.some((t) => t.task === x)).map((x) => `task ${x}`),
-      ...f.methods.filter((x) => !all.some((t) => t.method === x)).map((x) => `method ${x}`),
-      ...f.trials.filter((x) => !all.some((t) => t.id === x)).map((x) => `trial ${x}`),
-    ];
+    // Task and method filters must still be checked against the whole job.
+    const all = this.deps.store.trials(
+      id,
+      f.tasks.length || f.methods.length ? undefined : f.trials,
+    );
+    const unknown: string[] = [];
+    const selection = (field: "task" | "method" | "id", values: string[]) => {
+      if (!values.length) return null;
+      const missing = new Set(values);
+      for (const t of all) missing.delete(t[field]);
+      for (const value of values)
+        if (missing.has(value)) unknown.push(`${field === "id" ? "trial" : field} ${value}`);
+      return new Set(values);
+    };
+    const tasks = selection("task", f.tasks);
+    const methods = selection("method", f.methods);
+    const trials = selection("id", f.trials);
     if (unknown.length) throw new UserError(`not in job ${id}: ${unknown.join(", ")}`);
     this.calibrations.settle(job);
-    const picked = all.filter(
-      (t) =>
-        (!f.tasks.length || f.tasks.includes(t.task)) &&
-        (!f.methods.length || f.methods.includes(t.method)) &&
-        (!f.trials.length || f.trials.includes(t.id)),
-    );
     const out: BenchRescoreResult = { trials: [], skipped: [] };
     const ready: Trial[] = [];
-    for (const t of picked) {
+    for (const t of all) {
+      if (tasks && !tasks.has(t.task)) continue;
+      if (methods && !methods.has(t.method)) continue;
+      if (trials && !trials.has(t.id)) continue;
       const why = this.rescoreBlocker(t);
       if (why) {
         out.skipped.push({ trial: t.id, reason: why });
@@ -987,19 +1036,32 @@ export class BenchService {
     job.state = "cancelled";
     // A policy check ends only once its Runs are cleaned up (CalibrationLifecycle.settle).
     if (!policyCheck) job.endedAt = nowIso();
-    this.deps.store.putJob(job);
-    if (policyCheck) this.calibrations.disarm(id);
-    const all = this.deps.store.trials(id);
-    const trials = all.filter((t) => t.state !== "done");
-    await this.trials.stopRuns(job, all);
-    this.trials.advanceAll(trials.map((t) => t.id));
-    if (policyCheck && !trials.length) this.calibrations.afterTrials(id);
+    const { targets, pending } = this.trials.stopPlan(job);
+    let stopping: Promise<void> | undefined;
+    this.deps.store.tx(() => {
+      this.deps.store.putJob(job);
+      this.deps.runs.markQueuedStops(targets);
+      this.deps.store.afterCommit(() => {
+        if (policyCheck) this.calibrations.disarm(id);
+        stopping = this.trials.stopRuns(targets).then(() => {
+          if (this.stopped) return;
+          this.trials.advanceAll(pending);
+          if (policyCheck && !pending.length) this.calibrations.afterTrials(id);
+        });
+      });
+    });
+    await stopping;
     return job;
   }
 
   /** Historical revisions remain readable while a newer result is pending. */
+  reportVersions(id: string): BenchReportVersion[] {
+    if (!this.deps.store.hasJob(id)) throw new NotFoundError(`bench job not found: ${id}`);
+    return this.deps.store.reportVersions(id);
+  }
+
   reports(id: string): BenchReport[] {
-    if (!this.deps.store.getJob(id)) throw new NotFoundError(`bench job not found: ${id}`);
+    if (!this.deps.store.hasJob(id)) throw new NotFoundError(`bench job not found: ${id}`);
     return this.deps.store.reports(id);
   }
 
@@ -1011,10 +1073,20 @@ export class BenchService {
       store.hasReport(id, revision, false)
     )
       return cached;
-    const job = store.getJob(id);
-    if (!job) throw new NotFoundError(`bench job not found: ${id}`);
+    const state = store.jobState(id);
+    if (!state) throw new NotFoundError(`bench job not found: ${id}`);
     if (revision !== undefined) return store.report(id, revision);
-    if (job.state === "running" || job.reportDue || store.hasOpenTrials(id)) return null;
+    return this.currentReport(id, state, store.hasDueReport(id), cached);
+  }
+
+  private currentReport(
+    id: string,
+    state: BenchJob["state"],
+    due: boolean,
+    cached?: BenchReport,
+  ): BenchReport | null {
+    const { store } = this.deps;
+    if (state === "running" || due || store.hasOpenTrials(id)) return null;
     if (cached?.jobId === id && store.hasReport(id, cached.revision, true)) return cached;
     return store.latestReport(id);
   }

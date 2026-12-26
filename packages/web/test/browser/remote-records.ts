@@ -144,6 +144,19 @@ try {
   checks.push(
     "A later transfer failure retains displayed lines, exposes retry status and recovers automatically",
   );
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
+  await page.locator(".logpeek").getByText("LATE_FINAL_LINE", { exact: true }).waitFor();
+  failLogs = true;
+  const retry = page.getByRole("button", { name: "Retry log tail" });
+  await retry.waitFor();
+  await page.getByText(/Showing previous output/).waitFor();
+  await page.locator(".logpeek").getByText("LATE_FINAL_LINE", { exact: true }).waitFor();
+  log += "RECOVERED_TAIL\n";
+  failLogs = false;
+  await retry.click();
+  await page.locator(".logpeek").getByText("RECOVERED_TAIL", { exact: true }).waitFor();
+  assert.equal(await retry.count(), 0);
+  checks.push("Overview marks a stale tail after a failed poll and restores fresh text on retry");
   await page.getByRole("link", { name: /^Metrics/ }).click();
   await page.getByText("No metrics yet", { exact: true }).waitFor();
   metricPhase = 1;

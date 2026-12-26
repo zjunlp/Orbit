@@ -3,7 +3,7 @@ import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import { EvidenceQuery, type EvidenceQueryInput } from "../contracts/index.ts";
 import { compactTable as table } from "./format.ts";
-import { collect } from "./options.ts";
+import { collect, integer, resolveCliPath } from "./options.ts";
 import { readBounded } from "./task-file.ts";
 
 const MAX_QUERY_BYTES = 4 * 1024 * 1024;
@@ -26,7 +26,7 @@ async function readQuery(file: string, input: AsyncIterable<Buffer> = process.st
 }
 
 function lines(path: string): string[] {
-  const values = readFileSync(path, "utf8")
+  const values = readFileSync(resolveCliPath(path, "input"), "utf8")
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -42,7 +42,7 @@ export function registerEvidence(program: Command, client: () => Promise<OrbitCl
     .command("query [job]")
     .description("one page of samples with scores and requested evidence")
     .option("--input <file>", "read the whole query as JSON from a file or - for stdin")
-    .option("--report <revision>", "report revision (default: the latest)", Number)
+    .option("--report <revision>", "report revision (default: the latest)", integer)
     .option("--method <name>", "method (repeatable)", collect, [])
     .option("--task <id>", "task (repeatable)", collect, [])
     .option("--tasks-file <path>", "UTF-8 task IDs, one per line")
@@ -61,7 +61,7 @@ export function registerEvidence(program: Command, client: () => Promise<OrbitCl
     .option("--reasoning <policy>", "raw, summary or none", "summary")
     .option("--sensitive-text <policy>", "reject or redact", "reject")
     .option("--cursor <cursor>", "continue a previous page")
-    .option("--limit <n>", "samples per page", Number)
+    .option("--limit <n>", "samples per page", integer)
     .option("--json", "print the page as JSON")
     .action(
       async (
@@ -85,16 +85,35 @@ export function registerEvidence(program: Command, client: () => Promise<OrbitCl
           limit?: number;
           json?: boolean;
         },
+        command: Command,
       ) => {
-        if (opts.input && job) throw new Error("give the job either as argument or in --input");
+        if (opts.input !== undefined) {
+          if (job) throw new Error("give the job either as argument or in --input");
+          const mixed = Object.keys(opts).some(
+            (key) =>
+              !["input", "cursor", "limit", "json"].includes(key) &&
+              command.getOptionValueSource(key) === "cli",
+          );
+          if (mixed)
+            throw new Error(
+              "--input supplies the whole query. Only --cursor, --limit and --json can be used with it.",
+            );
+        }
+        const pagination = {
+          ...(opts.cursor === undefined ? {} : { cursor: opts.cursor }),
+          ...(opts.limit === undefined ? {} : { limit: opts.limit }),
+        };
         const query = EvidenceQuery.parse(
-          opts.input
-            ? await readQuery(opts.input)
+          opts.input !== undefined
+            ? { ...(await readQuery(opts.input)), ...pagination }
             : {
                 job,
                 ...(opts.report === undefined ? {} : { reportRevision: opts.report }),
                 methods: opts.method,
-                tasks: [...opts.task, ...(opts.tasksFile ? lines(opts.tasksFile) : [])],
+                tasks: [
+                  ...opts.task,
+                  ...(opts.tasksFile !== undefined ? lines(opts.tasksFile) : []),
+                ],
                 trials: opts.trial,
                 samples: opts.sample,
                 validOnly: opts.validOnly,
@@ -104,8 +123,7 @@ export function registerEvidence(program: Command, client: () => Promise<OrbitCl
                 format: opts.format,
                 reasoning: opts.reasoning,
                 sensitiveText: opts.sensitiveText,
-                cursor: opts.cursor,
-                ...(opts.limit === undefined ? {} : { limit: opts.limit }),
+                ...pagination,
               },
         );
         const page = await (await client()).queryEvidence(query);
@@ -139,7 +157,17 @@ export function registerEvidence(program: Command, client: () => Promise<OrbitCl
             ]),
           ]),
         );
-        if (page.nextCursor) console.log(`Next page: --cursor ${page.nextCursor}`);
+        if (page.nextCursor) {
+          let report = "";
+          if (query.reportRevision === undefined) {
+            if (opts.input === undefined) report = ` --report ${page.reportRevision}`;
+            else
+              console.log(
+                `Set "reportRevision" to ${page.reportRevision} in the input JSON to keep this revision.`,
+              );
+          }
+          console.log(`Next page: --cursor ${page.nextCursor}${report}`);
+        }
       },
     );
 }

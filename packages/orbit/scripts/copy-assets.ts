@@ -48,22 +48,6 @@ await build({
   clean: false,
 });
 const examples = join(pkg, "../../examples");
-rmSync(join(pkg, "dist/bench-assets"), { recursive: true, force: true });
-await build({
-  config: false,
-  entry: {
-    "bench-assets/examples/bench-adapters/harbor-suites/adapter": join(
-      examples,
-      "bench-adapters/harbor-suites/adapter.ts",
-    ),
-  },
-  outDir: join(pkg, "dist"),
-  format: "esm",
-  platform: "node",
-  target: "node24",
-  dts: false,
-  clean: false,
-});
 for (const directory of ["bench-adapters", "sdk", "tools", "bench-manifests"]) {
   if (!existsSync(join(examples, directory))) continue;
   cpSync(join(examples, directory), join(pkg, "dist/bench-assets/examples", directory), {

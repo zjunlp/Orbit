@@ -4,6 +4,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import types
 import unittest
@@ -216,12 +217,14 @@ class RLEAdapterTests(unittest.TestCase):
                 sent = json.loads(run.call_args.kwargs["input"])
                 pinned = Path(sent["benchmark"]["path"]) / "task.toml"
                 self.assertEqual(pinned.read_text().count(pinned_image), 2)
+                adapter.solve(req)
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]), sent)
                 with self.assertRaisesRegex(ValueError, "within the solve"):
                     adapter.verify(req)
                 req["benchmark"]["config"]["runtime"] = "orbit"
                 with self.assertRaisesRegex(ValueError, "runtime=official"):
                     adapter.solve(req)
-                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_count, 2)
 
     def test_proven_native_submission_rejection_is_valid_zero(self):
         for kind in ("robot_size", "controller_size", "symlink", "directory"):
@@ -268,25 +271,103 @@ class RLEAdapterTests(unittest.TestCase):
             with patch.object(adapter, "delegate", return_value={"score": 0, "invalid": False}):
                 return adapter.score(req)
 
+    def task_inputs(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        src = root / "tasks/task08"
+        (src / "tests").mkdir(parents=True)
+        (src / "tests/check.py").write_text("pass\n")
+        names = ["rlebench-task08-agent:dev", "rlebench-task08-verifier:dev"]
+        (src / "task.toml").write_text(
+            f'[environment]\ndocker_image = "{names[0]}"\n[verifier.environment]\ndocker_image = "{names[1]}"\n')
+        pins = {name: "sha256:" + char * 64 for name, char in zip(names, "ab")}
+        lock = {"revision": adapter.REVISION, "images": pins, "inputs": dict.fromkeys(names, "same")}
+        (root / "orbit-images.json").write_text(json.dumps(lock))
+        req = {"benchmark": {"path": str(root)}, "trial": {"staging": str(root / "trial")}}
+        return req, src, {"task08": "same"}
+
     def test_official_task_pins_both_images_without_mutating_prepared_source(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / "tasks/task08"
-            src.mkdir(parents=True)
-            names = ["rlebench-task08-agent:dev", "rlebench-task08-verifier:dev"]
-            source = ('[environment]\ndocker_image = "' + names[0] + '"\n[verifier.environment]\n'
-                      'docker_image = "' + names[1] + '"\n')
-            (src / "task.toml").write_text(source)
-            pins = {name: "sha256:" + char * 64 for name, char in zip(names, "ab")}
-            lock = {"revision": adapter.REVISION, "images": pins, "inputs": dict.fromkeys(names, "same")}
-            (root / "orbit-images.json").write_text(json.dumps(lock))
-            req = {"benchmark": {"path": directory}, "trial": {"staging": str(root / "trial")}}
-            pinned = adapter.stage_pinned_task(req, src, {"task08": "same"})
-            for value in pins.values():
-                self.assertIn(value, (pinned / "task.toml").read_text())
-            self.assertEqual((src / "task.toml").read_text(), source)
-            with self.assertRaisesRegex(ValueError, "inputs changed"):
-                adapter.pinned_config(req, src, {"task08": "altered"})
+        req, src, digests = self.task_inputs()
+        source = (src / "task.toml").read_text()
+        pinned = adapter.stage_pinned_task(req, src, digests)
+        for char in "ab":
+            self.assertIn("sha256:" + char * 64, (pinned / "task.toml").read_text())
+        self.assertEqual((src / "task.toml").read_text(), source)
+        with self.assertRaisesRegex(ValueError, "inputs changed"):
+            adapter.pinned_config(req, src, {"task08": "altered"})
+
+    def test_failed_copy_then_repeated_solve_planning(self):
+        args = self.task_inputs()
+        parent = Path(args[0]["trial"]["staging"]) / "pinned"
+        with patch.object(shutil, "copy2", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                adapter.stage_pinned_task(*args)
+        self.assertEqual(list(parent.iterdir()), [])
+        pinned = adapter.stage_pinned_task(*args)
+        original = (pinned / "tests/check.py").stat()
+        with patch.object(shutil, "copytree", side_effect=AssertionError("unexpected second copy")):
+            self.assertEqual(adapter.stage_pinned_task(*args), pinned)
+        self.assertTrue(os.path.samestat(original, (pinned / "tests/check.py").stat()))
+        self.assertEqual(list(parent.iterdir()), [pinned])
+
+    def test_retry_rejects_changed_input_or_nonidentical_private_copy(self):
+        for change in ("input", "image", "extra", "missing", "mode", "hardlink", "symlink", "directory"):
+            with self.subTest(change=change):
+                args = self.task_inputs()
+                pinned = adapter.stage_pinned_task(*args)
+                script = pinned / "tests/check.py"
+                if change == "input":
+                    (args[1] / "tests/check.py").write_text("True\n")
+                elif change == "image":
+                    images = Path(args[0]["benchmark"]["path"]) / "orbit-images.json"
+                    images.write_text(images.read_text().replace("a" * 64, "c" * 64))
+                elif change == "extra":
+                    (pinned / "extra").write_text("keep")
+                elif change == "missing":
+                    script.unlink()
+                elif change == "mode":
+                    script.chmod(0o700)
+                elif change == "hardlink":
+                    os.link(script, pinned.parent / "other")
+                elif change == "symlink":
+                    script.unlink()
+                    script.symlink_to(args[1] / "tests/check.py")
+                else:
+                    saved = pinned.with_name("other")
+                    pinned.rename(saved)
+                    pinned.symlink_to(saved, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    adapter.stage_pinned_task(*args)
+                if change == "input":
+                    self.assertEqual(script.read_text(), "pass\n")
+                if change == "extra":
+                    self.assertEqual((pinned / "extra").read_text(), "keep")
+
+    def test_replaced_staging_is_neither_published_nor_removed(self):
+        args = self.task_inputs()
+        copy = shutil.copytree
+        parent = Path(args[0]["trial"]["staging"]) / "pinned"
+        def exchange(source, target, *options, **kwargs):
+            copy(source, target, *options, **kwargs)
+            if source != args[1]:
+                return
+            target.rename(parent / "saved")
+            target.mkdir()
+            (target / "other").write_text("keep")
+
+        with patch.object(shutil, "copytree", side_effect=exchange):
+            with self.assertRaisesRegex(ValueError, "staging changed"):
+                adapter.stage_pinned_task(*args)
+        self.assertFalse((parent / "task08").exists())
+        foreign, = parent.glob(".preparing-*/other")
+        self.assertEqual(foreign.read_text(), "keep")
+        saved = parent.with_name("original")
+        parent.rename(saved)
+        parent.symlink_to(saved, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "real directories"):
+            adapter.stage_pinned_task(*args)
+        self.assertFalse((saved / "task08").exists())
 
     def test_official_score_requires_trusted_trial_and_uses_solve_evidence(self):
         with tempfile.TemporaryDirectory() as directory:

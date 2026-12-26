@@ -57,8 +57,12 @@ export interface Span {
   underline?: boolean;
 }
 
-export function ansiSpans(raw: string): Span[] {
+/** Return null to render the searchable plain text for extremely dense terminal formatting. */
+export function ansiSpans(raw: string): Span[] | null {
   if (!raw.includes("\x1b")) return [{ text: raw }];
+  let escapes = 0;
+  for (let i = raw.indexOf("\x1b"); i >= 0; i = raw.indexOf("\x1b", i + 1))
+    if (++escapes > 128) return null;
   return Anser.ansiToJson(raw, { json: true, remove_empty: true, use_classes: false }).map((c) => {
     const d = c.decorations ?? [];
     return {
@@ -167,5 +171,94 @@ export function appendLogBuffer(previous: LogBuffer, incoming: string): LogBuffe
     dropped: previous.dropped + remove + complete - added.length,
     nextN: previous.nextN + complete,
     clipped,
+  };
+}
+
+const TAIL_BYTES = 64 * 1024;
+const HISTORY_BYTES = 48 * 1024 * 1024;
+const CHUNK_BYTES = 1024 * 1024;
+
+export interface LogWindow extends LogBuffer {
+  next: number;
+  size: number;
+  start: number;
+  eof: boolean;
+  loaded: boolean;
+  revision?: string;
+  resets: number;
+  tail: boolean;
+  /** The displayed tail remains the live cursor if the reader cancels a history request. */
+  catchUp?: LogWindow;
+  /** Number of earlier lines added ahead of the tail's original line keys. */
+  prepended: number;
+}
+
+export function initialLog(tail: boolean): LogWindow {
+  return {
+    ...emptyLogBuffer(),
+    next: tail ? -TAIL_BYTES : -HISTORY_BYTES,
+    size: 0,
+    start: 0,
+    eof: false,
+    loaded: false,
+    resets: 0,
+    tail,
+    prepended: 0,
+  };
+}
+
+export function expandLog(s: LogWindow): LogWindow {
+  if (!s.tail) return s;
+  return {
+    ...initialLog(false),
+    next: s.loaded && s.size <= HISTORY_BYTES ? 0 : -HISTORY_BYTES,
+    revision: s.revision,
+    resets: s.resets,
+    catchUp: s.loaded ? s : undefined,
+  };
+}
+
+export function logReadLimit(s: LogWindow): number {
+  if (s.tail && !s.loaded) return TAIL_BYTES;
+  // Stop precisely at the old cursor before reading newly appended output.
+  return s.catchUp && s.next >= 0 ? Math.min(CHUNK_BYTES, s.catchUp.next - s.next) : CHUNK_BYTES;
+}
+
+export function advanceLog(s: LogWindow, c: LogChunk): LogWindow {
+  if (
+    c.reset ||
+    c.size < Math.max(s.next, s.catchUp?.next ?? 0) ||
+    (s.revision !== undefined && c.revision !== undefined && s.revision !== c.revision)
+  ) {
+    return {
+      ...initialLog(s.tail),
+      revision: c.revision,
+      resets: s.resets + Number(!!s.catchUp || (s.loaded && s.size > 0)),
+    };
+  }
+  if (
+    s.loaded &&
+    !c.text &&
+    s.next === c.next &&
+    s.size === c.size &&
+    s.eof === c.eof &&
+    s.revision === c.revision
+  )
+    return s;
+
+  const start = s.loaded ? s.start : c.offset;
+  const buffer = appendLogBuffer(!s.loaded && start ? emptyLogBuffer(true) : s, c.text);
+  return {
+    ...buffer,
+    start,
+    next: c.next,
+    size: c.size,
+    revision: c.revision,
+    resets: s.resets,
+    eof: c.eof,
+    loaded: true,
+    tail: s.tail && start > 0,
+    catchUp: s.catchUp && c.next < s.catchUp.next ? s.catchUp : undefined,
+    prepended: c.next === s.catchUp?.next ? buffer.nextN - s.catchUp.nextN : s.prepended,
   };
 }

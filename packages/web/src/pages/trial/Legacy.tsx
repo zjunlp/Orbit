@@ -4,29 +4,40 @@ import { useMemo } from "react";
 import { IconFile } from "../../components/icons.tsx";
 import { joinPath, Markdown } from "../../components/Markdown.tsx";
 import { Empty, Loading } from "../../components/ui.tsx";
-import { api, fileUrl, type Run } from "../../lib/api.ts";
+import { type Artifacts, api, fileUrl, type Run } from "../../lib/api.ts";
 import { reportCandidates } from "../../lib/report.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { readRunFile } from "../../lib/run-file.ts";
 import { useAsync } from "../../lib/use.ts";
 import { RunTabLink } from "../run/ReportLink.tsx";
-import { Reasoning } from "./parts.tsx";
+import { ReadError, Reasoning } from "./parts.tsx";
 
-function useText(runId: string, path: string | undefined) {
+function useOutputs(run: Run) {
+  return useAsync((signal) => api.artifacts(run.id, signal), [run.id, run.state], {
+    resetKey: run.id,
+  });
+}
+
+type Artifact = Artifacts["files"][number];
+
+function useText(runId: string, path: string | undefined, file?: Artifact) {
   return useAsync(
-    () => (path ? readRunFile(runId, path, "the file") : Promise.resolve(null)),
-    [runId, path],
+    (signal) =>
+      path ? readRunFile(runId, path, "the file", undefined, signal) : Promise.resolve(null),
+    [file?.bytes, file?.mtime],
+    { resetKey: JSON.stringify([runId, path]) },
   );
 }
 
 export function ReportView({ run }: { run: Run }) {
-  const a = useAsync(() => api.artifacts(run.id), [run.id, run.state]);
+  const a = useOutputs(run);
   const candidates = useMemo(() => reportCandidates(a.data), [a.data]);
   const loc = useLocation();
-  const chosen = loc.query.get("file") ?? candidates[0];
-  const text = useText(run.id, chosen);
-  const files = useMemo(() => new Set((a.data?.files ?? []).map((f) => f.path)), [a.data]);
+  const chosen = candidates.length ? (loc.query.get("file") ?? candidates[0]) : undefined;
+  const files = useMemo(() => new Map((a.data?.files ?? []).map((f) => [f.path, f])), [a.data]);
+  const text = useText(run.id, chosen, files.get(chosen ?? ""));
 
+  if (a.error) return <ReadError read={a} />;
   if (!a.data) return <Loading what="Loading outputs" />;
   if (!candidates.length)
     return (
@@ -64,7 +75,7 @@ export function ReportView({ run }: { run: Run }) {
       </div>
       <div className="report-body">
         {text.error ? (
-          <Empty title="Could not load the report">{text.error}</Empty>
+          <ReadError read={text} />
         ) : text.data == null ? (
           <Loading />
         ) : (
@@ -93,18 +104,19 @@ function itemsOf(v: unknown): { items: GraderItem[]; total: unknown } | null {
 }
 
 export function GraderView({ run }: { run: Run }) {
-  const a = useAsync(() => api.artifacts(run.id), [run.id, run.state]);
+  const a = useOutputs(run);
   const jsons = useMemo(
     () =>
       (a.data?.files ?? [])
-        .map((f) => f.path)
-        .filter((p) => /\.json$/i.test(p) && !/(^|\/)(code|outputs|report)\//.test(p))
+        .filter(({ path: p }) => /\.json$/i.test(p) && !/(^|\/)(code|outputs|report)\//.test(p))
         .sort(
-          (x, y) => Number(!/score/i.test(x)) - Number(!/score/i.test(y)) || x.length - y.length,
+          ({ path: x }, { path: y }) =>
+            Number(!/score/i.test(x)) - Number(!/score/i.test(y)) || x.length - y.length,
         )
         .slice(0, 6),
     [a.data],
   );
+  if (a.error) return <ReadError read={a} />;
   if (!a.data) return <Loading what="Loading grader output" />;
   if (!jsons.length)
     return (
@@ -117,15 +129,15 @@ export function GraderView({ run }: { run: Run }) {
     );
   return (
     <div className="page-pad col" style={{ gap: 16 }}>
-      {jsons.map((p) => (
-        <GraderFile key={p} run={run} path={p} />
+      {jsons.map((file) => (
+        <GraderFile key={file.path} run={run} file={file} />
       ))}
     </div>
   );
 }
 
-function GraderFile({ run, path }: { run: Run; path: string }) {
-  const t = useText(run.id, path);
+function GraderFile({ run, file }: { run: Run; file: Artifact }) {
+  const t = useText(run.id, file.path, file);
   const parsed = useMemo(() => {
     try {
       return t.data ? (JSON.parse(t.data) as unknown) : null;
@@ -133,17 +145,17 @@ function GraderFile({ run, path }: { run: Run; path: string }) {
       return null;
     }
   }, [t.data]);
-  const scored = itemsOf(parsed);
+  const scored = t.error ? null : itemsOf(parsed);
   return (
     <section className="card">
       <div className="card-h">
-        <span className="mono">{path}</span>
+        <span className="mono">{file.path}</span>
         {scored && scored.total !== undefined && (
           <span className="sub">total {String(scored.total)}</span>
         )}
       </div>
-      {t.data == null ? (
-        <div className="card-b">{t.error ?? <Loading />}</div>
+      {t.error || t.data == null ? (
+        <div className="card-b">{t.error ? <ReadError read={t} /> : <Loading />}</div>
       ) : scored ? (
         <table className="table">
           <thead>

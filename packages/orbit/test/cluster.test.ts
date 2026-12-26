@@ -2,13 +2,17 @@
 // configuration parsing and the dataset registry.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,7 +21,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { parseDataset } from "../src/cli/cluster.ts";
@@ -33,10 +38,9 @@ import {
   holdsInference,
   inferenceSlots,
   joinReasons,
-  nodeLeases,
   type RemoteNode,
+  remoteAdmission,
   remoteBlocker,
-  remoteStartBlocker,
   startBlocker,
 } from "../src/runs/placement.ts";
 import { startCheck } from "../src/runs/preflight.ts";
@@ -71,6 +75,53 @@ describe("bundles", () => {
     await expect(treeHash(a, 4)).rejects.toThrow(/exceeds/);
   });
 
+  it("keeps the root, directory and file permissions of each uploaded revision", async () => {
+    const src = tree("permission-source");
+    const alias = join(tmp, "permission-alias");
+    const root = join(tmp, "permission-cache");
+    symlinkSync(src, alias);
+    const changes = [
+      ["", 0o755, 0o710],
+      ["src", 0o755, 0o700],
+      ["a.txt", 0o644, 0o600],
+    ] as const;
+    for (const [file, before] of changes) chmodSync(join(src, file), before);
+    const original = await treeHash(src);
+    expect(await treeHash(alias)).toBe(original);
+    const previous = await receiveBundle(root, original, packBundle(src));
+    for (const [file, before, after] of changes) {
+      chmodSync(join(src, file), after);
+      const hash = await treeHash(src);
+      expect(hash).not.toBe(original);
+      const received = await receiveBundle(root, hash, packBundle(alias));
+      expect(statSync(join(received, file)).mode & 0o777).toBe(after);
+      expect(statSync(join(previous, file)).mode & 0o777).toBe(before);
+      chmodSync(join(src, file), before);
+    }
+  });
+
+  it("tracks links inside the tree without including inode numbers or external aliases", async () => {
+    const src = tree("link-source");
+    const file = join(src, "a.txt");
+    const other = join(src, "src", "alias");
+    const initial = await treeHash(src);
+    linkSync(file, join(tmp, "unpacked-alias"));
+    expect(await treeHash(src)).toBe(initial);
+    linkSync(file, other);
+    const linked = await treeHash(src);
+    const root = join(tmp, "link-cache");
+    const received = await receiveBundle(root, linked, packBundle(src));
+    expect(statSync(join(received, "src", "alias")).ino).toBe(
+      statSync(join(received, "a.txt")).ino,
+    );
+    rmSync(other);
+    copyFileSync(file, other);
+    const copied = await treeHash(src);
+    expect(copied).not.toBe(linked);
+    const copy = await receiveBundle(root, copied, packBundle(src));
+    expect(statSync(join(copy, "src", "alias")).ino).not.toBe(statSync(join(copy, "a.txt")).ino);
+  });
+
   it("round-trips through tar and refuses content that does not match its hash", async () => {
     const src = tree("c");
     const h = await treeHash(src);
@@ -86,6 +137,157 @@ describe("bundles", () => {
     await expect(receiveBundle(root, wrong, packBundle(src))).rejects.toThrow(/mismatch/);
     expect(existsSync(join(root, wrong))).toBe(false);
     await expect(receiveBundle(root, "../x", packBundle(src))).rejects.toThrow(/bad bundle/);
+  });
+
+  it("closes unused upload bodies on cache hits and early errors", async () => {
+    const src = tree("reused");
+    const hash = await treeHash(src);
+    const root = join(tmp, "reuse-cache");
+    const dest = await receiveBundle(root, hash, packBundle(src));
+    const node = new PassThrough();
+    expect(await receiveBundle(root, hash, node)).toBe(dest);
+    expect(node.destroyed).toBe(true);
+    let cancelled = 0;
+    const web = () =>
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled++;
+        },
+      });
+    expect(await receiveBundle(root, hash, web())).toBe(dest);
+    await expect(receiveBundle(root, "invalid", web())).rejects.toThrow(/bad bundle hash/);
+    expect(cancelled).toBe(2);
+    expect(readdirSync(root)).toEqual([hash]);
+  });
+
+  it("discards duplicate and invalid uploads containing read-only directories", async () => {
+    const src = tree("readonly-source");
+    const root = join(tmp, "readonly-cache");
+    const external = join(tmp, "external");
+    mkdirSync(external);
+    writeFileSync(join(external, "keep"), "unchanged");
+    symlinkSync(external, join(src, "elsewhere"));
+    const protect = (dir: string) => {
+      chmodSync(join(dir, "src"), 0o555);
+      chmodSync(dir, 0o555);
+    };
+    protect(src);
+    chmodSync(external, 0o555);
+    try {
+      const hash = await treeHash(src);
+      const destination = join(root, hash);
+      const results = await Promise.allSettled([
+        receiveBundle(root, hash, packBundle(src)),
+        receiveBundle(root, hash, packBundle(src)),
+      ]);
+      expect(results).toEqual(Array(2).fill({ status: "fulfilled", value: destination }));
+      await expect(receiveBundle(root, "0".repeat(64), packBundle(src))).rejects.toThrow(
+        /mismatch/,
+      );
+      expect(readdirSync(root)).toEqual([hash]);
+      for (const dir of [src, destination]) {
+        expect(statSync(dir).mode & 0o777).toBe(0o555);
+        expect(statSync(join(dir, "src")).mode & 0o777).toBe(0o555);
+      }
+      expect(statSync(external).mode & 0o777).toBe(0o555);
+      expect(readFileSync(join(external, "keep"), "utf8")).toBe("unchanged");
+    } finally {
+      chmodSync(external, 0o700);
+      const copies = existsSync(root) ? readdirSync(root).map((name) => join(root, name)) : [];
+      for (const dir of [src, ...copies]) {
+        chmodSync(dir, 0o700);
+        if (existsSync(join(dir, "src"))) chmodSync(join(dir, "src"), 0o700);
+      }
+    }
+  });
+
+  it("does not leave tar waiting for a locked Web stream", () => {
+    const root = join(tmp, "locked-cache");
+    const moduleUrl = new URL("../src/workspace/bundle.ts", import.meta.url).href;
+    // A leaked extractor keeps this isolated process alive past the timeout.
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import assert from "node:assert/strict";
+import { receiveBundle } from ${JSON.stringify(moduleUrl)};
+const body = new ReadableStream();
+const reader = body.getReader();
+await assert.rejects(receiveBundle(process.argv[1], "a".repeat(64), body), /locked/);
+reader.releaseLock();`,
+        root,
+      ],
+      { timeout: 5000 },
+    );
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("settles overlapping extractions without replacing a completed bundle or leaking staging", async () => {
+    const src = tree("overlap");
+    const hash = await treeHash(src);
+    const root = join(tmp, "overlap-cache");
+    const a = new PassThrough();
+    const b = new PassThrough();
+    const first = receiveBundle(root, hash, a);
+    const second = receiveBundle(root, hash, b);
+    await Promise.all([once(a, "resume"), once(b, "resume")]);
+    const archive = execFileSync("tar", ["-czf", "-", "-C", src, "."]);
+    a.end(archive);
+    const dest = await first;
+    const inode = statSync(dest).ino;
+    b.end(archive);
+    expect(await second).toBe(dest);
+    expect(statSync(dest).ino).toBe(inode);
+    expect(readdirSync(root)).toEqual([hash]);
+  });
+
+  it("preserves a destination replaced by a file during upload", async () => {
+    const src = tree("replaced");
+    const hash = await treeHash(src);
+    const root = join(tmp, "replaced-cache");
+    const body = new PassThrough();
+    const upload = receiveBundle(root, hash, body);
+    await once(body, "resume");
+    const dest = join(root, hash);
+    writeFileSync(dest, "unrelated");
+    body.end(execFileSync("tar", ["-czf", "-", "-C", src, "."]));
+    await expect(upload).rejects.toThrow(/real bundle directory/);
+    expect(readFileSync(dest, "utf8")).toBe("unrelated");
+    expect(readdirSync(root)).toEqual([hash]);
+  });
+
+  it("only cleans up the staging directory it created", async () => {
+    const root = join(tmp, "moved-staging");
+    const body = new PassThrough();
+    const upload = receiveBundle(root, "a".repeat(64), body);
+    await once(body, "resume");
+    const staging = join(root, readdirSync(root)[0] ?? "");
+    renameSync(staging, join(tmp, "moved"));
+    mkdirSync(staging);
+    const replacement = join(staging, "unrelated");
+    writeFileSync(replacement, "keep");
+    body.destroy(new Error("cancelled transfer"));
+    await expect(upload).rejects.toThrow(/cancelled transfer/);
+    expect(readFileSync(replacement, "utf8")).toBe("keep");
+  });
+
+  it("does not extract into a replacement staging directory", async () => {
+    const root = join(tmp, "staging-upload");
+    const source = tree("staging-source");
+    const bytes = await buffer(packBundle(source));
+    const body = new PassThrough();
+    const upload = receiveBundle(root, await treeHash(source), body);
+    await once(body, "resume");
+    const staging = join(root, readdirSync(root)[0] ?? "");
+    renameSync(staging, join(tmp, "original-stage"));
+    mkdirSync(staging);
+    const replacement = join(staging, "a.txt");
+    writeFileSync(replacement, "unrelated");
+    body.end(bytes);
+    await expect(upload).rejects.toThrow();
+    expect(readFileSync(replacement, "utf8")).toBe("unrelated");
+    expect(readdirSync(staging)).toEqual(["a.txt"]);
   });
 
   it("keeps distinct executable masks in separate caches without reusing an old owner-bit entry", async () => {
@@ -217,6 +419,11 @@ await receiveBundle(process.argv[1], process.argv[2], packBundle(process.argv[3]
     const dest = await receiveBundle(join(tmp, "bounded-cache"), hash, body, 32 * 1024);
     expect(await treeHash(dest)).toBe(hash);
     const root = join(tmp, "broken-upload");
+    const early = new PassThrough();
+    const receiving = receiveBundle(root, hash, early);
+    early.destroy(new Error("failed before extraction"));
+    await expect(receiving).rejects.toThrow(/failed before extraction/);
+    expect(readdirSync(root)).toEqual([]);
     const broken = Readable.from(
       (async function* () {
         yield gzipSync("fixture").subarray(0, 5);
@@ -321,9 +528,9 @@ describe("remote placement", () => {
     });
     const mirror = (id: string, node = "w1") => ({ id, node, lease: lease(id) }) as unknown as Run;
     const n = worker({ leases: [lease("a")] });
-    expect(
-      nodeLeases(n, [mirror("a"), mirror("b"), mirror("c", "w2")]).map((l) => l.runId),
-    ).toEqual(["a", "b"]);
+    expect(remoteAdmission(n, [mirror("a"), mirror("b"), mirror("c", "w2")])).toMatchObject({
+      leases: [{ runId: "a" }, { runId: "b" }],
+    });
   });
 
   it("joins reasons per node", () => {
@@ -418,9 +625,14 @@ it("does not explain away worker CPU use with an aged lease the worker never rep
       createdAt: new Date(Date.parse(n.resources.probedAt) - 3_600_000).toISOString(),
     },
   } as unknown as Run;
-  const leases = nodeLeases(n, [pending]);
+  const admission = remoteAdmission(n, [pending]);
+  if (typeof admission === "string") throw new Error(admission);
   expect(
-    allocate(spec({ resources: { gpus: 0, cpus: 2, memGB: 1 } }).resources, n.resources, leases).ok,
+    allocate(
+      spec({ resources: { gpus: 0, cpus: 2, memGB: 1 } }).resources,
+      n.resources,
+      admission.leases,
+    ).ok,
   ).toBe(false);
 });
 
@@ -451,7 +663,7 @@ it("enforces both limits in preflight and dispatch, charging unreported mirrors 
   const ctx = {
     node: r.node,
     resources: async () => r,
-    store: { queuedRuns: () => [] },
+    store: { queuedCount: () => 0 },
   } as unknown as RunContext;
   expect(await startCheck(ctx, verify, true, [])).toMatchObject({
     ok: true,
@@ -481,9 +693,9 @@ it("enforces both limits in preflight and dispatch, charging unreported mirrors 
     lease: { runId: "m", state: "active" },
   } as Run;
   const n = worker({ resources: r });
-  expect(remoteStartBlocker(n, [mirror])).toContain("inference concurrency (2/2");
+  expect(remoteAdmission(n, [mirror])).toContain("inference concurrency (2/2");
   n.leases = [mirror.lease as Lease];
-  expect(remoteStartBlocker(n, [mirror])).toBeNull();
+  expect(remoteAdmission(n, [mirror])).toHaveProperty("leases");
   delete r.admission.activeInferenceRuns;
   expect(inferenceSlots(r)).toBe(-1);
   delete r.admission.activeDockerRuns;
@@ -511,12 +723,12 @@ it("counts unreported preparation once, with explicit legacy and offline behavio
     mirror("cleanup", "failed"),
     mirror("other", "starting", "elsewhere"),
   ];
-  expect(remoteStartBlocker(n, others)).toBeNull();
-  expect(remoteStartBlocker(n, [...others, mirror("new")])).toContain("at most 2 start at once");
+  expect(remoteAdmission(n, others)).toHaveProperty("leases");
+  expect(remoteAdmission(n, [...others, mirror("new")])).toContain("at most 2 start at once");
   delete n.resources.admission;
-  expect(remoteStartBlocker(n, [...others, mirror("new")])).toBeNull();
+  expect(remoteAdmission(n, [...others, mirror("new")])).toHaveProperty("leases");
   n.resources.disk.freeGB = 2;
-  expect(remoteStartBlocker(n, [])).toContain("under 5 GB");
+  expect(remoteAdmission(n, [])).toContain("under 5 GB");
   n.online = false;
-  expect(remoteStartBlocker(n, [])).toBe("offline");
+  expect(remoteAdmission(n, [])).toBe("offline");
 });

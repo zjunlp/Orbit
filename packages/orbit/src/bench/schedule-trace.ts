@@ -17,7 +17,7 @@ import type { RunService } from "../runs/service.ts";
 import type { Store } from "../store/index.ts";
 import { attachAgentTiming } from "./agent-timing.ts";
 import { benchGroup } from "./consolidate.ts";
-import { attachHarborStages, enrichScheduleRun } from "./schedule-stages.ts";
+import { attachHarborStages, enrichScheduleRun, type ScheduleJob } from "./schedule-stages.ts";
 import { timelineRun } from "./timeline.ts";
 
 const ms = (time?: string | null) => (time == null ? undefined : Date.parse(time));
@@ -130,18 +130,20 @@ async function composeStart(
 
 interface Source {
   recordsRead?(): void;
-  store: Pick<Store, "getJob" | "trialsByRun">;
-  runs: Pick<RunService, "storeList" | "events"> & {
+  store: Pick<Store, "getJob" | "trialsByRun" | "listRuns">;
+  runs: Pick<RunService, "events"> & {
     dirs(id: string): { agent: string; output?: string; root?: string };
   };
 }
 
 // Keep full Run documents (including specs) in memory for only one page at a time.
-function* jobRuns(source: Source, id: string, remaining: number) {
+function* jobRuns(source: Source, groups: string[]) {
+  const group = groups.length === 1 ? groups[0] : groups;
+  let remaining = SCHEDULE_TRACE_LIMITS.runs;
   let before: RunCursor | undefined;
   for (;;) {
     const limit = Math.min(1024, remaining + 1);
-    const page = source.runs.storeList({ group: benchGroup(id), limit, before });
+    const page = source.store.listRuns({ group, limit, before });
     if (page.length > remaining)
       throw new UserError(
         `schedule trace exceeds ${SCHEDULE_TRACE_LIMITS.runs} runs; select fewer jobs`,
@@ -168,46 +170,48 @@ export async function scheduleTrace(
     trial?: string;
     running: boolean;
   }[] = [];
-  let scanned = 0;
   const rows: ScheduleRun[] = [];
   let startMs = Infinity;
   let endMs = 0;
+  const jobs = new Map<string, ScheduleJob>();
   for (const id of jobIds) {
     const job = source.store.getJob(id);
     if (!job) throw new NotFoundError(`bench job not found: ${id}`);
     startMs = Math.min(startMs, Date.parse(job.createdAt));
     endMs = Math.max(endMs, ms(job.endedAt) ?? snapshot);
-    const remaining = SCHEDULE_TRACE_LIMITS.runs - scanned;
-    for (const run of jobRuns(source, id, remaining)) {
-      scanned++;
-      if (toMs !== undefined && Date.parse(run.createdAt) >= toMs) continue;
-      const events = source.runs.events(run.id);
-      const trials = source.store.trialsByRun(run.id);
-      const row = traceRun(id, run, events, trials, snapshot);
-      if (fromMs !== undefined && (row.releasedMs ?? row.cancelledMs ?? snapshot) <= fromMs)
-        continue;
-      enrichScheduleRun(row, run, events, trials, job, snapshot);
-      rows.push(row);
-      const execution = row.spans.find((s) => s.kind === "solve" || s.kind === "run");
-      const harbor =
-        run.spec.backend === "process" && !!run.spec.tags.verification?.startsWith("runner:");
-      const compose = run.spec.composeProjects !== undefined && !run.remote;
-      if (execution && (run.transcript?.home || harbor || compose)) {
-        const disabled = run.spec.env?.SOLVER_TIMING === "0";
-        if (disabled) row.timingIssue = "Disabled";
-        evidence.push({
-          row,
-          execution,
-          compose,
-          home: disabled ? undefined : run.transcript?.home,
-          harbor,
-          trial: run.spec.tags.execution_trial ?? run.spec.tags.source_trial,
-          running: !run.endedAt,
-        });
-      }
-      startMs = Math.min(startMs, row.submittedMs);
-      endMs = Math.max(endMs, row.releasedMs ?? row.cancelledMs ?? snapshot);
+    const { benchmark, workload } = job.spec;
+    jobs.set(benchGroup(id), { id, spec: { benchmark, workload } });
+  }
+  for (const run of jobRuns(source, [...jobs.keys()])) {
+    const job = jobs.get(run.spec.group as string) as ScheduleJob;
+    if (toMs !== undefined && Date.parse(run.createdAt) >= toMs) continue;
+    if (fromMs !== undefined && run.lease?.releasedAt && Date.parse(run.lease.releasedAt) <= fromMs)
+      continue;
+    const events = source.runs.events(run.id);
+    const trials = source.store.trialsByRun(run.id);
+    const row = traceRun(job.id, run, events, trials, snapshot);
+    if (fromMs !== undefined && (row.releasedMs ?? row.cancelledMs ?? snapshot) <= fromMs) continue;
+    enrichScheduleRun(row, run, events, trials, job, snapshot);
+    rows.push(row);
+    const execution = row.spans.find((s) => s.kind === "solve" || s.kind === "run");
+    const harbor =
+      run.spec.backend === "process" && !!run.spec.tags.verification?.startsWith("runner:");
+    const compose = run.spec.composeProjects !== undefined && !run.remote;
+    if (execution && (run.transcript?.home || harbor || compose)) {
+      const disabled = run.spec.env?.SOLVER_TIMING === "0";
+      if (disabled) row.timingIssue = "Disabled";
+      evidence.push({
+        row,
+        execution,
+        compose,
+        home: disabled ? undefined : run.transcript?.home,
+        harbor,
+        trial: run.spec.tags.execution_trial ?? run.spec.tags.source_trial,
+        running: !run.endedAt,
+      });
     }
+    startMs = Math.min(startMs, row.submittedMs);
+    endMs = Math.max(endMs, row.releasedMs ?? row.cancelledMs ?? snapshot);
   }
   source.recordsRead?.();
   let total = 0;

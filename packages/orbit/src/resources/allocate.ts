@@ -1,6 +1,8 @@
 import type {
   DeviceAllocation,
   DeviceRequest,
+  Gpu,
+  GpuMemoryCapacity,
   Lease,
   NodeResources,
   ResourceRequest,
@@ -115,9 +117,8 @@ export function infeasible(
       return `role ${role.role} needs ${role.gpus} GPU(s)${constraints ? ` ${constraints}` : ""}, but this node has ${have}`;
     }
   }
-  const fitting = roles.length
-    ? r.gpus
-    : r.gpus.filter((g) => gpuMemFits(g, req) && (!req.gpuIds?.length || matchesId(g, req.gpuIds)));
+  const fitting =
+    roles.length || !req.gpus ? r.gpus : matchingCards({ ...req, role: "main" }, r.gpus);
   if (req.gpus > fitting.length) {
     return `needs ${req.gpus} GPU(s) but this node has ${fitting.length} matching`;
   }
@@ -181,42 +182,23 @@ export function allocate(req: ResourceRequest, r: NodeResources, leases: Lease[]
   if (!devices.ok) return devices;
   if (req.gpus === 0) return { ok: true, gpuIds: [] };
 
-  const leased = new Set(leases.flatMap((l) => l.gpuIds));
-  const free = r.gpus
-    .filter((g) =>
-      req.gpuReservationGB
-        ? gpuCapacity(g, leases).freeMiB >= Math.ceil(req.gpuReservationGB * 1024)
-        : !leased.has(g.uuid) && g.available && g.memoryReliable !== false,
-    )
-    .filter((g) => gpuMemFits(g, req))
-    .filter((g) => !req.gpuIds?.length || matchesId(g, req.gpuIds))
-    .sort((a, b) =>
-      req.gpuReservationGB
-        ? gpuCapacity(a, leases).freeMiB - gpuCapacity(b, leases).freeMiB || a.index - b.index
-        : a.memUsedMiB - b.memUsedMiB || a.index - b.index,
-    );
+  const live = gpuAvailability(leases);
+  const role = { ...req, role: "main" };
+  const free = gpuCandidates([role], r.gpus, live)[0] ?? [];
   if (free.length < req.gpus) {
     if (req.gpuReservationGB)
       return {
         ok: false,
-        reason: sharedGpuReason(
-          "main",
-          req.gpus,
-          req.gpuReservationGB,
-          r.gpus.filter(
-            (g) => gpuMemFits(g, req) && (!req.gpuIds?.length || matchesId(g, req.gpuIds)),
-          ),
-          leases,
-        ),
+        reason: sharedGpuReason(role, r.gpus, live),
       };
     const external = r.gpus.filter(
-      (g) => !leased.has(g.uuid) && !g.available && g.memoryReliable !== false,
+      (g) => !live.held.has(g.uuid) && !g.available && g.memoryReliable !== false,
     ).length;
     const unknown = r.gpus.filter((g) => g.memoryReliable === false).length;
     const why = `${external > 0 ? `, ${external} busy outside Orbit` : ""}${unknown > 0 ? `, ${unknown} memory measurement unavailable` : ""}`;
     return { ok: false, reason: `waiting for GPUs (${free.length}/${req.gpus} free${why})` };
   }
-  return { ok: true, gpuIds: free.slice(0, req.gpus).map((g) => g.uuid) };
+  return { ok: true, gpuIds: free.slice(0, req.gpus) };
 }
 
 function deviceTotals(requests: DeviceRequest[]): DeviceRequest[] {
@@ -232,6 +214,7 @@ function allocateDevices(
   leases: Lease[],
   reserved: DeviceAllocation[] = [],
 ): { ok: true; devices: DeviceAllocation[] } | { ok: false; reason: string } {
+  if (!requests.length) return { ok: true, devices: [] };
   const active = leases.filter((l) => l.state === "active");
   const held = active.flatMap((l) => l.roles.flatMap((role) => role.devices ?? []));
   const out: DeviceAllocation[] = [];
@@ -315,45 +298,66 @@ export function gpuCapabilityWarnings(roles: RoleRequest[]): string[] {
   });
 }
 
+/** Each allocation owns its view. Never carry measurements or lease decisions into another request. */
+function gpuAvailability(leases: Lease[]) {
+  const held = new Set<string>();
+  for (const lease of leases) {
+    if (lease.state !== "active") continue;
+    for (const id of lease.gpuIds) held.add(id);
+  }
+  const memory = new Map<Gpu, GpuMemoryCapacity>();
+  function capacity(card: Gpu) {
+    let value = memory.get(card);
+    if (!value) {
+      value = gpuCapacity(card, leases);
+      memory.set(card, value);
+    }
+    return value;
+  }
+  return { held, capacity };
+}
+
+function matchingCards(role: RoleRequest, cards: Gpu[]) {
+  const { models } = gpuFeatures(role);
+  return cards.filter(
+    (g) =>
+      gpuMemFits(g, role) &&
+      (!role.gpuIds?.length || matchesId(g, role.gpuIds)) &&
+      models.every((name) => g.name.toLowerCase().includes(name)) &&
+      modelMatches(g.name, role.gpuModels),
+  );
+}
+
 function sharedGpuReason(
-  role: string,
-  needed: number,
-  reservation: number,
-  cards: NodeResources["gpus"],
-  leases: Lease[],
+  role: RoleRequest,
+  cards: Gpu[],
+  live: ReturnType<typeof gpuAvailability>,
 ): string {
-  const details = cards.map((g) => {
-    const capacity = gpuCapacity(g, leases);
+  const details = matchingCards(role, cards).map((g) => {
+    const capacity = live.capacity(g);
     return `gpu${g.index}: ${!g.memoryReliable ? "memory measurement unavailable" : capacity.exclusive.length ? "exclusive lease" : `${(capacity.freeMiB / 1024).toFixed(1)} GiB schedulable`}`;
   });
-  return `waiting for GPU memory (role ${role}: ${needed} card(s) × ${reservation} GiB reserved${details.length ? `; ${details.join("; ")}` : "; no matching cards"})`;
+  return `waiting for GPU memory (role ${role.role}: ${role.gpus} card(s) × ${role.gpuReservationGB} GiB reserved${details.length ? `; ${details.join("; ")}` : "; no matching cards"})`;
 }
 
 function gpuCandidates(
   roles: RoleRequest[],
-  cards: NodeResources["gpus"],
-  leases?: Lease[],
+  cards: Gpu[],
+  live?: ReturnType<typeof gpuAvailability>,
 ): string[][] {
   return roles.map((role) => {
-    const { models } = gpuFeatures(role);
-    const held = new Set(
-      (leases ?? []).filter((lease) => lease.state === "active").flatMap((lease) => lease.gpuIds),
-    );
-    return cards
+    if (!role.gpus) return [];
+    return matchingCards(role, cards)
       .filter(
         (g) =>
-          !leases ||
+          !live ||
           (role.gpuReservationGB
-            ? gpuCapacity(g, leases).freeMiB >= Math.ceil(role.gpuReservationGB * 1024)
-            : !held.has(g.uuid) && g.available && g.memoryReliable !== false),
+            ? live.capacity(g).freeMiB >= Math.ceil(role.gpuReservationGB * 1024)
+            : !live.held.has(g.uuid) && g.available && g.memoryReliable !== false),
       )
-      .filter((g) => gpuMemFits(g, role))
-      .filter((g) => !role.gpuIds?.length || matchesId(g, role.gpuIds))
-      .filter((g) => models.every((name) => g.name.toLowerCase().includes(name)))
-      .filter((g) => modelMatches(g.name, role.gpuModels))
       .sort((a, b) =>
-        role.gpuReservationGB && leases
-          ? gpuCapacity(a, leases).freeMiB - gpuCapacity(b, leases).freeMiB || a.index - b.index
+        role.gpuReservationGB && live
+          ? live.capacity(a).freeMiB - live.capacity(b).freeMiB || a.index - b.index
           : a.memUsedMiB - b.memUsedMiB || a.index - b.index,
       )
       .map((g) => g.uuid);
@@ -440,28 +444,13 @@ export function allocateRoles(
   )
     return waiting(whole.reason);
 
-  const candidates = gpuCandidates(roles, r.gpus, leases);
+  const live = gpuAvailability(leases);
+  const candidates = gpuCandidates(roles, r.gpus, live);
   const shortage = (i: number, free: number) => {
     const role = roles[i] as RoleRequest;
     const { models } = gpuFeatures(role);
-    if (role.gpuReservationGB)
-      return waiting(
-        sharedGpuReason(
-          role.role,
-          role.gpus,
-          role.gpuReservationGB,
-          r.gpus.filter(
-            (g) =>
-              gpuMemFits(g, role) &&
-              (!role.gpuIds?.length || matchesId(g, role.gpuIds)) &&
-              models.every((name) => g.name.toLowerCase().includes(name)) &&
-              modelMatches(g.name, role.gpuModels),
-          ),
-          leases,
-        ),
-      );
-    const matching = new Set(gpuCandidates([role], r.gpus)[0]);
-    const unknown = r.gpus.filter((g) => matching.has(g.uuid) && g.memoryReliable === false).length;
+    if (role.gpuReservationGB) return waiting(sharedGpuReason(role, r.gpus, live));
+    const unknown = matchingCards(role, r.gpus).filter((g) => g.memoryReliable === false).length;
     return waiting(
       `waiting for GPUs (role ${role.role}: ${models.length ? `needs ${models.join(", ")}, ` : ""}${role.gpuModels?.length ? `one of ${role.gpuModels.join(" / ")}, ` : ""}${free}/${role.gpus} matching cards free${unknown ? `; ${unknown} memory measurement unavailable` : ""})`,
     );
@@ -505,6 +494,8 @@ export function hostProtection(
   starting = r.admission?.starting ?? 0,
   maxStarting = r.admission?.maxStarting ?? Number.POSITIVE_INFINITY,
 ): string | null {
+  if (r.disk.freeInodes === 0)
+    return "host protection: the data disk has no free inodes for new files";
   if (r.disk.totalGB > 0 && r.disk.freeGB < MIN_FREE_DISK_GB)
     return `host protection: the data disk has ${r.disk.freeGB} GB free (under ${MIN_FREE_DISK_GB} GB)`;
   if (starting >= maxStarting)

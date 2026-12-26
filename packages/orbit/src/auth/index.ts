@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { z } from "zod";
 import {
   type AuthProfile,
   AuthProfileInput,
@@ -6,14 +6,12 @@ import {
   AuthProfile as AuthProfileSchema,
 } from "../contracts/index.ts";
 import { nowIso } from "../lib/ids.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
+import { PrivateRegistry, readRegistry, writePrivateJson } from "../lib/private-json.ts";
 import { maskSecret } from "../lib/redact.ts";
 
 /** A profile with its secret. Only the daemon holds these. */
-export interface AuthEntry {
-  profile: AuthProfile;
-  secret: string;
-}
+const storedProfile = z.object({ profile: AuthProfileSchema, secret: z.string().min(1) });
+export type AuthEntry = z.infer<typeof storedProfile>;
 
 interface AuthFile {
   version: 1;
@@ -75,22 +73,11 @@ function hintFor(input: { harness: string; kind: string; secret: string }): stri
  * Credential profiles in one 0600 JSON file. The daemon is the only writer; public views never
  * include secrets.
  */
-export class AuthStore {
-  private readonly file: string;
-
-  constructor(file: string) {
-    this.file = file;
-  }
-
+export class AuthStore extends PrivateRegistry {
   private read(): AuthFile {
-    if (!existsSync(this.file)) return { version: 1, profiles: [] };
-    const raw = JSON.parse(readFileSync(this.file, "utf8")) as AuthFile;
     return {
       version: 1,
-      profiles: (raw.profiles ?? []).map((e) => ({
-        profile: AuthProfileSchema.parse(e.profile),
-        secret: e.secret,
-      })),
+      profiles: readRegistry(this.file, "profiles", storedProfile.parse),
     };
   }
 

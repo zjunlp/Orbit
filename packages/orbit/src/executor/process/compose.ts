@@ -4,7 +4,7 @@
 // requests bound to the run's lease. It also checks that the declared limits fit the lease.
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { LABEL_HOME, LABEL_PARENT } from "../layout.ts";
+import { LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "../layout.ts";
 
 /** Compose options before the subcommand that take a value. */
 const VALUE = new Set([
@@ -202,7 +202,7 @@ export function composeOverride(model: unknown, lease: ComposeLease): ComposeOve
     // Services of one environment share its cards, like compose itself (the lease counts their max).
     const ids = lease.gpuIds.slice(0, gpus);
     uses.push({ name, cpus, memGB, gpus, ...(ids.length ? { gpuIds: ids } : {}) });
-    const parts = [`"labels": ${JSON.stringify(labels)}`];
+    const parts = [`"labels": ${JSON.stringify({ ...labels, [LABEL_RUN]: "" })}`];
     if (count === 0) {
       // Like Orbit's own containers: no lease, no GPU through a default NVIDIA runtime.
       parts.push(`"environment": ${JSON.stringify({ NVIDIA_VISIBLE_DEVICES: "void" })}`);

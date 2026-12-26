@@ -1,15 +1,22 @@
-import {
-  appendFileSync,
-  existsSync,
-  readFileSync,
-  statSync,
-  truncateSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { checkedRecordDirectory } from "../../config/paths.ts";
 import type { Run } from "../../contracts/index.ts";
+import { RegistryError } from "../../lib/private-json.ts";
+import type { Redactor } from "../../lib/redact.ts";
+import { readPrivateRecord, readRegular, writePrivateFile } from "../../lib/safe-fs.ts";
 import { safeJoin } from "../../records/index.ts";
-import { DOCKER_RETRY_MS, LOG_DRAIN_TIMEOUT_MS, outcome, sleep } from "../control.ts";
+import {
+  appendRunLog,
+  type Control,
+  DOCKER_RETRY_MS,
+  drainLogs,
+  outcome,
+  sleep,
+  stopLogFollowers,
+  trackCreation,
+  trackLogs,
+} from "../control.ts";
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
 import { containerCgroups, startUsage, stopUsage } from "../sampling.ts";
@@ -44,6 +51,7 @@ export async function watch(
   containerId: string,
   recovered: boolean,
 ): Promise<void> {
+  const ctl = ctx.control(id);
   const dispose = startUsage(ctx, id, async () => ({
     cgroups: await containerCgroups(ctx, [
       containerId,
@@ -52,20 +60,52 @@ export async function watch(
     group: null,
     gpus: (ctx.mustGet(id).lease?.gpuIds.length ?? 0) > 0,
   }));
-  return watchContainer(ctx, id, containerId, recovered).finally(dispose);
+  try {
+    await watchContainer(ctx, ctl, id, containerId, recovered);
+  } finally {
+    dispose?.();
+    await stopLogFollowers(ctl);
+  }
 }
 
-async function watchContainer(ctx: Context, id: string, containerId: string, recovered: boolean) {
-  const ctl = ctx.control(id);
+async function watchContainer(
+  ctx: Context,
+  ctl: Control,
+  id: string,
+  containerId: string,
+  recovered: boolean,
+) {
   const dirs = ctx.dirs(id);
+  // Keep the existing evidence intact until we can safely replay the container's output.
+  let redactor: Redactor;
+  let reported = false;
+  for (;;) {
+    checkWatching(ctx);
+    try {
+      redactor = ctx.redactor(ctx.mustGet(id));
+      break;
+    } catch (error) {
+      if (!(error instanceof RegistryError)) throw error;
+      if (!reported)
+        ctx.store.addEvent(id, "log", "waiting for credential redaction before log collection");
+      reported = true;
+      await sleep(DOCKER_RETRY_MS);
+    }
+  }
   // The container log follows the build output and Orbit's own lines; a reattach after a restart
   // re-reads the container log from its start, so it replaces only the part after that offset.
   const offsetFile = join(dirs.root, "log-offset");
-  if (!recovered) writeFileSync(offsetFile, String(fileSize(dirs.log)));
-  else truncateSync(dirs.log, Math.min(readOffset(offsetFile), fileSize(dirs.log)));
-  const logs = docker.followLogs(containerId, dirs.log, ctx.redactor(ctx.mustGet(id)));
-  ctl.logs = logs.proc;
-  const drained = logs.done.then(() => true);
+  checkedRecordDirectory(ctx.paths, "runs", id);
+  if (!recovered) writePrivateFile(offsetFile, String(fileSize(dirs.log)));
+  const logs = trackLogs(
+    ctl,
+    docker.followLogs(
+      containerId,
+      dirs.log,
+      redactor,
+      recovered ? readOffset(offsetFile) : undefined,
+    ),
+  );
   let run = ctx.mustGet(id);
   const spec = run.spec;
   let exitCode = run.exitCode;
@@ -89,9 +129,9 @@ async function watchContainer(ctx: Context, id: string, containerId: string, rec
   }
   ctx.disarmTimeout(id);
   const preCollected = join(phaseStateDir(ctx, id), "solve-collected");
-  const setupTimeout = join(dirs.root, AGENT_SETUP_TIMEOUT);
-  const setupTimedOut = existsSync(setupTimeout);
-  if (setupTimedOut) ctl.fail ??= readFileSync(setupTimeout, "utf8");
+  const setupTimeout = readRegular(join(dirs.root, AGENT_SETUP_TIMEOUT), 4096);
+  const setupTimedOut = Boolean(setupTimeout);
+  if (setupTimeout) ctl.fail ??= setupTimeout;
   const checkpointFailure = Boolean(
     spec.checkpoint && (exitCode !== 0 || setupTimedOut) && ctl.cancel !== "cancel",
   );
@@ -117,7 +157,9 @@ async function watchContainer(ctx: Context, id: string, containerId: string, rec
             ? Math.max(0, Date.now() - Date.parse(startedAt)) / 60_000
             : 0;
           await docker.stopContainer(containerId);
-          await ctx.captureCheckpoint(id, containerId, executionMin);
+          checkWatching(ctx);
+          await trackCreation(ctl, ctx.captureCheckpoint(id, containerId, executionMin));
+          checkWatching(ctx);
           if (spec.after)
             skipAfter(ctx, id, "solve interrupted; checkpoint attempted before verification");
         }
@@ -206,7 +248,7 @@ async function watchContainer(ctx: Context, id: string, containerId: string, rec
         60_000 + spec.services.reduce((n, s) => n + 60_000 + s.collect.length * 600_000, 0),
       run: async () => {
         await docker.stopContainer(containerId);
-        await stopServices(ctx, id);
+        await stopServices(ctx, id, redactor);
         const st = await docker.inspectContainer(containerId);
         if (st?.running) throw new PhaseFailure("main container did not stop");
       },
@@ -215,17 +257,20 @@ async function watchContainer(ctx: Context, id: string, containerId: string, rec
   checkWatching(ctx);
   ctx.disarmTimeout(id);
   // Evidence first: let the log follower reach EOF before the container is removed.
-  const complete = await Promise.race([drained, sleep(LOG_DRAIN_TIMEOUT_MS).then(() => false)]);
+  const complete = await drainLogs(logs);
+  checkWatching(ctx);
   if (!complete) {
-    logs.proc.kill();
-    appendFileSync(dirs.log, "\n[orbit] log collection timed out; log may be truncated\n");
-    ctx.store.addEvent(id, "log", "log collection timed out; log may be truncated");
+    ctx.store.addEvent(id, "log", "log collection incomplete; output may be truncated");
+    appendRunLog(ctx, id, "\n[orbit] log collection incomplete; output may be truncated\n");
   }
   // The after phase wrote its output to a file; it follows the container log, not inside it.
   const afterLog = join(dirs.orbit, "phases", "after.log");
   if (ctx.mustGet(id).spec.after && existsSync(afterLog)) {
-    appendFileSync(dirs.log, "\n[orbit] after phase output:\n");
-    appendFileSync(dirs.log, ctx.redactor(ctx.mustGet(id)).apply(readFileSync(afterLog, "utf8")));
+    appendRunLog(
+      ctx,
+      id,
+      `\n[orbit] after phase output:\n${redactor.apply(readFileSync(afterLog, "utf8"))}`,
+    );
   }
   const st = await docker.inspectContainer(containerId).catch(() => null);
   run = ctx.mustGet(id);
@@ -248,6 +293,7 @@ export async function waitStopped(ctx: Context, containerId: string): Promise<nu
     checkWatching(ctx);
     const st = await docker.inspectContainer(containerId).catch(() => undefined);
     if (st === null) break;
+    if (st?.status === "created") throw new Error("Docker container never started");
     if (st && !st.running) {
       exitCode = st.exitCode;
       break;
@@ -278,11 +324,11 @@ export async function collect(ctx: Context, run: Run, containerId: string): Prom
   if (missing.length) throw new PhaseFailure(missing.join("; "));
 }
 
-export const fileSize = (f: string) => (existsSync(f) ? statSync(f).size : 0);
+export const fileSize = (f: string) => lstatSync(f, { throwIfNoEntry: false })?.size ?? 0;
 
 export function readOffset(f: string): number {
   try {
-    const n = Number.parseInt(readFileSync(f, "utf8"), 10);
+    const n = Number.parseInt(readPrivateRecord(f), 10);
     return Number.isFinite(n) && n >= 0 ? n : 0;
   } catch {
     return 0;

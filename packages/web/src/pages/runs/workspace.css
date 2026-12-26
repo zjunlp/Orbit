@@ -6,8 +6,82 @@
 .runs-controls .filters {
   flex: 1 1 460px;
 }
+.folders .folder {
+  flex-shrink: 0;
+}
+.folder-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.folder-search .row {
+  flex: 1;
+  justify-content: space-between;
+  white-space: nowrap;
+}
+.folder-search input {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.runs-folders .input {
+  max-width: 100%;
+}
 .runs-controls .fchip {
   padding-inline: 9px;
+}
+.runs-controls .read-status:not(.is-quiet) {
+  width: 100%;
+}
+.runs-controls .read-status.is-quiet {
+  margin-left: auto;
+}
+@media (max-width: 1350px) {
+  .runs-controls .filters {
+    gap: 2px;
+  }
+  .runs-controls .fchip {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 700px) {
+  .runs-controls .filters {
+    order: 1;
+    flex-wrap: wrap;
+  }
+}
+.runs-warning {
+  display: grid;
+  gap: 8px;
+  max-height: 22vh;
+  overflow: auto;
+}
+.runs-table .row-pager {
+  border-bottom: none;
+  padding: 0;
+}
+/* Let the filters scroll away before they squeeze the selection bar out of reach. */
+.main:has(> .runs-body) {
+  overflow-y: auto;
+}
+.main > .runs-body {
+  min-height: min(70dvh, 240px);
+}
+.runs-body .selbar[hidden] {
+  display: none;
+}
+.runs-body .cancel-error {
+  flex-basis: 100%;
+  color: var(--st-failed);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+  max-height: 14vh;
+  overflow: auto;
+}
+body:has(.runs-body .selbar:not([hidden])) .toast {
+  bottom: auto;
+  top: 16px;
 }
 .runs-body .runs-table tr.cursor:not(.sel) td:first-child {
   box-shadow: inset 2px 0 var(--border-strong);
@@ -45,6 +119,11 @@
 .runs-heading .page-header .search {
   flex: 1 1 232px;
   max-width: 320px;
+}
+@media (max-width: 700px) {
+  .runs-heading .page-header .search {
+    max-width: none;
+  }
 }
 .runs-table .group-row .row > svg {
   flex: none;

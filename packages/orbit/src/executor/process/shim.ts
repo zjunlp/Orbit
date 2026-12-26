@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { currentProcess, isRunning, type ProcessRef, waitProcessLock } from "../../lib/lock.ts";
-import { AGENT_HOME, containerPath, LABEL_HOME, LABEL_PARENT } from "../layout.ts";
+import { AGENT_HOME, containerPath, LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "../layout.ts";
 import {
   type ComposeCall,
   composeCall,
@@ -191,6 +191,8 @@ export function rewriteDockerArgs(
     `${LABEL_PARENT}=${cfg.runId}`,
     "--label",
     `${LABEL_HOME}=${cfg.homeLabel}`,
+    "--label",
+    `${LABEL_RUN}=`,
   ];
   const agentHome: string[] = [];
   if (cfg.auth) {
@@ -220,6 +222,8 @@ function liveProjects(cfg: ShimConfig): Set<string> {
       "-a",
       "--filter",
       `label=${LABEL_PARENT}=${cfg.runId}`,
+      "--filter",
+      `label=${LABEL_HOME}=${cfg.homeLabel}`,
       "--format",
       '{{.Label "com.docker.compose.project"}}',
     ],

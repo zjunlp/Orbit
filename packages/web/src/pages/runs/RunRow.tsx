@@ -6,11 +6,11 @@ import {
   dateTime,
   duration,
   harnessLabel,
+  isActive,
   runDuration,
   runPath,
   runTitle,
 } from "../../lib/format.ts";
-import { navigate, onLinkClick } from "../../lib/router.ts";
 
 function Resources({ run }: { run: Run }) {
   const r = run.spec.resources;
@@ -64,13 +64,45 @@ export function CodeCell({ run }: { run: Run }) {
   );
 }
 
+function QueueReason({ run, inGroup }: { run: Run; inGroup: boolean }) {
+  if (!run.reason || run.stopRequested === "cancel") return null;
+  const href = `/resources?queue=${encodeURIComponent(run.id)}${run.remote ? `&node=${encodeURIComponent(run.node)}` : ""}`;
+  return (
+    <div
+      className="queue-reason"
+      style={{ paddingLeft: inGroup ? 18 : 0 }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {run.reason.length > 80 ? (
+        <details>
+          <summary title={run.reason}>{run.reason}</summary>
+          <Link href={href}>See resources →</Link>
+        </details>
+      ) : (
+        <Link href={href}>{run.reason} →</Link>
+      )}
+    </div>
+  );
+}
+
+export function rowCursor(onCursor: () => void) {
+  return {
+    tabIndex: -1,
+    onFocus: onCursor,
+    onMouseMove: () => {
+      if (!document.activeElement?.matches(".runs-table :focus-visible")) onCursor();
+    },
+  };
+}
+
 export function RunRow(props: {
   run: Run;
   inGroup: boolean;
   cursor: boolean;
   selected: boolean;
-  onSelect: () => void;
-  onHover: () => void;
+  onSelect?: () => void;
+  onCursor: () => void;
+  onOpen: () => void;
   now: number;
 }) {
   const { run, inGroup } = props;
@@ -78,12 +110,13 @@ export function RunRow(props: {
     .filter(Boolean)
     .join(" ");
   return (
-    <tr className={cls} onClick={() => navigate(runPath(run.id))} onMouseMove={props.onHover}>
+    <tr className={cls} onClick={props.onOpen} {...rowCursor(props.onCursor)}>
       <td onClick={(e) => e.stopPropagation()}>
         <input
           type="checkbox"
           className="check"
           aria-label={`Select ${runTitle(run)}`}
+          disabled={!props.onSelect}
           checked={props.selected}
           onChange={props.onSelect}
         />
@@ -99,7 +132,17 @@ export function RunRow(props: {
             title={runTitle(run)}
             onClick={(e) => {
               e.stopPropagation();
-              onLinkClick(e);
+              if (
+                e.defaultPrevented ||
+                e.button !== 0 ||
+                e.metaKey ||
+                e.ctrlKey ||
+                e.shiftKey ||
+                e.altKey
+              )
+                return;
+              e.preventDefault();
+              props.onOpen();
             }}
           >
             {runTitle(run)}
@@ -107,6 +150,9 @@ export function RunRow(props: {
           <span className="faint mono ellipsis" style={{ fontSize: 11 }}>
             {run.id}
           </span>
+          {isActive(run.state) && run.stopRequested === "cancel" && (
+            <span className="chip warn">Cancel requested</span>
+          )}
           {run.cleanup === "failed" && (
             <span className="chip bad">
               {run.remote ? "cleanup unconfirmed" : "cleanup failed"}
@@ -123,25 +169,7 @@ export function RunRow(props: {
             </span>
           )}
         </div>
-        {run.state === "queued" && run.reason && (
-          <Link
-            className="queue-reason"
-            href={`/resources?queue=${encodeURIComponent(run.id)}${run.remote ? `&node=${encodeURIComponent(run.node)}` : ""}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onLinkClick(e);
-            }}
-            style={{
-              fontSize: 11,
-              paddingLeft: inGroup ? 18 : 0,
-              lineHeight: 1.2,
-              marginTop: 2,
-              marginBottom: 4,
-            }}
-          >
-            {run.reason} →
-          </Link>
-        )}
+        {run.state === "queued" && <QueueReason run={run} inGroup={inGroup} />}
       </td>
       <td>
         <Params params={run.spec.params} />

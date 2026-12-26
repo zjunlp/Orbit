@@ -14,20 +14,29 @@ memory and GPU resources. Compare reports and inspect trajectories in the CLI or
 Use Linux, Node.js 24.18+ (24.x), Git and Docker usable without sudo. GPU runs also need NVIDIA
 drivers and the NVIDIA Container Toolkit or CDI. No source checkout is needed.
 
+The default home is `~/.orbit`.
+v0.3.0 stores large files there too. New installations from the current source use `~/.orbit/data`.
+To use a separate disk, set `ORBIT_DATA` to a dedicated absolute path in the shell that
+starts Orbit, or [save the directory before first launch](https://zjunlp.github.io/Orbit/guide/?lang=en#install-data).
+Keep the original path for existing histories. Changing the setting does not move files.
+
+To review paths before first launch, run `npx -y @zjunlp/orbit config`.
+
+Open the local Web UI. Orbit starts the daemon automatically.
+
 ```bash
-npx -y @zjunlp/orbit config
-npx -y @zjunlp/orbit doctor
+npx -y @zjunlp/orbit web --open
 ```
 
-Install the CLI permanently with `npm install -g @zjunlp/orbit`, then use `orbit` instead of
-`npx -y @zjunlp/orbit`. The daemon starts automatically on the first command that needs it.
+If no browser opens, use the printed login URL on the Orbit host. Keep it private.
+For [SSH access](https://zjunlp.github.io/Orbit/guide/?lang=en#workspace-open), forward the
+port in that URL. If startup fails, run `npx -y @zjunlp/orbit doctor` to check the environment.
 
-`orbit config` shows storage paths without starting the daemon. Add `--json` for scripts.
-New installations keep state in `~/.orbit` and large files in `~/.orbit/data`.
-To use a separate disk, run `orbit config data /absolute/path/to/orbit-data` before your
-first evaluation. Changing this setting does not move files. Run `orbit daemon --stop`
-after changing the path or before upgrading. The next command that needs the daemon
-restarts it. See [local data and upgrades](https://github.com/zjunlp/Orbit/blob/main/docs/guides/local-data.md).
+For a permanent installation, run `npm install -g @zjunlp/orbit`. Use `orbit config data`
+to print the data path. Builds from this checkout also support `orbit config --json`.
+Before [upgrading](https://zjunlp.github.io/Orbit/guide/?lang=en#install-upgrade) or
+[uninstalling](https://zjunlp.github.io/Orbit/guide/?lang=en#install-uninstall), wait for jobs
+and cleanup to finish, then stop the daemon with `orbit daemon --stop`.
 
 Python users can install from PyPI with `python -m pip install zjunlp-orbit` or
 `uv tool install zjunlp-orbit`. Both supply Node automatically and require Python 3.10+.
@@ -56,11 +65,15 @@ other nine definitions await real runs. Native session conversion to ATIF suppor
 See the [full support table](https://github.com/zjunlp/Orbit#agent-integration) for scope and setup.
 
 With the CLI installed, try a CPU benchmark using Python 3 and the `python:3.12-slim` Docker image.
-Use a new directory and an unused name. Review the generated definition and follow the printed commands
-to register and calibrate it. The tutorial uses empty and reference answers.
+Use a new directory and an unused name. Run this block once to create, register and calibrate
+the sample benchmark with empty and reference answers. Registration checks the generated
+definition. You can skip the separate `--check` preview for this unmodified example.
 
 ```bash
-orbit bench init demo "$HOME/orbit-demo"
+orbit bench init demo "$HOME/orbit-demo" &&
+orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only &&
+orbit bench coverage demo &&
+orbit bench calibrate demo --sample 1
 ```
 
 Orbit 0.3 includes the official Harbor runtime integration, native benchmark adapters and
@@ -74,6 +87,16 @@ in a Python 3.11+ environment after installing the CLI.
 ```bash
 python -m pip install "$(orbit sdk-path)"
 ```
+
+For offline installs, put wheels for the build requirements in `[build-system].requires`
+of `$(orbit sdk-path)/pyproject.toml` and their dependencies in `WHEELHOUSE`.
+
+```bash
+python -m pip install --no-index --find-links "$WHEELHOUSE" "$(orbit sdk-path)"
+```
+
+If pip cannot write build metadata, copy the SDK directory printed by `orbit sdk-path`
+to a writable location and install from that copy.
 
 Call the SDK directly or use the [HarnessGrad and FlashRSI plugins](https://github.com/zjunlp/Orbit/tree/main/integrations/rsi)
 with compatible framework hooks. Your framework chooses what to change. Orbit runs the evaluation,

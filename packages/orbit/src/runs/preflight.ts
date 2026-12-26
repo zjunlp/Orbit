@@ -1,5 +1,6 @@
-import { accessSync, constants, existsSync, lstatSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
+import { dataDirectoryIssue, dataWriteTarget } from "../config/paths.ts";
 import {
   type AgentDefinition,
   type DoctorCheck,
@@ -13,25 +14,26 @@ import {
   roleRequests,
 } from "../contracts/index.ts";
 import * as docker from "../executor/docker.ts";
+import { StorageUnavailable } from "../lib/errors.ts";
 import { allocateRoles, gpuCapabilityWarnings, infeasible } from "../resources/allocate.ts";
-import { diskCheck, lowFreeGB } from "../resources/disk.ts";
+import { diskCheck, lowFreeGB, requireStateDisk, stateDiskCheck } from "../resources/disk.ts";
 import { queueReservation } from "../resources/queue.ts";
+import { inspectSnapshot } from "../workspace/snapshot.ts";
 import type { RunContext } from "./context.ts";
 import {
   guardedAllocation,
   joinReasons,
   MANUAL_REASON,
-  nodeLeases,
   placementBlocker,
   placementSpec,
   type RemoteNode,
+  remoteAdmission,
   remoteBlocker,
-  remoteStartBlocker,
   splitBlocker,
   startBlocker,
   targetBlocker,
 } from "./placement.ts";
-import { mirrors, refusal, remoteNodes } from "./remote.ts";
+import { refusal, remoteNodes } from "./remote.ts";
 import { reservation } from "./reservation.ts";
 
 type Context = RunContext;
@@ -43,14 +45,26 @@ export function hostNetworkError(spec: Pick<RunSpec, "network" | "services">): s
   return null;
 }
 
+function localPathStat(path: string) {
+  if (!isAbsolute(path)) return;
+  try {
+    return statSync(path);
+  } catch {
+    return;
+  }
+}
+
 export function specError(ctx: Context, spec: RunSpec): string | null {
   if (spec.project && !isAbsolute(spec.project)) return "project must be an absolute path";
   if (spec.project && !statSync(spec.project, { throwIfNoEntry: false })?.isDirectory())
     return `project not found: ${spec.project}`;
   if (spec.backend === "process") {
     if (!ctx.deps.shim) return "process runs are not available in this daemon";
-    if (spec.cwd && (!isAbsolute(spec.cwd) || !existsSync(spec.cwd)))
-      return `cwd not found: ${spec.cwd}`;
+    if (spec.cwd !== undefined) {
+      const cwd = localPathStat(spec.cwd);
+      if (!cwd) return `cwd not found: ${spec.cwd || "(empty path)"}`;
+      if (!cwd.isDirectory()) return `cwd must be a directory: ${spec.cwd}`;
+    }
     if (spec.mounts.length > 0 || spec.collect.length > 0 || spec.workdir || spec.mkdirs.length)
       return "mounts, collect, mkdirs and workdir apply to docker runs only";
   }
@@ -70,13 +84,22 @@ export function specError(ctx: Context, spec: RunSpec): string | null {
     const df = isAbsolute(spec.dockerfile)
       ? spec.dockerfile
       : resolve(spec.project ?? "/", spec.dockerfile);
-    if (!existsSync(df)) return `dockerfile not found: ${df}`;
+    const file = localPathStat(df);
+    if (!file) return `dockerfile not found: ${df}`;
+    if (!file.isFile()) return `dockerfile must be a regular file: ${df}`;
     spec.dockerfile = df;
   }
   for (const s of spec.services) {
-    for (const p of [s.dockerfile, s.context])
-      if (p && (!isAbsolute(p) || !existsSync(p)))
-        return `service ${s.name}: ${p} not found (absolute paths only)`;
+    for (const field of ["dockerfile", "context"] as const) {
+      const path = s[field];
+      if (!path) continue;
+      const stat = localPathStat(path);
+      if (!stat) return `service ${s.name}: ${path} not found (absolute paths only)`;
+      if (field === "dockerfile" && !stat.isFile())
+        return `service ${s.name}: dockerfile must be a regular file: ${path}`;
+      if (field === "context" && s.dockerfile && !stat.isDirectory())
+        return `service ${s.name}: context must be a directory: ${path}`;
+    }
   }
   if (spec.hostNetwork) {
     const err = hostNetworkError(spec);
@@ -94,6 +117,25 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
     add("spec", false, invalid);
     return checks;
   }
+  if (full) {
+    const state = await stateDiskCheck(ctx.paths, true);
+    if (!state.ok) return [state];
+    checks.push(state);
+  } else await requireStateDisk(ctx.paths);
+  const { path: output, issue: dataIssue } = dataWriteTarget(ctx.paths, "runs");
+  if (dataIssue) {
+    if (!full) throw new StorageUnavailable(dataIssue);
+    add("output", false, dataIssue);
+    return checks;
+  }
+  if (full && spec.project && spec.snapshot) {
+    try {
+      await inspectSnapshot(spec.project, ctx.paths, spec.dockerfile);
+    } catch (error) {
+      add("project", false, (error as Error).message);
+      return checks;
+    }
+  }
   for (const warning of gpuCapabilityWarnings(roleRequests(spec)))
     add("GPU capabilities", true, warning, true);
   const split = ctx.staticChains && spec.workload;
@@ -105,19 +147,47 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
     }
   }
   const nodes = split ? [] : remoteNodes(ctx);
+  const local = await ctx.localBlocker(spec);
+  const reasons: [string, string][] = local ? [[ctx.node, local]] : [];
+  const candidates = nodes.filter((n) => {
+    const why = remoteBlocker(spec, n);
+    if (why) reasons.push([n.name, why]);
+    return !why;
+  });
+  const blocked = local && candidates.length === 0;
   if (full) {
+    const [imagePresent, placement, host] = await Promise.all([
+      spec.backend === "docker" && !spec.dockerfile && spec.image && local === null
+        ? docker.imageExists(spec.image).catch(() => null)
+        : undefined,
+      blocked || spec.manual ? undefined : startCheck(ctx, spec, local === null, candidates),
+      spec.backend === "docker" && local === null ? docker.dockerHostInfo() : undefined,
+    ]);
     if (spec.project)
       add("project", true, `${spec.project} (${spec.snapshot ? "snapshot" : "read-only mount"})`);
     if (spec.backend === "docker") {
       if (spec.dockerfile) add("image", true, `built from ${spec.dockerfile}`);
       else if (spec.image) {
-        const have = await docker.imageExists(spec.image);
-        add(
-          "image",
-          true,
-          have ? `${spec.image} (on this node)` : `${spec.image} not on this node; pulled at start`,
-          !have,
-        );
+        if (imagePresent === undefined) {
+          add("image", true, `${spec.image} will be checked on the selected node at launch`, true);
+        } else if (imagePresent === null) {
+          const optional = candidates.length > 0 || spec.manual === true;
+          add(
+            "image",
+            optional,
+            "Cannot inspect the local Docker image. Check Docker and retry.",
+            optional,
+          );
+        } else {
+          add(
+            "image",
+            true,
+            imagePresent
+              ? `${spec.image} (on this node)`
+              : `${spec.image} not on this node; pulled at start`,
+            !imagePresent,
+          );
+        }
       }
     }
     for (const m of spec.mounts) {
@@ -143,37 +213,23 @@ export async function preflight(ctx: Context, spec: RunSpec, full = false): Prom
         }
       }
     }
-    const runs = lstatSync(ctx.paths.runs, { throwIfNoEntry: false });
-    const output = runs ? ctx.paths.runs : ctx.paths.data;
+    const pending = output === ctx.paths.data;
     const out = await diskCheck(
       "output",
       output,
-      "choose a large disk before your first run with `orbit config data <dir>`",
+      pending && ctx.paths.dataSource === "default"
+        ? "Check available space before large downloads or evaluations"
+        : undefined,
     );
-    try {
-      if (runs && (!runs.isDirectory() || runs.uid !== process.getuid?.()))
-        throw new Error("not an owned directory");
-      accessSync(output, constants.W_OK | constants.X_OK);
-      if (!runs) out.detail = `${ctx.paths.runs} (created on first run) · ${out.detail}`;
-    } catch {
-      Object.assign(out, { ok: false, detail: `${output} is not a writable directory` });
-    }
+    const { issue } = dataWriteTarget(ctx.paths, "runs");
+    if (issue) Object.assign(out, { ok: false, warn: false, detail: issue });
+    else if (pending) out.detail = `${ctx.paths.runs} (created on first run) · ${out.detail}`;
     checks.push(out);
+    if (placement) checks.push(placement);
+    else if (!blocked) add("placement", true, MANUAL_REASON);
+    if (host) checks.push({ ...host.permissions, name: `docker permissions (${ctx.node})` });
   }
-  const local = await ctx.localBlocker(spec);
-  const reasons: [string, string][] = local ? [[ctx.node, local]] : [];
-  const candidates = nodes.filter((n) => {
-    const why = remoteBlocker(spec, n);
-    if (why) reasons.push([n.name, why]);
-    return !why;
-  });
-  if (local && candidates.length === 0) add("placement", false, joinReasons(reasons));
-  else if (full && spec.manual) add("placement", true, MANUAL_REASON);
-  else if (full) checks.push(await startCheck(ctx, spec, local === null, candidates));
-  if (full && spec.backend === "docker" && local === null) {
-    const { permissions } = await docker.dockerHostInfo();
-    checks.push({ ...permissions, name: `docker permissions (${ctx.node})` });
-  }
+  if (blocked) add("placement", false, joinReasons(reasons));
   return checks;
 }
 
@@ -197,6 +253,10 @@ export async function previewPlacement(
   const blocked = (reason: string): PlacementPreview => ({ status: "blocked", reason });
   const invalid = placementBlocker(run);
   if (invalid) return blocked(invalid);
+  const state = await stateDiskCheck(ctx.paths, refresh);
+  if (!state.ok) return blocked(state.detail);
+  const dataIssue = dataDirectoryIssue(ctx.paths, "runs");
+  if (dataIssue) return blocked(dataIssue);
   if (target.mode === "manual") return { status: "ready", reason: MANUAL_REASON };
   if (target.mode === "auto")
     return { status: "ready", reason: "schedule automatically with the submitted constraints" };
@@ -225,9 +285,7 @@ async function estimateStart(
   local?: NodeResources,
 ): Promise<DoctorCheck & { ready: boolean }> {
   const waits: [string, string][] = [];
-  const ahead = run
-    ? 0
-    : ctx.store.queuedRuns().filter((r) => r.placement?.mode !== "manual").length;
+  const ahead = run ? 0 : ctx.store.queuedCount("dispatch");
   const queue = ahead ? `; ${ahead} run(s) already queued may go first` : "";
   const fit = (node: string, resources: NodeResources, leases: Lease[]) => {
     const requests = (candidate: RunSpec) =>
@@ -261,15 +319,15 @@ async function estimateStart(
       };
     waits.push([ctx.node, a.reason]);
   }
-  const pending = candidates.length ? mirrors(ctx) : [];
+  const pending = candidates.length ? ctx.store.activeRemoteLeases() : [];
   for (const n of candidates) {
-    const blocked = (run && refusal(ctx, `${run.id}@${n.name}`)) ?? remoteStartBlocker(n, pending);
-    if (blocked) {
-      waits.push([n.name, blocked]);
+    const admission = (run && refusal(ctx, `${run.id}@${n.name}`)) ?? remoteAdmission(n, pending);
+    if (typeof admission === "string") {
+      waits.push([n.name, admission]);
       continue;
     }
-    const r = n.resources as NodeResources;
-    const a = fit(n.name, r, nodeLeases(n, pending));
+    const { resources: r, leases } = admission;
+    const a = fit(n.name, r, leases);
     if (!a.ok) {
       waits.push([n.name, a.reason]);
       continue;
@@ -280,7 +338,7 @@ async function estimateStart(
       name: "placement",
       ok: true,
       warn: low || ahead > 0 || !r.admission,
-      detail: `resources fit on ${n.name}${low ? ` (its data disk has ${Math.round(r.disk.freeGB)} GB free)` : ""}; ${r.admission ? "checked again at start" : "worker startup limit not reported; checked by worker at start"}${queue}`,
+      detail: `resources fit on ${n.name}${low ? ` (its data disk has ${r.disk.freeGB} GB free)` : ""}; ${r.admission ? "checked again at start" : "worker startup limit not reported; checked by worker at start"}${queue}`,
     };
   }
   return {
@@ -322,5 +380,5 @@ export async function localBlocker(
     if (def.install.kind === "host" && !(await ctx.deps.agents?.host(def)))
       return `${def.name}${def.version ? ` ${def.version}` : ""} CLI not found on this node`;
   }
-  return infeasible(leaseRequest(spec), snapshot ?? (await ctx.resources()), roleRequests(spec));
+  return infeasible(leaseRequest(spec), snapshot ?? (await ctx.hardware()), roleRequests(spec));
 }

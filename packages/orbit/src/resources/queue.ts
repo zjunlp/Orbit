@@ -13,7 +13,12 @@ export function queueReservation(
 ): Lease | null {
   const active = leases.filter((lease) => lease.state === "active");
   if (!active.length) return null;
-  const after = structuredClone(resources);
+  const after = {
+    ...resources,
+    cpu: { ...resources.cpu },
+    memory: { ...resources.memory },
+    gpus: resources.gpus.map((gpu) => ({ ...gpu })),
+  };
   const noise = Math.max(1, resources.cpu.count * 0.05);
   after.cpu.busy = cpuOutside(resources, active) + noise;
   after.memory.availableGB = Math.min(

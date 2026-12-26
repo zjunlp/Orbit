@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { compareJobs } from "../../orbit/src/bench/summary.ts";
 import { type BenchCompare, BenchJob, Trial } from "../../orbit/src/contracts/index.ts";
 import {
+  availablePair,
   changedRows,
   comparisonChange,
+  comparisonPair,
   conditionDifferences,
   jobConditions,
   matchesTrial,
+  pairQuery,
   withBaseline,
 } from "../src/pages/bench/conditions.ts";
 
@@ -67,6 +70,34 @@ function trial(task: string, method: string, score: number, evaluation = "valid"
 }
 
 describe("GUI evaluation workflow", () => {
+  it("resolves legacy keys and preserves the other side when a setup is removed", () => {
+    const columns = compareJobs([{ job: job(), trials: [] }]).columns;
+    const [first, second] = columns;
+    assert(first && second);
+    const linked = new URLSearchParams("baseline=candidate&target=baseline");
+    expect(comparisonPair(columns, linked)).toEqual({ baseline: second, target: first });
+    expect(pairQuery(second, first)).toMatchObject({
+      baseline: null,
+      target: null,
+      baselineJob: "fixture",
+      baselineMethod: "candidate",
+      targetJob: "fixture",
+      targetMethod: "baseline",
+    });
+    const replacement = { ...first, key: "other", jobId: "other" };
+    expect(availablePair([first, replacement], second, first)).toEqual({
+      baseline: replacement,
+      target: first,
+    });
+    expect(availablePair([first], second, first)).toEqual({ baseline: first, target: undefined });
+    for (const invalid of [
+      "target=missing",
+      "baselineJob=fixture",
+      "target=baseline&baseline=baseline",
+    ]) {
+      expect(comparisonPair(columns, new URLSearchParams(invalid))).toBeNull();
+    }
+  });
   it("separates valid task failure from invalid evidence and scalar scores", () => {
     const j = job(),
       zero = trial("a", "baseline", 0),

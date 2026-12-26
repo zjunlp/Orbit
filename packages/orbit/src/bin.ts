@@ -26,14 +26,39 @@ if (first === "__worker") {
   const { adapterMain } = await import("./bench/adapters/handlers.ts");
   await adapterMain(rest[0] ?? "", rest[1] ?? "");
 } else {
-  const { createProgram } = await import("./cli/program.ts");
-  // The daemon is loaded only by `orbit daemon` (and the CLI auto-starting one), not every command.
-  const runDaemon: import("./cli/program.ts").ProgramDeps["runDaemon"] = async (paths, port) =>
-    (await import("./daemon/main.ts")).runDaemon(paths, port);
   try {
-    await createProgram({ runDaemon }).parseAsync();
+    await runCli();
   } catch (error) {
     console.error(`orbit: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
+}
+
+async function runCli() {
+  const version = await import("./lib/version.ts").catch(() => null);
+  if (!version?.VERSION)
+    throw new Error(
+      "Cannot read the Orbit package version. Reinstall Orbit or rebuild this checkout.",
+    );
+  if ((first === "--version" || first === "-V") && !rest.length)
+    return console.log(version.VERSION);
+  // The daemon is loaded only by `orbit daemon` (and the CLI auto-starting one), not every command.
+  const runDaemon: import("./cli/program.ts").ProgramDeps["runDaemon"] = async (paths, port) =>
+    (await import("./daemon/main.ts")).runDaemon(paths, port);
+  let program: import("commander").Command;
+  try {
+    if (first === "config" || first === "sdk-path") {
+      const { Command } = await import("commander");
+      program = new Command().name("orbit").enablePositionalOptions();
+      if (first === "config") (await import("./cli/config.ts")).registerConfig(program);
+      else (await import("./cli/sdk.ts")).registerSdk(program);
+    } else {
+      program = (await import("./cli/program.ts")).createProgram({ runDaemon });
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ERR_MODULE_NOT_FOUND")
+      throw new Error("Missing Orbit package files. Reinstall Orbit or rebuild this checkout.");
+    throw error;
+  }
+  await program.parseAsync();
 }

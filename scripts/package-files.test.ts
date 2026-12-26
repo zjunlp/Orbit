@@ -90,7 +90,7 @@ it("rejects stray tar members even if introduced after copying", () => {
     expect(() => checkPackageFiles([`package/dist/${path}`])).toThrow(/Unexpected file/);
 });
 
-it("the Python launcher preserves argv and never appends a blank PATH entry", () => {
+it("the Python launcher diagnoses incomplete installs and preserves argv and PATH", () => {
   const root = mkdtempSync(join(tmpdir(), "orbit-launcher-"));
   try {
     // Fixture wheel layout with a real Node and a tiny CLI that reports its inputs.
@@ -105,22 +105,39 @@ it("the Python launcher preserves argv and never appends a blank PATH entry", ()
     );
     const bin = join(root, "nodejs_wheel/bin");
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(root, "nodejs_wheel/__init__.py"), "");
-    const python = execFileSync("python3", ["-c", "import sys; print(sys.executable)"], {
-      encoding: "utf8",
-    }).trim();
+    const venv = join(root, "private environment");
+    execFileSync("python3", ["-I", "-B", "-m", "venv", "--without-pip", venv]);
+    const privateBin = join(venv, "bin");
+    const python = join(privateBin, "python3");
     const arg = "literal argument $()";
     const launch = (PATH?: string) =>
-      execFileSync(python, ["-B", "-E", "-S", "-m", "orbit_cli", arg], {
+      execFileSync(python, ["-B", "-E", "-s", "-m", "orbit_cli", arg], {
         cwd: root,
         env: { PATH },
         encoding: "utf8",
         stdio: "pipe",
       });
+    // An interrupted install can leave a namespace package with no __file__.
+    expect(() => launch()).toThrow(/Reinstall zjunlp-orbit.*nodejs-wheel-binaries/);
+    writeFileSync(join(root, "nodejs_wheel/__init__.py"), "");
     expect(() => launch()).toThrow(/Node runtime is missing.*Reinstall zjunlp-orbit/);
-    symlinkSync(process.execPath, join(bin, "node"));
-    for (const PATH of [undefined, "", "/bin:/usr/bin"])
-      expect(JSON.parse(launch(PATH))).toEqual([PATH ? `${bin}:${PATH}` : bin, arg]);
+    const runtime = join(bin, "node");
+    writeFileSync(runtime, "", { mode: 0o600 });
+    expect(() => launch()).toThrow(/execute permissions.*Reinstall zjunlp-orbit/);
+    rmSync(runtime);
+    symlinkSync(process.execPath, runtime);
+    for (const PATH of [undefined, ""])
+      expect(JSON.parse(launch(PATH))).toEqual([`${bin}:${privateBin}`, arg]);
+    const userBin = join(root, "user-bin");
+    mkdirSync(userBin);
+    expect(JSON.parse(launch(userBin))).toEqual([`${bin}:${userBin}:${privateBin}`, arg]);
+    symlinkSync(python, join(userBin, "python3"));
+    expect(JSON.parse(launch(userBin))).toEqual([`${bin}:${userBin}`, arg]);
+    const entry = join(dist, "cli.mjs");
+    writeFileSync(entry, "");
+    expect(() => launch()).toThrow(/packaged CLI.*Reinstall zjunlp-orbit/);
+    rmSync(entry);
+    expect(() => launch()).toThrow(/packaged CLI.*Reinstall zjunlp-orbit/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

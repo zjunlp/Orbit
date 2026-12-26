@@ -28,9 +28,9 @@ const mutations: string[] = [];
 const checks: string[] = [];
 let initialBytes = 0;
 const initialAssets: string[] = [];
-const watch = (page: Page) => {
+const watch = (page: Page, pageErrors = errors) => {
   page.setDefaultTimeout(15000);
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => pageErrors.push(`${error.name}: ${error.message}`));
   page.on("request", (request) => {
     if (request.url().includes("/api/") && request.method() !== "GET")
       mutations.push(request.url());
@@ -148,6 +148,87 @@ try {
     `initial Evaluations ${initialBytes} JavaScript bytes; ${paths.length} routes/subviews, mobile width, back navigation and direct refresh`,
   );
   console.log(`passed: ${checks.at(-1)}`);
+
+  // Missing entry files fail before the React page boundary can provide recovery.
+  const freshPage = async (pageErrors = errors) => {
+    const boot = await context.newPage();
+    watch(boot, pageErrors);
+    await boot.setViewportSize({ width: 320, height: 568 });
+    return boot;
+  };
+  const address = `${daemon.url}/configurations?q=example#history`;
+  const entries = await page.evaluate(() =>
+    [
+      document.querySelector<HTMLScriptElement>('head script[type="module"][src]')?.src,
+      document.querySelector<HTMLLinkElement>('head link[rel="modulepreload"]')?.href,
+      document.querySelector<HTMLLinkElement>('head link[rel="stylesheet"]')?.href,
+    ].filter((url): url is string => Boolean(url)),
+  );
+  const script = entries.find((entry) => entry.endsWith(".js"));
+  const stylesheet = entries.find((entry) => entry.endsWith(".css"));
+  assert(script && stylesheet);
+  const failures: { entry: string; body?: string; error?: RegExp }[] = [
+    ...entries.map((entry) => ({ entry })),
+    { entry: script, body: "const =", error: /^SyntaxError:/ },
+    { entry: script, body: 'throw new Error("broken startup")', error: /^Error: broken startup$/ },
+  ];
+  for (const { entry, body, error } of failures) {
+    const pageErrors: string[] = [];
+    const boot = await freshPage(pageErrors);
+    let apiReads = 0;
+    boot.on("request", (req) => {
+      if (new URL(req.url()).pathname.startsWith("/api/")) apiReads++;
+    });
+    let attempts = 0;
+    const scriptRead = entry === stylesheet ? boot.waitForResponse(script) : null;
+    await boot.route(entry, async (route) => {
+      attempts++;
+      if (body) return route.fulfill({ contentType: "application/javascript", body });
+      // A slow stylesheet can fail after the browser has already fetched the module.
+      if (scriptRead) {
+        await (await scriptRead).finished();
+        return route.abort("failed");
+      }
+      return route.fulfill({ status: 404, contentType: "text/plain", body: "Missing asset" });
+    });
+    await boot.goto(address);
+    await boot.getByRole("heading", { name: "Orbit could not load" }).waitFor();
+    assert.equal(attempts, 1);
+    assert.equal(apiReads, 0);
+    assert.equal(await boot.locator("main").count(), 0);
+    assert.equal(
+      await boot.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+      "dark",
+    );
+    assert(await boot.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await boot.unroute(entry);
+    await boot.getByRole("button", { name: "Reload page", exact: true }).click();
+    await boot.getByRole("heading", { name: "Setup history", exact: true }).waitFor();
+    assert.equal(boot.url(), address);
+    await boot.close();
+    assert.equal(pageErrors.length, error ? 1 : 0);
+    if (error) assert.match(pageErrors[0] ?? "", error);
+  }
+  const boot = await freshPage();
+  const releaseStyle = Promise.withResolvers<void>();
+  await boot.route(stylesheet, async (route) => {
+    await releaseStyle.promise;
+    return route.continue();
+  });
+  await boot.route("**/assets/*.woff2", (route) => route.abort());
+  const pending = boot.waitForRequest(stylesheet);
+  try {
+    await boot.goto(address, { waitUntil: "commit" });
+    await pending;
+    assert.equal(await boot.getByRole("heading", { name: "Orbit could not load" }).count(), 0);
+  } finally {
+    releaseStyle.resolve();
+  }
+  await boot.getByRole("heading", { name: "Setup history", exact: true }).waitFor();
+  checks.push(
+    "missing or broken scripts and failed styles allow explicit reload before API reads; delayed CSS and missing fonts still open the workbench at 320px",
+  );
+  console.log(`passed: ${checks.at(-1)}`);
   await context.close();
 
   const slowContext = await browser.newContext({ viewport: { width: 390, height: 900 } });
@@ -210,10 +291,23 @@ try {
   assert(blocked);
   assert(await rail(retry, "/benchmarks").isVisible());
   await retry.screenshot({ path: join(output, "load-failure.png") });
+  await retry.setViewportSize({ width: 320, height: 256 });
+  await retry.getByRole("alert").filter({ hasText: "connection to Orbit" }).waitFor();
+  await retry.mouse.move(160, 150);
+  await retry.mouse.wheel(0, 400);
+  await retry.waitForFunction(() => {
+    const reload = document.querySelector("main .empty button");
+    if (!reload) return false;
+    const { left, top, width, height } = reload.getBoundingClientRect();
+    return (
+      top + height <= innerHeight &&
+      document.elementFromPoint(left + width / 2, top + height / 2) === reload
+    );
+  });
   await retry.getByRole("button", { name: "Reload page", exact: true }).click();
   await retry.getByRole("button", { name: "Refresh resources", exact: true }).waitFor();
   assert.equal(new URL(retry.url()).pathname, "/resources");
-  checks.push("failed asset displays local recovery; explicit reload restores the same route");
+  checks.push("failed asset announces recovery and keeps reload reachable in a short viewport");
   console.log(`passed: ${checks.at(-1)}`);
   await retryContext.close();
 

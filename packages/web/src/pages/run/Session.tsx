@@ -9,13 +9,19 @@ import {
   IconWrench,
 } from "../../components/icons.tsx";
 import { CopyButton, Empty, Link, Loading, StateIcon } from "../../components/ui.tsx";
-import { api, type Run, type SessionMessage, type SessionTranscript } from "../../lib/api.ts";
+import {
+  api,
+  type Run,
+  type RunSessions,
+  type SessionMessage,
+  type SessionTranscript,
+} from "../../lib/api.ts";
 import { ago, dateTime, harnessLabel, runPath, runTitle } from "../../lib/format.ts";
 import { useHotkeys } from "../../lib/hotkeys.ts";
 import { useRuns, useRunsState } from "../../lib/runs-store.ts";
-import { useAsync } from "../../lib/use.ts";
+import { type Async, useAsync } from "../../lib/use.ts";
 
-const RUN_ID = /\b\d{8}-\d{6}-[a-z0-9]{4}\b/g;
+const RUN_ID = /\b\d{8}-\d{6}-[a-z0-9]+\b/g;
 const ORBIT_CMD = /\borbit\s+(run|sweep|wait|cancel|note|logs|show|ps)\b/;
 
 interface Turn {
@@ -104,9 +110,9 @@ function SessionView(props: {
   const messages = t.messages;
   const anchor = (i: number) => `${kind}-m-${i}`;
 
-  const turns = useMemo(() => {
+  const { turns, byMessage } = useMemo(() => {
     const out: Turn[] = [];
-    messages.forEach((m, i) => {
+    const byMessage = messages.map((m, i) => {
       if (m.role === "user" && m.kind === "text")
         out.push({
           index: out.length + 1,
@@ -116,11 +122,13 @@ function SessionView(props: {
           orbit: false,
         });
       const cur = out[out.length - 1];
-      if (!cur) return;
-      if (m.kind === "tool_call") cur.tools++;
-      if (m.kind === "tool_call" && ORBIT_CMD.test(m.text)) cur.orbit = true;
+      if (cur && m.kind === "tool_call") {
+        cur.tools++;
+        if (ORBIT_CMD.test(m.text)) cur.orbit = true;
+      }
+      return cur;
     });
-    return out;
+    return { turns: out, byMessage };
   }, [messages]);
 
   // Where this run was submitted: first tool output mentioning its id, else last message before createdAt.
@@ -158,22 +166,21 @@ function SessionView(props: {
     return () => clearTimeout(tm);
   }, [here, messages.length]);
 
-  const curTurn = focus === null ? -1 : turns.findLastIndex((x) => x.start <= focus);
+  const curTurn = focus === null ? 0 : (byMessage[focus]?.index ?? 0);
+  const prompts = onlyOrbit ? turns.filter((x) => x.orbit) : turns;
   // Prompt navigation only when one session fills the tab.
   useHotkeys({
     l: () => {
-      const x = turns[Math.min(curTurn + 1, turns.length - 1)];
+      const x = prompts.find((t) => t.index > curTurn) ?? prompts.at(-1);
       if (x && !pane) scrollTo(x.start);
     },
     h: () => {
-      const x = turns[Math.max(curTurn - 1, 0)];
+      const x = prompts.findLast((t) => t.index < curTurn) ?? prompts[0];
       if (x && !pane) scrollTo(x.start);
     },
   });
 
   const visible = (m: SessionMessage) => (m.kind === "thinking" ? showThinking : true);
-  const turnOf = (i: number) => turns.findLastIndex((x) => x.start <= i);
-  const orbitTurns = new Set(turns.filter((x) => x.orbit).map((x) => x.index - 1));
 
   const transcript = (
     <div ref={box} className="transcript">
@@ -215,7 +222,7 @@ function SessionView(props: {
       </div>
       {messages.length === 0 && <Empty title="Empty transcript" />}
       {messages.map((m, i) =>
-        !visible(m) || (onlyOrbit && !orbitTurns.has(turnOf(i))) ? null : (
+        !visible(m) || (onlyOrbit && !byMessage[i]?.orbit) ? null : (
           <Message
             key={String(i)}
             id={anchor(i)}
@@ -248,33 +255,31 @@ function SessionView(props: {
             <IconTerminal size={12} /> orbit
           </button>
         </div>
-        {turns
-          .filter((x) => !onlyOrbit || x.orbit)
-          .map((x) => {
-            const containsHere =
-              here >= x.start && (turns[x.index]?.start ?? Number.POSITIVE_INFINITY) > here;
-            return (
-              <div
-                key={x.index}
-                className={`o${curTurn === x.index - 1 ? " on" : ""}`}
-                onClick={() => scrollTo(x.start)}
-              >
-                <span className="i">{x.index}</span>
-                <div className="grow">
-                  <div className="t">{x.title || <span className="faint">(empty)</span>}</div>
-                  <div className="row faint" style={{ gap: 8, fontSize: 11, marginTop: 2 }}>
-                    {x.tools > 0 && (
-                      <span className="row" style={{ gap: 3 }}>
-                        <IconWrench size={10} /> {x.tools}
-                      </span>
-                    )}
-                    {x.orbit && <span style={{ color: "var(--accent)" }}>orbit</span>}
-                    {containsHere && <span style={{ color: "var(--st-running)" }}>● this run</span>}
-                  </div>
+        {prompts.map((x) => {
+          const containsHere =
+            here >= x.start && (turns[x.index]?.start ?? Number.POSITIVE_INFINITY) > here;
+          return (
+            <div
+              key={x.index}
+              className={`o${curTurn === x.index ? " on" : ""}`}
+              onClick={() => scrollTo(x.start)}
+            >
+              <span className="i">{x.index}</span>
+              <div className="grow">
+                <div className="t">{x.title || <span className="faint">(empty)</span>}</div>
+                <div className="row faint" style={{ gap: 8, fontSize: 11, marginTop: 2 }}>
+                  {x.tools > 0 && (
+                    <span className="row" style={{ gap: 3 }}>
+                      <IconWrench size={10} /> {x.tools}
+                    </span>
+                  )}
+                  {x.orbit && <span style={{ color: "var(--accent)" }}>orbit</span>}
+                  {containsHere && <span style={{ color: "var(--st-running)" }}>● this run</span>}
                 </div>
               </div>
-            );
-          })}
+            </div>
+          );
+        })}
       </div>
       {transcript}
       {kind === "submitter" && (
@@ -458,8 +463,7 @@ function Message(props: {
   );
 }
 
-export function SubmitterSession({ run }: { run: Run }) {
-  const session = useAsync(() => api.session(run.id), [run.id]);
+export function SubmitterSession({ run, session }: { run: Run; session: Async<RunSessions> }) {
   if (session.error) return <Empty title="Submitter session unavailable">{session.error}</Empty>;
   if (!session.data) return <Loading />;
   return session.data.submitter ? (

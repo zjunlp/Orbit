@@ -31,8 +31,57 @@ tested tarball with npm. `publishConfig.registry` pins publication to npmjs.org 
 use a registry mirror. CLI consumers need neither pnpm nor build scripts; the smoke check installs
 with `--ignore-scripts` in a temporary directory, imports the public exports, invokes the CLI via
 `npm exec --offline` (the npx execution path), starts a private daemon and requests its Web assets.
+The entry page must revalidate after an upgrade. The npm and Python checks compare every
+bundled Web asset with the served bytes and verify that the browser can reuse hashed URLs.
 Docker/GPU prerequisites are probed for real; missing prerequisites on CI are reported without
 pretending an experiment ran. The private daemon is stopped afterwards.
+
+To check the installed CPU tutorial on a Docker host with `python:3.12-slim` already cached,
+run `ORBIT_E2E=1 pnpm smoke:package "dist/zjunlp-orbit-${orbit_version}.tgz"`. The opt-in
+check creates the tutorial in a temporary directory, runs the built-in empty and oracle
+controls, checks both report revisions and verifies `bench wait` and the original evidence after a restart.
+It also cancels a manual Run after restart and checks that no output tree was allocated.
+It needs no GPU, model account or external dataset.
+
+To exercise an upgrade from the v0.3.0 flat layout, supply that release's trusted local
+Node entrypoint. The test uses a disposable home, runs one offline CPU command with the
+older CLI and checks that selecting a different disk leaves the original schema intact.
+It then opens the history with the installed candidate twice and checks the output file,
+the storage binding and the pre-upgrade SQLite backup.
+
+```bash
+ORBIT_E2E=1 ORBIT_UPGRADE_FROM=/path/to/v0.3.0/dist/cli.mjs \
+  pnpm smoke:package "dist/zjunlp-orbit-${orbit_version}.tgz"
+```
+
+After `pnpm build`, run `pnpm --filter @zjunlp/orbit-web test:browser:ci` to repeat the Chromium checks in CI.
+Set `ORBIT_CHROMIUM_PATH` to a local Chrome or Chromium binary, or install the matching browser
+with `pnpm --filter @zjunlp/orbit-web exec playwright-core install --only-shell chromium`.
+The suite starts an isolated daemon to check recovery when workbench files fail to load.
+It also uses local site files and synthetic API responses to exercise report links, command
+search, browser storage failures, diagnostics, Run actions, unsaved notes and evaluation setups,
+evaluation lists, report selection and large result matrices. Catalog filtering, tutorial creation, registration,
+comparison and conversation checks start their own temporary Vite servers. They require no
+preassigned ports. Set `ORBIT_BROWSER_OUTPUT` for a single suite to choose a screenshot directory.
+
+After building the Web app, run `pnpm --filter @zjunlp/orbit-web test:browser:runs-live`
+on a machine with Docker. This starts a private daemon, submits two manual Runs and verifies
+concurrent note edits with and without the live event stream. It follows the empty log's
+assignment link on a narrow screen, checks offline selection, cancels both Runs and confirms deletion.
+On Linux as a non-root user, two more manual Runs exercise cleanup. Orbit can remove an
+owned read-only Run directory. When the parent is read-only, the workbench must list
+the remaining path without saving it in browser storage. No workload starts.
+
+Use `pnpm --filter @zjunlp/orbit-web test:browser:settings-live` for a separate check of
+storage diagnostics in the built app. It starts an isolated daemon, temporarily moves its
+test data directory, checks the stale reading and verifies recovery after restoring it.
+
+After `pnpm build`, run `pnpm --filter @zjunlp/orbit-web test:browser:report-live`
+with Docker and a local `python:3.12-slim` image. An isolated daemon runs the CPU calibration
+tutorial. Chromium selects each revision, downloads the JSON and checks it against the CLI.
+It then cancels a three-task Job from the workbench. Docker events must show only the
+running task, its lease must be released and both queued tasks must stay unstarted.
+The test needs no model credentials or GPUs.
 
 The tarball must include `LICENSE` for Orbit and `dist/web/THIRD_PARTY_LICENSES.md`
 for bundled Web dependencies. Vite generates the latter from the installed dependency
@@ -147,12 +196,15 @@ installs it with real pip, and installs the original wheel with real `uv tool in
 arguments and exit status, daemon PID/signals, API/Web/assets and private-daemon cleanup while hiding
 system Node/npm and disabling runtime package downloads. It probes Docker prerequisites but does not
 claim to run a container experiment. Test environments and uv tool directories are temporary.
+Use Python 3.11+ for the SDK installation check. Both installers build the evaluation SDK from
+a read-only copy of the bundled sources. Offline validation needs the Hatchling build requirements
+from the two `pyproject.toml` files alongside the Node wheel and installer dependencies.
 
 Before publication, install the reviewed local wheel:
 
 ```bash
 uv tool install ./dist/python/zjunlp_orbit-<version>-py3-none-any.whl
-# Or use pip inside a virtual environment:
+# Or use pip in a fresh virtual environment to avoid reusing an older build of the same version.
 python -m pip install ./dist/python/zjunlp_orbit-<version>-py3-none-any.whl
 orbit doctor
 ```

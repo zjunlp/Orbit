@@ -9,14 +9,21 @@ import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
 import { TrialMachine } from "../src/bench/trials.ts";
 import { registerBench } from "../src/cli/bench.ts";
+import { formatJob } from "../src/cli/bench-format.ts";
+import { waitForBench } from "../src/cli/bench-submission.ts";
 import { OrbitClient } from "../src/client/index.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AdapterTasksResponse,
   BenchJob,
+  BenchJobDetail,
   BenchJobList,
+  BenchJobMethodsList,
+  BenchJobSummaryList,
   ExperimentConfig,
+  Lease,
   Outcome,
+  Run,
   Trial,
 } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
@@ -154,6 +161,13 @@ it("filters verification progress using the same current outcomes as method summ
   f.trial(done, true, "unreferenced-method");
   for (const state of ["running", "verifying", "done", "cancelled"]) {
     const result = await f.get(`state=${state}`);
+    for (const [view, schema] of [
+      ["methods", BenchJobMethodsList],
+      ["summary", BenchJobSummaryList],
+    ] as const) {
+      const raw = await (await f.request(`state=${state}&view=${view}`)).json();
+      expect(raw).toEqual(schema.parse(result));
+    }
     expect(
       result.jobs.map((job: BenchJob) => job.id),
       state,
@@ -167,6 +181,7 @@ it("rejects malformed page links and filters while preserving zero-limit reads",
   const f = setup();
   f.put("a");
   for (const query of [
+    "view=typo",
     "before=not-json",
     "before=%7B%7D",
     "before=null",
@@ -177,6 +192,368 @@ it("rejects malformed page links and filters while preserving zero-limit reads",
     expect((await f.request(query)).status, query.slice(0, 60)).toBe(400);
   }
   expect(await f.get("limit=0")).toEqual({ jobs: [], next: null });
+  expect(await (await f.request("view=summary&limit=0")).json()).toEqual({ jobs: [], next: null });
+  expect(await (await f.request("view=methods&limit=0")).json()).toEqual({ jobs: [], next: null });
+});
+
+it("returns only list fields and the same scores and cursors for large plans", async () => {
+  const f = setup();
+  f.put("a", "done", "旧版");
+  const base = f.put("b", "done", "旧版 2", "model", "study");
+  const digest = (n: number) => `sha256:${n.toString(16).padStart(64, "0")}`;
+  const items = Array.from({ length: 5000 }, (_, i) => ({
+    sampleId: digest(i),
+    taskId: `task-${i}`,
+    benchmarkProfile: "fixture",
+    initialStateId: String(i),
+    initialStateDigest: digest(i + 1),
+    environmentSeed: i,
+    policySeed: 0,
+    repetition: 0,
+  }));
+  const job = BenchJob.parse({
+    ...base,
+    spec: {
+      ...base.spec,
+      seeds: undefined,
+      samplePlan: { version: 1, items, digest: digest(1) },
+      methods: [
+        {
+          name: "model",
+          agent: "external",
+          entrypoint: "custom",
+          config: { prompt: "long private input" },
+        },
+      ],
+      calibration: { noOracle: items.map((i) => i.taskId) },
+    },
+  });
+  f.store.putJob(job);
+  f.trial(job, false);
+  const filter = `limit=1&search=${encodeURIComponent("旧版")}&state=done`;
+  const full = await f.get(filter);
+  expect(full.jobs[0]?.spec.samplePlan?.items).toHaveLength(5000);
+  expect(full.jobs[0]?.spec.methods[0]?.config).toHaveProperty("prompt");
+  const response = await f.request(`view=summary&${filter}`);
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text.length).toBeLessThan(1024);
+  expect(JSON.parse(text)).toEqual(BenchJobSummaryList.parse(full));
+  expect(JSON.parse(text).jobs[0].spec).toEqual({
+    name: "旧版 2",
+    benchmark: "fixture",
+    methods: [{ name: "model", agent: "external" }],
+    calibration: {},
+  });
+  const aggregate = vi.spyOn(f.store, "jobSummaries");
+  const methods = await (await f.request(`view=methods&${filter}`)).text();
+  expect(methods.length).toBeLessThan(1024);
+  expect(JSON.parse(methods)).toEqual(BenchJobMethodsList.parse(full));
+  expect(JSON.parse(methods).jobs[0].spec.methods).toEqual(job.spec.methods);
+  expect(aggregate).not.toHaveBeenCalled();
+  f.store.deleteJob("b");
+  const next = await f.request(
+    `view=summary&${filter}&before=${encodeURIComponent(JSON.stringify(full.next))}`,
+  );
+  expect(BenchJobSummaryList.parse(await next.json()).jobs.map((j) => j.id)).toEqual(["a"]);
+});
+
+it("revalidates a full evaluation without reading the same unchanged Trials", async () => {
+  const f = setup();
+  const job = f.put("left", "running");
+  f.trial(job, true);
+  f.put("right");
+  const read = (tag = "", id = "left", query = "") =>
+    f.app.request(`/api/v1/bench/jobs/${id}${query}`, {
+      headers: { authorization: "Bearer fixture", "If-None-Match": tag },
+    });
+  const trials = vi.spyOn(f.store, "trials");
+  const response = await read();
+  const tag = response.headers.get("etag") ?? "";
+  expect(tag).toMatch(/^W\/"[^"]+"$/);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(BenchJobDetail.parse(await response.json()).trials[0]?.state).toBe("verifying");
+  for (const validator of [tag, `"old", ${tag.slice(2)}`]) {
+    const same = await read(validator, job.id, "?view=full");
+    expect(same.status).toBe(304);
+    expect(same.headers.get("etag")).toBe(tag);
+    expect(await same.text()).toBe("");
+  }
+  expect(trials).toHaveBeenCalledTimes(1);
+  expect((await read(tag, job.id, "?display=table")).status).toBe(200);
+  expect((await read(tag, "right")).status).toBe(200);
+  expect((await read(tag, "missing")).status).toBe(404);
+  expect((await read("*", "missing")).status).toBe(404);
+  for (const view of ["job", "wait"])
+    expect((await read(tag, job.id, `?view=${view}`)).status).toBe(200);
+  f.trial(job, false);
+  const changed = await read(tag);
+  expect(changed.headers.get("etag")).not.toBe(tag);
+  expect(BenchJobDetail.parse(await changed.json()).trials[0]?.state).toBe("done");
+  const updated = changed.headers.get("etag") ?? "";
+  f.put(job.id, "done");
+  expect(BenchJobDetail.parse(await (await read(updated)).json()).job.state).toBe("done");
+});
+
+it("reads a complete frozen job without looking up its Trials or summarizing scores", async () => {
+  const f = setup();
+  const job = f.put("source", "done", "copy this", "custom", "study");
+  f.trial(job, false);
+  const client = f.client();
+  const details = await client.benchJob(job.id);
+  expect(details.trials).toHaveLength(1);
+  const trials = vi.spyOn(f.store, "trials");
+  const aggregate = vi.spyOn(f.store, "jobSummaries");
+  const request = (view: string) =>
+    f.app.request(`/api/v1/bench/jobs/${job.id}?view=${view}`, {
+      headers: { authorization: "Bearer fixture" },
+    });
+  expect(await (await request("job")).json()).toEqual({ job: details.job });
+  expect(await client.benchJobOnly(job.id)).toEqual(details.job);
+  await expect(client.benchJobOnly("missing")).rejects.toMatchObject({ status: 404 });
+  expect((await request("unknown")).status).toBe(400);
+  expect(trials).not.toHaveBeenCalled();
+  expect(aggregate).not.toHaveBeenCalled();
+  expect(await (await request("full")).json()).toEqual(details);
+});
+
+it("keeps previous scores in the same text table without loading a large review", async () => {
+  const f = setup();
+  const job = f.put("rescored");
+  f.trial(job, false);
+  const [trial] = f.store.trials(job.id);
+  if (!trial?.outcome) throw new Error("missing fixture");
+  trial.history = [{ verifyRunId: null, outcome: { ...trial.outcome, score: 0 }, endedAt: at }];
+  trial.outcome.review = { files: [], items: [], details: { text: "x".repeat(1500) } };
+  f.store.putTrial(trial);
+  const client = f.client();
+  const full = await client.benchJob(job.id);
+  const table = await client.benchJob(job.id, "table");
+  expect(full.trials[0]?.outcome?.review).toEqual(trial.outcome.review);
+  expect(table.trials[0]?.outcome?.review).toBeNull();
+  expect(formatJob(table)).toBe(formatJob(full));
+  expect(await client.benchJobPoll(job.id, "table")).toEqual({ status: "ready", detail: table });
+});
+
+it("accepts an old full Job response only when it matches the requested ID", async () => {
+  const f = setup();
+  const job = f.put("source");
+  const client = f.client();
+  const detail = await client.benchJob(job.id);
+  vi.stubGlobal("fetch", async () => Response.json(detail));
+  expect(await client.benchJobOnly(job.id)).toEqual(detail.job);
+  await expect(client.benchJobOnly("other")).rejects.toThrow(/different evaluation/);
+});
+
+it("polls without reading a running Job's plan or fanning out to its Runs", async () => {
+  const f = setup();
+  const job = f.put("waiting", "running");
+  const client = f.client();
+  const jobs = vi.spyOn(f.store, "getJob");
+  const trials = vi.spyOn(f.store, "trialRecords");
+  const response = await f.app.request(`/api/v1/bench/jobs/${job.id}?view=wait`, {
+    headers: { authorization: "Bearer fixture" },
+  });
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.json()).toEqual({ jobId: job.id, status: "pending" });
+  await expect(client.benchJobPoll("missing")).rejects.toMatchObject({ status: 404 });
+  expect(jobs).not.toHaveBeenCalled();
+  expect(trials).not.toHaveBeenCalled();
+  const reads = vi.spyOn(client, "get");
+  const poll = vi.spyOn(client, "benchJobPoll");
+  const result = await waitForBench(client, job.id, async () => {
+    expect(poll).toHaveBeenCalledOnce();
+    const finished = f.put(job.id, "done");
+    f.trial(finished, false);
+  });
+  expect(result).toEqual(await client.benchJob(job.id));
+  expect(poll).toHaveBeenCalledTimes(2);
+  expect(reads).not.toHaveBeenCalled();
+});
+
+it("reuses only a committed pending wait while the database is unchanged", () => {
+  const f = setup();
+  const job = f.put("waiting", "cancelled");
+  f.trial(job, false);
+  const done = f.store.getTrial(`${job.id}.empty`);
+  if (!done) throw new Error("missing fixture");
+  const poll = () => f.bench.pollJob(job.id).status;
+  const trials = vi.spyOn(f.store, "trialRecords");
+  f.trial(job, true);
+  expect(poll()).toBe("pending");
+  expect(poll()).toBe("pending");
+  expect(trials).toHaveBeenCalledOnce();
+
+  f.store.putTrial(done);
+  expect(poll()).toBe("ready");
+  expect(() =>
+    f.store.tx(() => {
+      f.trial(job, true);
+      expect(poll()).toBe("pending");
+      throw new Error("rollback");
+    }),
+  ).toThrow("rollback");
+  expect(poll()).toBe("ready");
+
+  f.trial(job, true);
+  expect(poll()).toBe("pending");
+  const other = new Store(orbitPaths({ ORBIT_HOME: f.home }).db);
+  try {
+    other.putTrial(done);
+    expect(poll()).toBe("ready");
+  } finally {
+    other.close();
+  }
+  f.trial(job, true);
+  expect(poll()).toBe("pending");
+  f.store.db.exec("UPDATE trials SET doc = json_set(doc, '$.id', 'mismatch')");
+  expect(poll).toThrow(/inconsistent trial/);
+});
+
+it("checks previous attempts, missing references and the active lease ledger before returning detail", async () => {
+  const f = setup();
+  const job = f.put("stopped", "cancelled");
+  f.trial(job, false);
+  const [trial] = f.store.trials(job.id);
+  if (!trial?.outcome) throw new Error("missing fixture");
+  const current = "solve";
+  const earlier = "previous";
+  const firstScore = "first-score";
+  trial.solveRunId = current;
+  trial.priorAttempts = [
+    {
+      solveRunId: earlier,
+      verifyRunId: null,
+      outcome: trial.outcome,
+      history: [{ verifyRunId: firstScore, outcome: trial.outcome, endedAt: at }],
+    },
+  ];
+  f.store.putTrial(trial);
+  const run = Run.parse({
+    id: current,
+    spec: { backend: "process", command: ["true"] },
+    state: "succeeded",
+    reason: null,
+    exitCode: 0,
+    node: "fixture",
+    image: null,
+    containerId: null,
+    lease: null,
+    code: null,
+    note: "",
+    cleanup: "done",
+    createdAt: at,
+    startedAt: at,
+    endedAt: at,
+  });
+  const client = f.client();
+  const poll = () => client.benchJobPoll(job.id);
+  f.store.putRun(run);
+  f.store.putRun({ ...run, id: earlier });
+  await expect(poll()).rejects.toMatchObject({
+    status: 404,
+    message: expect.stringContaining(firstScore),
+  });
+  const pending = { status: "pending", jobId: job.id };
+  const lease = Lease.parse({
+    id: "held",
+    runId: firstScore,
+    node: "fixture",
+    gpuIds: [],
+    cpus: 1,
+    memGB: 1,
+    state: "active",
+    createdAt: at,
+    releasedAt: null,
+  });
+  const score = { ...run, id: firstScore };
+  f.store.putRun({ ...score, cleanup: "pending" });
+  expect(await poll()).toEqual(pending);
+  f.store.putRun({ ...score, lease });
+  expect(await poll()).toEqual(pending);
+  f.store.putRun(score);
+  f.store.putLease(lease);
+  expect(await poll()).toEqual(pending);
+  f.store.putRun({ ...score, cleanup: "failed" });
+  expect(await poll()).toEqual({ status: "cleanup_failed", jobId: job.id, runs: [firstScore] });
+  await expect(waitForBench(client, job.id)).rejects.toThrow(/cleanup failed.*first-score/);
+  f.store.putRun(score);
+  f.store.putLease({ ...lease, state: "released", releasedAt: at });
+  f.store.putRun({ ...run, id: earlier, state: "running" });
+  expect(await poll()).toEqual(pending);
+  f.store.putRun({ ...run, id: earlier });
+  expect(await poll()).toEqual({ status: "ready", detail: await client.benchJob(job.id) });
+  const reads = vi.spyOn(client, "get");
+  expect(await waitForBench(client, job.id)).toEqual(await client.benchJob(job.id));
+  expect(reads).not.toHaveBeenCalled();
+});
+
+it("pages complete method configurations in stable order even when a Job has no name", async () => {
+  const f = setup();
+  const base = f.put("z");
+  f.store.putJob({ ...base, spec: { ...base.spec, name: undefined } });
+  for (let i = 0; i < 15; i++) f.put(`entry-${i}`);
+  const expected = BenchJobMethodsList.parse(await f.get("limit=13"));
+  const { benchJobsPage } = f.client();
+  const first = await benchJobsPage({ limit: 13 }, "methods");
+  expect(first).toEqual(expected);
+  expect(first.jobs[0]?.spec.name).toBeUndefined();
+  f.store.deleteJob(first.next?.id as string);
+  const last = await benchJobsPage({ before: first.next ?? undefined }, "methods");
+  expect(last.next).toBeNull();
+  expect(last.jobs.map(({ id }) => id)).toEqual(["entry-10", "entry-1", "entry-0"]);
+});
+
+it("refreshes a consolidated job and drops the consumed job from summary pages", () => {
+  const f = setup();
+  const target = f.put("target");
+  const source = f.put("source");
+  f.trial(target, true);
+  f.trial(source, false);
+  const page = () => f.bench.jobSummaries(2).jobs;
+  expect(page().map((j) => j.summary[0]?.pending)).toEqual([1, 0]);
+  const transferred = f.store.trials(source.id).map((t) => ({ ...t, jobId: target.id }));
+  f.store.consolidateJob(target, transferred, [source.id], []);
+  expect(page()).toMatchObject([{ id: target.id, summary: [{ pending: 0, valid: 1 }] }]);
+  f.put(source.id, "running", "recreated");
+  expect(page()[1]).toMatchObject({ spec: { name: "recreated" }, summary: [{ trials: 0 }] });
+});
+
+it("reuses only unchanged job summaries and never publishes rolled back or mutated results", () => {
+  const f = setup();
+  const first = f.put("first");
+  const second = f.put("second");
+  f.trial(first, false);
+  f.trial(second, true);
+  const aggregate = vi.spyOn(f.store, "jobSummaries");
+  const page = () => f.bench.jobSummaries(2);
+  const initial = page();
+  expect(aggregate).toHaveBeenCalledOnce();
+  const result = initial.jobs[0]?.summary[0];
+  if (!result) throw new Error("expected a fixture summary");
+  result.valid = 100;
+  expect(page().jobs[0]?.summary[0]?.valid).toBe(0);
+  expect(aggregate).toHaveBeenCalledOnce();
+  f.trial(second, false);
+  expect(page().jobs[0]?.summary[0]?.valid).toBe(1);
+  expect(aggregate.mock.calls.at(-1)?.[0].map((j) => j.id)).toEqual(["second"]);
+  expect(() =>
+    f.store.tx(() => {
+      f.trial(first, true);
+      expect(page().jobs[1]?.summary[0]?.pending).toBe(1);
+      throw new Error("rollback");
+    }),
+  ).toThrow("rollback");
+  expect(page().jobs[1]?.summary[0]?.pending).toBe(0);
+  f.store.putJob({ ...second, folder: "moved" });
+  expect(page().jobs[0]?.folder).toBe("moved");
+  f.store.deleteJob("second");
+  f.put("second", "running", "replacement");
+  expect(page().jobs[0]).toMatchObject({
+    state: "running",
+    spec: { name: "replacement" },
+    summary: [{ trials: 0 }],
+  });
 });
 
 it("keeps the array client compatible and exposes filtered pages with exact cursors", async () => {
@@ -255,14 +632,15 @@ it("exports the entire folder across pages, deduplicating IDs and batching large
   const batches = vi.spyOn(client, "benchExperimentConfig");
   const program = new Command().exitOverride();
   registerBench(program, async () => client, vi.fn());
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  const file = join(f.home, "study.json");
+  const progress = vi.spyOn(console, "error").mockImplementation(() => {});
+  const file = join(f.home, "study plan.json");
   await program.parseAsync(
     ["bench", "export-config", "20261217-171908-1000", "--folder", "study", "-o", file],
     { from: "user" },
   );
   const result = ExperimentConfig.parse(JSON.parse(readFileSync(file, "utf8")));
   expect(result.jobs.map((job) => job.id)).toEqual(expected);
+  expect(progress).toHaveBeenLastCalledWith(`orbit bench rerun '${file}' --check`);
   expect(batches.mock.calls.length).toBeGreaterThan(1);
   expect(result.setup.filter((line) => line.startsWith("orbit bench rerun"))).toHaveLength(1);
 });

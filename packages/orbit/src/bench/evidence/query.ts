@@ -19,7 +19,6 @@ import {
   type Run,
   type SolveFeedbackEvidence,
   type TrajectoryExportRequest,
-  type Trial,
   type UsageEvidence,
   type VerificationEvidence,
 } from "../../contracts/index.ts";
@@ -110,8 +109,9 @@ export async function queryEvidence(
   }
   const page = q.cursor ? pages?.get(q.cursor) : undefined;
   const previous = page?.report === report ? page : undefined;
-  const selection = previous?.selection ?? selectSamples(report, q);
-  const scope = previous?.scope ?? new Set(selection.samples.map((s) => s.entry.trial));
+  const selection = previous?.selection ?? selectSamples(report, q, q.include.includes("usage"));
+  const scope =
+    previous?.scope ?? new Set(q.include.length ? selection.samples.map((s) => s.entry.trial) : []);
   const ctx = new Context(store, report, q, reader, scope, signal);
   const limit = q.content ? Math.min(q.limit, CONTENT_LIMIT) : q.limit;
   const samples: EvidenceSample[] = [];
@@ -163,18 +163,17 @@ export async function queryEvidence(
  * `samples.jsonl` rows of an export: the same selection and per-sample evidence as a query over the
  * same reports, with environment traces inline. Agent trajectories are exported as files instead.
  */
-export async function exportSamples(
+export async function* exportSamples(
   store: Store,
   reports: { report: BenchReport; trials?: string[] }[],
   request: TrajectoryExportRequest,
   reader: EvidenceReader,
   signal?: AbortSignal,
-): Promise<EvidenceSample[]> {
+): AsyncGenerator<EvidenceSample[]> {
   const include = request.include.filter(
     (kind): kind is Exclude<EvidenceKind, "agent_trajectory"> =>
       kind !== "scores" && kind !== "agent_trajectory",
   );
-  const rows: EvidenceSample[] = [];
   for (const { report, trials } of reports) {
     const pages: EvidencePages = new Map();
     let cursor: string | undefined;
@@ -200,23 +199,23 @@ export async function exportSamples(
         signal,
         pages,
       );
-      rows.push(...page.samples);
+      yield page.samples;
       cursor = page.nextCursor ?? undefined;
     } while (cursor);
   }
-  return rows;
 }
 
 class Context {
   private readonly store: Store;
   private readonly report: BenchReport;
   private readonly q: EvidenceQuery;
+  private readonly include: Set<EvidenceKind>;
   private readonly reader: EvidenceReader;
   private readonly signal: AbortSignal | undefined;
   /** Trials of the whole selection (every page), which shared Runs must stay within. */
   private readonly scope: Set<string>;
   private readonly runs = new Map<string, Run | null>();
-  private readonly owners = new Map<string, Trial[]>();
+  private readonly owners = new Map<string, { shared: boolean; outside: boolean }>();
   private readonly loaded = new Map<string, Promise<AtifTrajectory | null>>();
   private readonly listings = new Map<string, Promise<Artifacts>>();
   constructor(
@@ -230,6 +229,7 @@ class Context {
     this.store = store;
     this.report = report;
     this.q = q;
+    this.include = new Set(q.include);
     this.reader = reader;
     this.signal = signal;
     this.scope = scope;
@@ -242,16 +242,14 @@ class Context {
   }
 
   /** Other samples' evidence lives in this Run, so its contents are not cut along task metadata. */
-  private ownersOf(id: string): { shared: boolean; outside: boolean } {
+  private ownersOf(id: string) {
     let owners = this.owners.get(id);
     if (!owners) {
-      owners = this.store.trialsByRun(id);
+      const ids = this.store.trialIdsByRun(id);
+      owners = { shared: ids.length > 1, outside: ids.some((trial) => !this.scope.has(trial)) };
       this.owners.set(id, owners);
     }
-    return {
-      shared: owners.length > 1,
-      outside: owners.some((t) => !this.scope.has(t.id)),
-    };
+    return owners;
   }
 
   private load(run: Run, digest: string | undefined) {
@@ -259,7 +257,7 @@ class Context {
     let value = this.loaded.get(key);
     if (!value) {
       value = this.reader.trajectory(run, digest);
-      this.loaded.set(key, value);
+      if (this.ownersOf(run.id).shared) this.loaded.set(key, value);
     }
     return value;
   }
@@ -287,7 +285,7 @@ class Context {
       verifyRunId: e.verifyRunId,
       evidence: {},
     };
-    for (const kind of new Set(this.q.include)) {
+    for (const kind of this.include) {
       this.signal?.throwIfAborted();
       if (kind === "agent_trajectory") row.evidence[kind] = await this.agent(s);
       else if (kind === "environment_trajectory") row.evidence[kind] = await this.environment(s);
@@ -297,13 +295,6 @@ class Context {
       else row.evidence[kind] = this.usage(s);
     }
     return row;
-  }
-
-  private trajectoryErrors(run: Run): string | undefined {
-    return this.store
-      .events(run.id)
-      .filter((event) => event.kind === "trajectory_error")
-      .at(-1)?.message;
   }
 
   private async agent(s: ReportSample): Promise<AgentTrajectoryEvidence> {
@@ -334,7 +325,8 @@ class Context {
           status: "unsupported",
           reason: `${run.transcript.agent} has no supported session parser`,
         };
-      const error = this.trajectoryErrors(run);
+      const error = this.store.eventsPage(run.id, { kind: "trajectory_error", limit: 1 })[0]
+        ?.message;
       return error
         ? { ...base, status: "unconvertible", reason: error }
         : { ...base, status: "missing", reason: "no Agent trajectory was saved" };
@@ -383,12 +375,11 @@ class Context {
     }
   }
 
-  /** The public review the revision froze, or why it can no longer be attributed to it. */
   private readonly scorings = new Map<string, AdoptedScoring | undefined>();
   /** The attempt and scoring the entry adopted, located by D3's positions (Run IDs if older). */
   private scoring(e: ReportEntry): AdoptedScoring | undefined {
     if (!this.scorings.has(e.trial)) {
-      const trial = this.store.getTrial(e.trial);
+      const trial = this.store.getTrial(e.trial, e.batch ? "scoring" : undefined);
       this.scorings.set(e.trial, trial ? adoptedScoring(trial, e) : undefined);
     }
     return this.scorings.get(e.trial);
@@ -623,9 +614,7 @@ class Context {
         complete: false,
         reason: "no solve Run",
       };
-    const cost = this.report.methods
-      .find((m) => m.method === s.method)
-      ?.costs?.find((c) => c.run === e.solveRunId);
+    const cost = s.cost;
     if (cost)
       return {
         status: "available",

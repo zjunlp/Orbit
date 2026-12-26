@@ -10,6 +10,7 @@ import {
   summarizeWindow,
 } from "./analysis.ts";
 import { elapsedText, stages } from "./format.ts";
+import { LongFilter } from "./LongFilter.tsx";
 
 const labels: Record<Dimension, string> = {
   benchmark: "Benchmark",
@@ -34,24 +35,35 @@ export function FilterBar({
   const options = useMemo(() => filterOptions(trace.runs), [trace.runs]);
   return (
     <div className="sc-filters">
-      {options.map(({ key, options }) => (
-        <label key={key}>
-          {labels[key]}
-          <select
-            className="input"
+      {options.map(({ key, options }) =>
+        options.length > 200 ? (
+          <LongFilter
+            key={key}
+            label={labels[key]}
+            name={key}
+            options={options}
             value={filters[key] ?? ""}
-            aria-label={`Filter by ${key}`}
-            onChange={(e) => change({ ...filters, [key]: e.target.value })}
-          >
-            <option value="">All</option>
-            {options.map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </label>
-      ))}
+            choose={(value) => change({ ...filters, [key]: value })}
+          />
+        ) : (
+          <label key={key}>
+            {labels[key]}
+            <select
+              className="input"
+              value={filters[key] ?? ""}
+              aria-label={`Filter by ${key}`}
+              onChange={(e) => change({ ...filters, [key]: e.target.value })}
+            >
+              <option value="">All</option>
+              {options.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+        ),
+      )}
       {!options.length ? (
         <span>No filter metadata in this trace.</span>
       ) : (

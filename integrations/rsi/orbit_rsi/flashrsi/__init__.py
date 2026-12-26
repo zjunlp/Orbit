@@ -4,7 +4,7 @@ import asyncio
 
 from orbit_evals import EvaluationClient
 
-from .._binding import selected_agent
+from .._binding import client_options, selected_agent
 from .candidate import plain
 
 
@@ -31,11 +31,7 @@ async def create_evaluator(options, *, benchmark_config):
         raise ValueError(f"unknown FlashRSI evaluation options: {sorted(set(options) - allowed)}")
     if not options.get("work_root"):
         raise ValueError("FlashRSI requires an evaluation work_root")
-    client = EvaluationClient(
-        work_root=options["work_root"],
-        orbit=options.get("orbit", ("orbit",)),
-        folder=options.get("folder", ""),
-    )
+    client = EvaluationClient(**client_options(options))
     try:
         catalog = await asyncio.to_thread(
             client.catalog, benchmark_config["name"], agent=selected_agent(options)

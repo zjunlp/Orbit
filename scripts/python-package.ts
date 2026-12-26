@@ -23,6 +23,8 @@ const payload = join(project, "orbit_cli/_payload");
 function run(command: string, args: string[], cwd = root): string {
   const result = spawnSync(command, args, {
     cwd,
+    // The payload version check must not read the maintainer's Orbit configuration.
+    env: { ...process.env, ORBIT_HOME: join(temp, "home"), ORBIT_DATA: join(temp, "data") },
     encoding: "utf8",
     timeout: 180_000,
     maxBuffer: 8 * 1024 * 1024,

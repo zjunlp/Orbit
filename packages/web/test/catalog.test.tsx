@@ -133,11 +133,13 @@ it("offers ordinary evaluation and rescore for a policy registration without fix
   const e = { ...entry([]), capabilities: { methods: ["policy"] } } as CatalogEntry;
   const detail = renderToStaticMarkup(<CalibrationDetail e={e} />);
   expect(detail).toContain("Policy calibration requires fixed batches");
-  expect(detail).toContain("orbit bench run --sample-plan");
-  expect(detail).toContain("orbit bench rescore");
+  expect(detail).toContain(
+    "orbit bench run b --method model=policy,policyRef=POLICY --sample-plan samples.json",
+  );
+  expect(detail).toContain("orbit bench rescore JOB --trial TRIAL");
 });
 
-it("shows completed execution waiting for cleanup without claiming acceptance", () => {
+it("keeps policy rescoring and cleanup distinct from acceptance", () => {
   const policy = report({
     mode: "policy",
     policyRef: "groot",
@@ -153,7 +155,7 @@ it("shows completed execution waiting for cleanup without claiming acceptance", 
   const e = { ...entry([]), policyChecks: [policy] };
   expect(renderToStaticMarkup(<CalibrationCell e={e} />)).toContain("Policy check running");
   expect(renderToStaticMarkup(<CalibrationDetail e={e} />)).toContain(
-    "execution finished; waiting for resource cleanup",
+    "waiting for rescoring or resource cleanup",
   );
 });
 

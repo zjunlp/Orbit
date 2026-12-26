@@ -71,6 +71,12 @@ it("selects, reduces and renders without evaluating anything", () => {
   expect(() => render("{{missing}}", {})).toThrow(/unknown placeholder/);
 });
 
+it("scores a result array larger than the argument limit", () => {
+  const values = Array<number>(200_000).fill(0);
+  values[values.length - 1] = 1;
+  expect(reduce(select({ values }, "values[*]"), "max")).toBe(1);
+});
+
 it("declares tasks, metrics and capabilities from the manifest", () => {
   const reply = AdapterTasksResponse.parse(
     handle(manifestAdapter, { protocol: 1, op: "tasks", benchmark }),

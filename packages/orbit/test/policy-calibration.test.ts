@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
+import { CalibrationLifecycle } from "../src/bench/calibration.ts";
 import { planConsolidation } from "../src/bench/consolidate.ts";
 import { AdapterClient } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
@@ -20,6 +21,7 @@ import {
   CalibrationReport,
   CalibrationRequest,
   formatCalibration,
+  NodeResources,
   Run,
 } from "../src/contracts/index.ts";
 import { contentDigest } from "../src/lib/content-digest.ts";
@@ -27,10 +29,11 @@ import { RunService } from "../src/runs/service.ts";
 import * as sessions from "../src/sessions/index.ts";
 import { Store } from "../src/store/index.ts";
 
-const fixtures: { home: string; store: Store; bench: BenchService }[] = [];
-afterEach(() => {
+const fixtures: { home: string; store: Store; runs: RunService; bench: BenchService }[] = [];
+afterEach(async () => {
   for (const f of fixtures.splice(0)) {
     f.bench.stop();
+    await f.runs.stop();
     f.store.close();
     rmSync(f.home, { recursive: true, force: true });
   }
@@ -61,10 +64,21 @@ function fixture(fixedBatch = true) {
   const store = new Store(paths.db);
   const registry = new BenchmarkRegistry(paths.benchmarks);
   registry.put({ name: "synthetic", path: home, adapter: "manifest" });
-  const runs = new RunService({ store, paths, probe: vi.fn() });
+  // Cancellation may wake the scheduler. Keep unrelated synthetic Runs queued.
+  const probe = async () =>
+    NodeResources.parse({
+      node: paths.node,
+      probedAt: new Date().toISOString(),
+      gpus: [],
+      gpuError: null,
+      cpu: { count: 2, load1: 0, busy: 0 },
+      memory: { totalGB: 8, availableGB: 4 },
+      disk: { path: paths.data, totalGB: 32, freeGB: 0 },
+    });
+  const runs = new RunService({ store, paths, probe });
   const deps = { store, paths, runs, registry, self: [process.execPath] };
   const bench = new BenchService(deps);
-  fixtures.push({ home, store, bench });
+  fixtures.push({ home, store, runs, bench });
   const profile = {
     id: "synthetic",
     observations: {},
@@ -240,7 +254,7 @@ it("bounds policy requests and rejects mixing legacy calibration fields or overs
 it("explains how to validate a policy when the benchmark has no fixed batches", async () => {
   const f = fixture(false);
   await expect(f.bench.calibrate(f.request)).rejects.toThrow(
-    /orbit bench run --sample-plan.*orbit bench rescore/,
+    /orbit bench run synthetic --method model=policy,policyRef=synthetic --sample-plan samples\.json.*orbit bench rescore JOB --trial TRIAL/,
   );
   expect(f.submit).not.toHaveBeenCalled();
   expect(f.store.listJobs()).toHaveLength(0);
@@ -377,7 +391,10 @@ it("accepts valid zero native scores, shares a solve, rescores one episode and k
   };
   const { benchmark, ...options } = f.request;
   expect(
-    await calibrate(client as unknown as OrbitClient, benchmark, { ...options, waitMin: 1 }),
+    await calibrate(async () => client as unknown as OrbitClient, benchmark, {
+      ...options,
+      waitMin: 1,
+    }),
   ).toEqual(report);
   expect(client.benchCalibrate).toHaveBeenCalledWith(
     expect.objectContaining({ policyRef: "synthetic", budgetMin: 20, samplePlan: plan() }),
@@ -439,6 +456,83 @@ it.each(["queued", "starting"] as const)(
     );
   },
 );
+
+it("retries an expired policy budget after storage recovers without a new Run event", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const f = fixture();
+  const job = await f.bench.calibrate(f.request);
+  await setImmediate();
+  f.store.db.exec("PRAGMA query_only=ON");
+  await vi.advanceTimersByTimeAsync(20 * 60_000 + 1);
+  expect(f.cancel).not.toHaveBeenCalled();
+  expect(f.store.getJob(job.id)?.calibrationExpiredAt).toBeUndefined();
+  f.store.db.exec("PRAGMA query_only=OFF");
+  await vi.advanceTimersByTimeAsync(32_000);
+  await setImmediate();
+  expect(f.store.getJob(job.id)).toMatchObject({
+    state: "cancelled",
+    calibrationExpiredAt: expect.any(String),
+  });
+  expect(f.cancel).toHaveBeenCalledTimes(1);
+  expect(f.submit).toHaveBeenCalledTimes(1);
+});
+
+it("coalesces calibration Run events and retries a failed deferred lookup until stopped", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const f = fixture();
+  const job = await f.bench.calibrate(f.request);
+  await setImmediate();
+  const source = f.store.getRun(f.store.trials(job.id)[0]?.solveRunId ?? "");
+  if (!source) throw new Error("missing synthetic Run");
+  const run = { ...source, id: "unlinked" };
+  const read = vi.spyOn(f.store, "hasOpenTrials").mockImplementationOnce(() => {
+    throw new Error("fixture lookup failure");
+  });
+  for (let i = 0; i < 10; i++) f.runs.emit("change", { run });
+  await setImmediate();
+  expect(read).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(read).toHaveBeenCalledTimes(2);
+  f.runs.emit("change", { run });
+  f.bench.stop();
+  await setImmediate();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the budget armed if the transaction settling a policy check rolls back", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const f = fixture();
+  const job = await f.bench.calibrate({ ...f.request, rescore: false });
+  await setImmediate();
+  f.bench.stop();
+  const { runs, store } = f;
+  const cancel = vi.fn(async () => {});
+  const lifecycle = new CalibrationLifecycle({
+    store,
+    runs,
+    cancel,
+    rescore: vi.fn(),
+    stopped: () => false,
+  });
+  lifecycle.arm(job);
+  const trials = store.trials(job.id);
+  const run = store.getRun(trials[0]?.solveRunId ?? "");
+  if (!run) throw new Error("missing synthetic Run");
+  const endedAt = new Date().toISOString();
+  expect(() =>
+    store.tx(() => {
+      for (const trial of trials) store.putTrial({ ...trial, state: "done", endedAt });
+      store.putRun({ ...run, state: "succeeded", endedAt });
+      const result = lifecycle.settle({ ...job, state: "done", endedAt });
+      expect(result.calibrationExecutionEndedAt).toBeTruthy();
+      throw new Error("fixture rollback");
+    }),
+  ).toThrow("fixture rollback");
+  expect(store.getJob(job.id)?.calibrationExecutionEndedAt).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(20 * 60_000 + 1);
+  expect(cancel).toHaveBeenCalledOnce();
+  lifecycle.stop();
+});
 
 it("stops all initial CPU verifiers and skips automatic rescore after budget exhaustion", async () => {
   const f = fixture();
@@ -661,22 +755,26 @@ it("restores an older ordinary calibration's completion without launching disabl
   expect(f.submit).not.toHaveBeenCalled();
 });
 
-it("stops an older cancelled evaluation's unlinked solve before scheduling newer jobs", async () => {
-  const f = fixture();
+function interruptAfterRun(f: ReturnType<typeof fixture>) {
   const submit = f.submit.getMockImplementation();
   if (!submit) throw new Error("missing synthetic submission");
-  f.submit.mockImplementation(async (spec) => {
-    // Simulate an older daemon that persisted only the Run.
+  f.submit.mockImplementationOnce(async (spec) => {
     await submit(spec);
-    return new Promise<Run>(() => {});
+    f.bench.stop();
+    throw new Error("synthetic shutdown after persisting the Run but before Trial linkage");
   });
+  return submit;
+}
+
+it("stops an older cancelled evaluation's unlinked solve before scheduling newer jobs", async () => {
+  const f = fixture();
+  const submit = interruptAfterRun(f);
   const job = await f.bench.calibrate(f.request);
   await setImmediate();
   const run = f.store.listRuns({ limit: 10 })[0];
   if (!run) throw new Error("missing durable synthetic Run");
   expect(f.store.trials(job.id).every((t) => !t.solveRunId)).toBe(true);
   const other = await submit({ ...run.spec, tags: { ...run.spec.tags, job: "another-job" } });
-  f.bench.stop();
   f.store.putJob({ ...job, state: "cancelled", spec: { ...job.spec, calibration: undefined } });
   addNewerHistory(f.store);
   const recovered = new BenchService(f.deps);
@@ -692,13 +790,7 @@ it("stops an older cancelled evaluation's unlinked solve before scheduling newer
 
 it("cancels an unlinked durable solve on restart and waits for its cleanup without touching another job", async () => {
   const f = fixture();
-  const submit = f.submit.getMockImplementation();
-  if (!submit) throw new Error("missing synthetic submission");
-  f.submit.mockImplementation(async (spec) => {
-    // Simulate an older daemon that persisted only the Run.
-    await submit(spec);
-    return new Promise<Run>(() => {});
-  });
+  const submit = interruptAfterRun(f);
   const job = await f.bench.calibrate(f.request);
   await setImmediate();
   const run = f.store.listRuns({ limit: 10 })[0];
@@ -706,12 +798,13 @@ it("cancels an unlinked durable solve on restart and waits for its cleanup witho
   expect(f.store.trials(job.id).every((t) => t.state === "pending" && !t.solveRunId)).toBe(true);
   const other = await submit({ ...run.spec, tags: { ...run.spec.tags, job: "another-job" } });
   f.cancel.mockImplementation(async (id) => {
+    // Finish the queue pass before staging cleanup controlled by finish() below.
+    await f.runs.tick();
     const stopping = { ...(f.store.getRun(id) as Run), state: "cancelled" as const };
     f.store.putRun(stopping);
     f.runs.emit("change", { run: stopping });
     return stopping;
   });
-  f.bench.stop();
   f.store.putJob({ ...job, createdAt: new Date(Date.now() - 21 * 60_000).toISOString() });
   const recovered = new BenchService(f.deps);
   const active = fixtures[0];
@@ -721,8 +814,8 @@ it("cancels an unlinked durable solve on restart and waits for its cleanup witho
   recovered.start();
   await expect.poll(() => f.store.trials(job.id).every((t) => t.state === "done")).toBe(true);
   expect(f.cancel).toHaveBeenCalledExactlyOnceWith(run.id);
-  expect(f.store.getRun(run.id)?.state).toBe("cancelled");
-  expect(f.store.getRun(other.id)?.state).toBe("queued");
+  expect(f.store.getRun(run.id)).toMatchObject({ state: "cancelled", cleanup: "pending" });
+  expect(f.store.getRun(other.id)).toMatchObject({ state: "queued", lease: null });
   expect(recovered.job(job.id).calibration).toMatchObject({
     phase: "rescoring",
     calibrated: false,
@@ -967,7 +1060,7 @@ it("restores legacy completion from execution timestamps and keeps later manual 
   expect(f.solve).toHaveBeenCalledTimes(1);
 });
 
-it("keeps CLI polling while execution is finished but cleanup remains", async () => {
+it("distinguishes active rescoring from cleanup when resuming a policy check", async () => {
   vi.useFakeTimers();
   const report = CalibrationReport.parse({
     benchmark: "synthetic",
@@ -994,20 +1087,22 @@ it("keeps CLI polling while execution is finished but cleanup remains", async ()
     benchCalibrate: vi.fn().mockResolvedValue({ id: "job" }),
     benchJob: vi
       .fn()
-      .mockResolvedValueOnce({ calibration: report })
+      .mockResolvedValueOnce({ calibration: report, trials: [{ state: "verifying" }] })
+      .mockResolvedValueOnce({ calibration: report, trials: [{ state: "done" }] })
       .mockResolvedValueOnce({ calibration: { ...report, phase: "done", calibrated: true } }),
   };
   const progress = vi.fn();
-  const waiting = calibrate(client as unknown as OrbitClient, "synthetic", {
+  const waiting = calibrate(async () => client as unknown as OrbitClient, "synthetic", {
     policyRef: "synthetic",
     samplePlan: plan(),
     waitMin: 1,
     progress,
   });
-  await vi.advanceTimersByTimeAsync(3000);
+  await vi.advanceTimersByTimeAsync(6000);
   expect((await waiting).calibrated).toBe(true);
+  expect(progress).toHaveBeenCalledWith("rescoring from saved evidence");
   expect(progress).toHaveBeenCalledWith("execution finished; waiting for resource cleanup");
-  expect(client.benchJob).toHaveBeenCalledTimes(2);
+  expect(client.benchJob).toHaveBeenCalledTimes(3);
 });
 
 it("stops the selected rescore when the budget expires after the job initially ended", async () => {
@@ -1063,17 +1158,19 @@ it("keeps generated CLI recovery IDs in errors and rejects empty explicit IDs", 
   const benchCalibrate = vi.fn().mockRejectedValue(new Error("Explicit lost response"));
   const client = { benchCalibrate } as unknown as OrbitClient;
   const progress = vi.fn();
-  await expect(calibrate(client, "fixture", { waitMin: 1, progress })).rejects.toThrow(
+  await expect(calibrate(async () => client, "fixture", { waitMin: 1, progress })).rejects.toThrow(
     /Calibration request [0-9a-f-]{36}.*orbit bench submission/s,
   );
   const requestId = benchCalibrate.mock.calls[0]?.[0].requestId;
   expect(progress).toHaveBeenCalledWith(`Calibration request ${requestId}`);
   const command = new Command();
-  registerBench(command, async () => client, vi.fn());
+  const connect = vi.fn(async () => client);
+  registerBench(command, connect, vi.fn());
   await expect(
     command.parseAsync(["bench", "calibrate", "fixture", "--request-id", "", "--json"], {
       from: "user",
     }),
   ).rejects.toThrow();
+  expect(connect).not.toHaveBeenCalled();
   expect(benchCalibrate).toHaveBeenCalledTimes(1);
 });

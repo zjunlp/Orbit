@@ -43,7 +43,7 @@ it("waits for loaded rows before spending the scroll restoration retries", async
     },
   };
   const list = { current: element };
-  const done = { current: false };
+  const done = { current: null };
   const frames: (() => void)[] = [];
   vi.stubGlobal("sessionStorage", { getItem: () => "320" });
   vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
@@ -82,19 +82,21 @@ it("does not block navigation when scroll persistence reaches the browser quota"
 });
 
 it("leaves a loaded list usable when scroll restoration is blocked", async () => {
-  vi.stubGlobal("sessionStorage", {
-    getItem: () => {
-      throw new DOMException("Blocked", "SecurityError");
-    },
+  const getItem = vi.fn(() => {
+    throw new DOMException("Blocked", "SecurityError");
   });
+  vi.stubGlobal("sessionStorage", { getItem });
   const frame = vi.fn();
   vi.stubGlobal("requestAnimationFrame", frame);
   const list = { current: { scrollTop: 0 } };
-  const done = { current: false };
+  const done = { current: null };
   hooks.refs = [list, done];
   const { useScrollRestore } = await import("../src/lib/scroll.ts");
   useScrollRestore("runs", true);
   expect(() => hooks.effect?.()).not.toThrow();
-  expect(done.current).toBe(true);
+  hooks.refs = [list, done];
+  useScrollRestore("runs:2", true);
+  hooks.effect?.();
+  expect(getItem).toHaveBeenCalledOnce();
   expect(frame).not.toHaveBeenCalled();
 });

@@ -9,7 +9,10 @@ function toggleMenu(open) {
   if (open === nav.classList.contains("open")) return;
   menu.setAttribute("aria-expanded", String(open));
   nav.classList.toggle("open", open);
-  if (open) nav.querySelector("a").focus({ preventScroll: true });
+  if (open) {
+    nav.scrollTop = 0;
+    nav.querySelector("a").focus({ preventScroll: true });
+  }
 }
 
 menu.addEventListener("click", () => toggleMenu(!nav.classList.contains("open")));
@@ -28,6 +31,32 @@ document.addEventListener("focusin", (event) => {
 
 const sections = document.querySelectorAll("main section[id]");
 const bar = document.querySelector("header");
+function readingPosition() {
+  // A fragment can be stale after scrolling to a specific step in the tutorial.
+  const fragment = document.getElementById(location.hash.slice(1));
+  const aligned =
+    fragment && Math.abs(fragment.getBoundingClientRect().top - bar.offsetHeight) < 16;
+  const target = aligned
+    ? fragment
+    : document
+        .elementFromPoint(innerWidth / 2, innerHeight / 2)
+        ?.closest("#start :is(h2, h3, p, small, .command, .guide, .setup)");
+  if (!target) return;
+  const top = target.getBoundingClientRect().top;
+  const hash = location.hash;
+  return () => {
+    if (location.hash !== hash) return;
+    const visible = target.getClientRects().length
+      ? target
+      : target.closest(".setup")?.querySelector("div[id]:not([hidden]) .command");
+    if (!visible) return;
+    if (aligned) visible.scrollIntoView({ behavior: "instant" });
+    else window.scrollBy({ top: visible.getBoundingClientRect().top - top, behavior: "instant" });
+    markSection();
+  };
+}
+const reading = window.scrollY ? readingPosition() : null;
+
 function markSection() {
   const top = bar.offsetHeight + 55;
   const bottom = window.scrollY + window.innerHeight >= document.body.scrollHeight - 2;
@@ -36,13 +65,15 @@ function markSection() {
     if (bottom || section.getBoundingClientRect().top <= top) current = `#${section.id}`;
   }
   const active = nav.querySelector("[aria-current]");
-  if (active.getAttribute("href") === current) return;
-  active.removeAttribute("aria-current");
+  if (active?.getAttribute("href") === current) return;
+  active?.removeAttribute("aria-current");
   nav.querySelector(`a[href="${current}"]`).setAttribute("aria-current", "location");
 }
 window.addEventListener("scroll", markSection, { passive: true });
 window.addEventListener("resize", markSection);
-window.matchMedia("(max-width: 860px)").addEventListener("change", () => toggleMenu(false));
+new ResizeObserver(() => {
+  if (!menu.offsetWidth) toggleMenu(false);
+}).observe(menu);
 
 const search = document.querySelector("#query");
 const families = [...document.querySelectorAll("[data-family]")];
@@ -124,6 +155,18 @@ function updateStageHint() {
 
 const installer = document.querySelector("#installer");
 const tools = [...document.querySelectorAll("[data-tool]")];
+const readers = [...document.querySelectorAll("[data-reader]")];
+const methods = [...document.querySelectorAll("[data-method]")].map((row) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = row.className;
+  button.dataset.method = row.dataset.method;
+  button.append(...row.children);
+  row.replaceWith(button);
+  return button;
+});
+const evidence = document.querySelector("#evidence-cmd");
+const defaultMethod = methods.find((button) => button.dataset.method === "oracle");
 const guideLinks = document.querySelectorAll('a[href^="guide/"]');
 
 function syncGuideLinks() {
@@ -137,6 +180,7 @@ function syncGuideLinks() {
 }
 
 function switchPanel(button) {
+  clearCopy();
   for (const item of button.parentElement.querySelectorAll("button")) {
     item.setAttribute("aria-pressed", String(item === button));
     document.getElementById(item.getAttribute("aria-controls")).hidden = item !== button;
@@ -163,20 +207,25 @@ function showPanel(hash) {
     if ((button.dataset.group || button.dataset.stage) === target) switchPanel(button);
   }
 }
+function saveSelection(hash, params = {}) {
+  if (location.protocol === "file:") return;
+  const url = new URL(location.href);
+  if (hash) url.hash = hash;
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  history.replaceState(null, "", url);
+}
 function selectPanel(button) {
   switchPanel(button);
-  const hash = button.dataset.group || button.dataset.stage;
-  if ((hash || button.dataset.tool) && location.protocol !== "file:") {
-    const url = new URL(location.href);
-    if (hash) url.hash = hash;
-    if (button.dataset.tool) url.searchParams.set("installer", button.dataset.tool);
-    history.replaceState(null, "", url);
-  }
+  const { group, stage, tool, reader } = button.dataset;
+  if (tool) saveSelection(null, { installer: tool });
+  else if (reader) saveSelection("read-results", { reader });
+  else saveSelection(group || stage);
 }
-
-function restoreInstaller() {
-  const value = new URLSearchParams(location.search).get("installer");
-  switchPanel(tools.find((button) => button.dataset.tool === value) ?? tools[0]);
+function restoreSelections() {
+  const params = new URLSearchParams(location.search);
+  switchPanel(tools.find((b) => b.dataset.tool === params.get("installer")) ?? tools[0]);
+  switchPanel(readers.find((b) => b.dataset.reader === params.get("reader")) ?? readers[0]);
+  showMethod(methods.find((b) => b.dataset.method === params.get("method")) ?? defaultMethod);
 }
 
 for (const button of document.querySelectorAll(
@@ -195,13 +244,11 @@ for (const link of document.querySelectorAll('a[href^="#"]')) {
 window.addEventListener("popstate", () => {
   showPanel(location.hash);
   if (location.protocol !== "file:") {
-    restoreInstaller();
+    restoreSelections();
     const en = new URLSearchParams(location.search).get("lang") === "en";
     if (en !== english()) setLanguage(en);
   }
 });
-restoreInstaller();
-showPanel(location.hash);
 
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -220,44 +267,61 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     selectPanel(document.querySelector('[data-group="benchmarks"]'));
     search.focus({ preventScroll: true });
-    const section = document.querySelector("#integrations");
-    const bounds = search.getBoundingClientRect();
-    if (bounds.top < bar.offsetHeight || bounds.bottom > window.innerHeight)
-      section.scrollIntoView();
+    const field = search.closest(".search").getBoundingClientRect();
+    if (field.top < bar.offsetHeight || field.bottom > innerHeight) {
+      const section = document.querySelector("#integrations");
+      const fits =
+        field.bottom - section.getBoundingClientRect().top <= innerHeight - bar.offsetHeight;
+      (fits ? section : search.closest(".tools")).scrollIntoView();
+    }
   }
 });
 
-const evidence = document.querySelector("#evidence-cmd");
-const methods = document.querySelectorAll("[data-method]");
+function showMethod(button) {
+  clearCopy();
+  const method = button.dataset.method;
+  const correct = method === "oracle";
+  const filter = correct ? "--outcome pass" : "--outcome fail";
+  document.querySelector("#outcome").textContent = filter;
+  document.querySelector("#matched").textContent = `${method} #1 · ${method} #2`;
+  document.querySelector("#raw-score").textContent = correct ? "valid · 1 / 1" : "valid · 0 / 1";
+  document.querySelector("#evidence-filter").textContent = filter;
+  document.querySelector('[data-copy="evidence-cmd"]').ariaLabel =
+    label("复制 ", "Copy ") + evidence.textContent;
+  for (const row of methods) {
+    row.setAttribute("aria-pressed", String(button === row));
+    document.getElementById(`${row.dataset.method}-note`).hidden = button !== row;
+  }
+}
 for (const button of methods)
   button.addEventListener("click", () => {
-    const method = button.dataset.method;
-    const correct = method === "oracle";
-    const filter = correct ? "--outcome pass" : "--outcome fail";
-    document.querySelector("#outcome").textContent = filter;
-    document.querySelector("#matched").textContent = `${method} #1 · ${method} #2`;
-    document.querySelector("#raw-score").textContent = correct ? "valid · 1 / 1" : "valid · 0 / 1";
-    document.querySelector("#evidence-filter").textContent = filter;
-    document.querySelector('[data-copy="evidence-cmd"]').ariaLabel =
-      label("复制 ", "Copy ") + evidence.textContent;
-    for (const row of methods) {
-      row.setAttribute("aria-pressed", String(button === row));
-      document.getElementById(`${row.dataset.method}-note`).hidden = button !== row;
-    }
+    showMethod(button);
+    saveSelection("report", { method: button.dataset.method });
   });
 
 const copies = document.querySelectorAll("[data-copy]");
-let timeout;
+let activeCopy;
+function clearCopy() {
+  if (!activeCopy) return;
+  clearTimeout(activeCopy.timer);
+  activeCopy.button.classList.remove("done");
+  notice.textContent = "";
+  activeCopy = null;
+}
 for (const button of copies) {
   button.addEventListener("click", async () => {
+    clearCopy();
+    const request = { button };
+    activeCopy = request;
     const code = document.getElementById(button.dataset.copy);
-    clearTimeout(timeout);
-    for (const other of copies) other.classList.remove("done");
+    notice.classList.toggle("above", code.getBoundingClientRect().top > innerHeight / 2);
     try {
       await navigator.clipboard.writeText(code.textContent);
+      if (activeCopy !== request) return;
       button.classList.add("done");
       notice.textContent = label("已复制", "Copied");
     } catch {
+      if (activeCopy !== request) return;
       const range = document.createRange();
       range.selectNodeContents(code);
       const selection = window.getSelection();
@@ -265,24 +329,33 @@ for (const button of copies) {
       selection.addRange(range);
       notice.textContent = label("已选中文字，请手动复制", "Text selected. Copy manually.");
     }
-    timeout = setTimeout(() => {
-      notice.textContent = "";
-      button.classList.remove("done");
-    }, 2100);
+    request.timer = setTimeout(clearCopy, 2100);
   });
 }
 
 function setLanguage(en) {
+  clearCopy();
   document.documentElement.lang = en ? "en" : "zh-CN";
   document.title = label("Orbit · Agent 评测与资源调度", "Orbit · Agent evaluation and scheduling");
   for (const element of document.querySelectorAll("[data-en]")) {
-    element.dataset.zh ??= element.textContent;
-    element.textContent = en ? element.dataset.en : element.dataset.zh;
+    const key = element instanceof HTMLMetaElement ? "content" : "textContent";
+    element.dataset.zh ??= element[key];
+    element[key] = en ? element.dataset.en : element.dataset.zh;
   }
+  const canonical = document.querySelector(
+    `link[hreflang="${document.documentElement.lang}"]`,
+  ).href;
+  document.querySelector('link[rel="canonical"]').href = canonical;
+  document.querySelector('meta[property="og:url"]').content = canonical;
+  document.querySelector('meta[property="og:title"]').content = document.title;
+  document.querySelector('meta[property="og:description"]').content = document.querySelector(
+    'meta[name="description"]',
+  ).content;
   syncGuideLinks();
   nav.ariaLabel = label("主导航", "Main navigation");
   menu.ariaLabel = label("菜单", "Menu");
   language.ariaLabel = label("Switch to English", "切换到中文");
+  language.lang = label("en", "zh-CN");
   installer.ariaLabel = label("安装方式", "Installer");
   search.ariaLabel = label("搜索基准", "Search benchmarks");
   search.placeholder = label("搜索名称或 ID", "Search name or ID");
@@ -301,10 +374,10 @@ function setLanguage(en) {
   syncMotion();
 }
 language.addEventListener("click", () => {
+  const restore = readingPosition();
   setLanguage(!english());
-  const url = new URL(location.href);
-  url.searchParams.set("lang", english() ? "en" : "zh");
-  if (location.protocol !== "file:") history.replaceState(null, "", url);
+  restore?.();
+  saveSelection(null, { lang: english() ? "en" : "zh" });
 });
 
 // The original orbit is a tilted ellipse. Its ends appear slower and the near pass appears larger.
@@ -317,7 +390,8 @@ const satellite = document.querySelector("#satellite");
 const panel = document.querySelector("#panel");
 const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 const orbitLength = track.getTotalLength();
-let paused = reduced.matches;
+let pauseOverride = null;
+const isPaused = () => pauseOverride ?? reduced.matches;
 let visible = false;
 let frame;
 let lastTime;
@@ -356,7 +430,9 @@ function orbit(time) {
 function syncMotion() {
   cancelAnimationFrame(frame);
   lastTime = undefined;
-  if (visible && !document.hidden && !paused) frame = requestAnimationFrame(orbit);
+  const paused = isPaused();
+  if (visible && !document.hidden && !paused && document.activeElement !== slider)
+    frame = requestAnimationFrame(orbit);
   motion.classList.toggle("paused", paused);
   const labels =
     document.documentElement.lang === "en"
@@ -366,16 +442,19 @@ function syncMotion() {
 }
 
 motion.addEventListener("click", () => {
-  paused = !paused;
+  pauseOverride = !isPaused();
   syncMotion();
 });
 reduced.addEventListener("change", () => {
-  paused = reduced.matches;
+  // Respect a new motion preference without discarding a manually selected position.
+  if (pauseOverride === false) pauseOverride = null;
   syncMotion();
 });
 document.addEventListener("visibilitychange", syncMotion);
+slider.addEventListener("focus", syncMotion);
+slider.addEventListener("blur", syncMotion);
 slider.addEventListener("input", () => {
-  paused = true;
+  pauseOverride = true;
   phase = slider.valueAsNumber / 360;
   positionSatellite();
   syncMotion();
@@ -384,6 +463,13 @@ new IntersectionObserver(([entry]) => {
   visible = entry.isIntersecting;
   syncMotion();
 }).observe(document.querySelector(".art"));
+document.documentElement.classList.add("enhanced");
+restoreSelections();
+showPanel("#integrations");
+showPanel("#workflow");
+showPanel(location.hash);
 positionSatellite();
 setLanguage(new URLSearchParams(location.search).get("lang") === "en");
 motion.parentElement.hidden = false;
+// Keep a slow initial fragment jump from undoing a reader's scroll to a command.
+if (reading) requestAnimationFrame(reading);

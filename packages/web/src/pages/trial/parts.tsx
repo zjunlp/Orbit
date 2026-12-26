@@ -2,7 +2,19 @@
 import { Fragment, useState } from "react";
 import { fileUrl } from "../../lib/api.ts";
 import { isBlank, showValue } from "../../lib/review.ts";
+import type { Async } from "../../lib/use.ts";
 import "./review.css";
+
+export function ReadError({ read }: { read: Async<unknown> }) {
+  return (
+    <div className="callout" role="alert">
+      <span>{read.error}</span>
+      <button type="button" className="btn sm" onClick={read.reload} disabled={read.loading}>
+        Retry
+      </button>
+    </div>
+  );
+}
 
 /** The bar above a saved file: where it is, what to know about it, and the original to download. */
 export function FileBar(props: { runId: string; path: string; children?: React.ReactNode }) {

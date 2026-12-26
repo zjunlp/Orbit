@@ -2,15 +2,17 @@
 // release into a private prefix without running package scripts, checks that the CLI reports the
 // requested release, and only then moves it into place.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { AgentVersion, InstalledAgentVersion } from "../contracts/index.ts";
-import { exec } from "../lib/exec.ts";
+import { AgentVersion, type InstalledAgentVersion } from "../contracts/index.ts";
+import { createWithId } from "../lib/creation.ts";
 import { nowIso } from "../lib/ids.ts";
 import { writePrivateJson } from "../lib/private-json.ts";
-import { locateManaged } from "./registry.ts";
-import { MANIFEST, releaseOf, versionDir } from "./versions.ts";
+import { directoryIdentity, ensurePrivateDir } from "../lib/safe-fs.ts";
+import { locateManaged, probeHostVersion } from "./registry.ts";
+import { HOST_PACKAGES, MANIFEST, managedVersion, releaseOf, versionDir } from "./versions.ts";
 
 export const AgentInstallPlan = z.object({
   agent: z.string(),
@@ -21,15 +23,21 @@ export const AgentInstallPlan = z.object({
 });
 export type AgentInstallPlan = z.infer<typeof AgentInstallPlan>;
 
-function run(argv: string[]): Promise<void> {
+function run(argv: string[], signal?: AbortSignal): Promise<void> {
   return new Promise((ok, fail) => {
     const child = spawn(argv[0] as string, argv.slice(1), {
       stdio: ["ignore", "inherit", "inherit"],
+      signal,
     });
-    child.on("error", (e) => fail(new Error(`${argv[0]} could not start: ${e.message}`)));
-    child.on("close", (code) =>
-      code === 0 ? ok() : fail(new Error(`${argv[0]} exited with ${code}`)),
-    );
+    child.on("error", (e) => {
+      // On cancellation, wait for npm to stop writing before removing its workspace.
+      if (!signal?.aborted) fail(new Error(`${argv[0]} could not start: ${e.message}`));
+    });
+    child.on("close", (code, killed) => {
+      if (signal?.aborted) fail(signal.reason);
+      else if (code === 0) ok();
+      else fail(new Error(`${argv[0]} exited with ${killed ?? code}`));
+    });
   });
 }
 
@@ -39,63 +47,124 @@ async function verify(plan: AgentInstallPlan, dir: string): Promise<string> {
     throw new Error(
       `No native ${plan.agent} executable for this platform in ${plan.package}@${plan.version}`,
     );
-  const r = await exec(cli.hostBin, ["--version"]);
+  const r = await probeHostVersion(cli);
   const line = r.stdout.trim().split("\n")[0] ?? "";
-  if (r.code !== 0 || releaseOf(line) !== plan.version)
+  if (r.code !== 0) throw new Error(`${cli.hostBin} --version failed (exit ${r.code})`);
+  const reported = releaseOf(line);
+  if (reported !== plan.version)
     throw new Error(
-      `${cli.hostBin} --version reported "${line || r.stderr.trim()}", not ${plan.version}`,
+      `${cli.hostBin} --version reported ${reported ?? "no version"}. Expected ${plan.version}.`,
     );
   return line;
 }
 
-export async function installAgentVersion(plan: AgentInstallPlan): Promise<InstalledAgentVersion> {
-  const dir = versionDir(plan.root, plan.agent, plan.version);
-  if (existsSync(join(dir, MANIFEST))) {
-    await verify(plan, dir);
-    console.log(`${plan.agent} ${plan.version} is already installed: ${dir}`);
-    return InstalledAgentVersion.parse(JSON.parse(readFileSync(join(dir, MANIFEST), "utf8")));
-  }
-  if (existsSync(dir)) throw new Error(`${dir} exists without an Orbit manifest; remove it first.`);
-  const partial = `${dir}.partial`;
-  rmSync(partial, { recursive: true, force: true });
-  mkdirSync(partial, { recursive: true, mode: 0o700 });
+async function installed(plan: AgentInstallPlan, dir: string): Promise<InstalledAgentVersion> {
+  const release = managedVersion(plan.root, plan.agent, plan.version);
+  if (!release) throw new Error(`${dir} exists without an Orbit manifest matching this release.`);
+  await verify(plan, dir);
+  if (managedVersion(plan.root, plan.agent, plan.version)?.identity !== release.identity)
+    throw new Error("Installation directory changed");
+  return release.record;
+}
+
+async function stageRelease(
+  plan: AgentInstallPlan,
+  dir: string,
+  work: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const prefix = join(work, "release");
+  mkdirSync(prefix, { mode: 0o700 });
+  const identity = directoryIdentity(prefix);
   console.log(`Installing ${plan.package}@${plan.version} (package scripts disabled)`);
-  await run([
-    "npm",
-    "install",
-    "--prefix",
-    partial,
-    "--no-save",
-    "--no-audit",
-    "--no-fund",
-    "--ignore-scripts",
-    ...(plan.registry ? ["--registry", plan.registry] : []),
-    `${plan.package}@${plan.version}`,
-  ]);
-  const record = (cliVersion: string): InstalledAgentVersion => ({
+  await run(
+    [
+      "npm",
+      "install",
+      "--prefix",
+      prefix,
+      "--cache",
+      join(work, "cache"),
+      "--no-save",
+      "--no-audit",
+      "--no-fund",
+      "--ignore-scripts",
+      ...(plan.registry ? ["--registry", plan.registry] : []),
+      `${plan.package}@${plan.version}`,
+    ],
+    signal,
+  );
+  if (!identity || directoryIdentity(prefix) !== identity)
+    throw new Error("Installation directory changed");
+  const record: InstalledAgentVersion = {
     version: plan.version,
     path: dir,
     package: plan.package,
-    cliVersion,
+    cliVersion: "unverified",
     installedAt: nowIso(),
+  };
+  writePrivateJson(join(prefix, MANIFEST), record);
+  record.cliVersion = await verify(plan, prefix);
+  signal?.throwIfAborted();
+  if (directoryIdentity(prefix) !== identity) throw new Error("Installation directory changed");
+  writePrivateJson(join(prefix, MANIFEST), record);
+  if (directoryIdentity(dir)) return;
+  try {
+    renameSync(prefix, dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOTEMPTY") return;
+    throw error;
+  }
+  return identity;
+}
+
+export async function installAgentVersion(
+  plan: AgentInstallPlan,
+  signal?: AbortSignal,
+): Promise<InstalledAgentVersion> {
+  signal?.throwIfAborted();
+  if (HOST_PACKAGES[plan.agent] !== plan.package) throw new Error("Unknown Agent package");
+  const dir = versionDir(plan.root, plan.agent, plan.version);
+  const parent = dirname(dir);
+  ensurePrivateDir(plan.root);
+  ensurePrivateDir(parent);
+  if (directoryIdentity(dir)) {
+    const record = await installed(plan, dir);
+    console.log(`${plan.agent} ${plan.version} is already installed: ${dir}`);
+    return record;
+  }
+  // A suffix such as ".partial" can itself be part of a valid release. Reserve a private
+  // sibling and let createWithId remove it, including npm's cache, on every normal exit.
+  const published = await createWithId(
+    parent,
+    (id) => stageRelease(plan, dir, join(parent, id), signal),
+    `.install-${randomUUID()}`,
+  );
+  // Recheck from the final location without the temporary cache, including concurrent installs.
+  const record = await installed(plan, dir).catch((error: unknown) => {
+    if (published && directoryIdentity(dir) === published) rmSync(dir, { recursive: true });
+    throw error;
   });
-  writePrivateJson(join(partial, MANIFEST), record("unverified"));
-  const cliVersion = await verify(plan, partial);
-  writePrivateJson(join(partial, MANIFEST), record(cliVersion));
-  mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
-  renameSync(partial, dir);
-  await verify(plan, dir);
-  console.log(`Installed ${cliVersion}: ${dir}`);
-  return record(cliVersion);
+  console.log(`Installed ${record.cliVersion}: ${dir}`);
+  return record;
 }
 
 export async function agentInstallMain(file: string): Promise<void> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(new Error("installation cancelled"));
+  process.on("SIGTERM", cancel);
   try {
     if (!process.env.ORBIT_OUTPUT)
       throw new Error("Agent installs must run through the Orbit daemon.");
-    await installAgentVersion(AgentInstallPlan.parse(JSON.parse(readFileSync(file, "utf8"))));
+    await installAgentVersion(
+      AgentInstallPlan.parse(JSON.parse(readFileSync(file, "utf8"))),
+      controller.signal,
+    );
   } catch (e) {
     console.error(`Install failed: ${(e as Error).message}`);
     process.exitCode = 1;
+  } finally {
+    process.off("SIGTERM", cancel);
   }
 }

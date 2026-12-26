@@ -84,14 +84,19 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
         return response.body;
       }
       return (
-        (await outputFile(runs.dirs(run.id).root, join("orbit", "trajectory", path), signal))
-          ?.body ?? null
+        (
+          await outputFile(
+            runs.recordDirs(run.id, "orbit").root,
+            join("orbit", "trajectory", path),
+            signal,
+          )
+        )?.body ?? null
       );
     },
     async feedback(run, path, signal) {
       const file = outputOnWorker(run)
         ? await remoteRecords(() => cluster.file(run, path))
-        : await outputFile(runs.dirs(run.id).output, path, signal);
+        : await outputFile(runs.recordDirs(run.id).output, path, signal);
       if (file && "ok" in file && !file.ok) {
         await file.body?.cancel();
         throw new UserError("solve feedback unavailable");
@@ -101,7 +106,7 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
     },
     async artifacts(run) {
       if (outputOnWorker(run)) return must(await remoteRecords(() => cluster.artifacts(run)));
-      return listArtifacts(runs.dirs(run.id).output);
+      return listArtifacts(runs.recordDirs(run.id).output);
     },
     async environment(run, path, kind, session, options = {}) {
       const limit = replayLimit(kind);
@@ -119,7 +124,7 @@ export function evidenceSources(deps: Pick<AppDeps, "runs" | "cluster">): Eviden
         size = Number(response.headers.get("content-length") ?? 0);
         body = response.body;
       } else {
-        const file = await outputFile(runs.dirs(run.id).output, path, options.signal);
+        const file = await outputFile(runs.recordDirs(run.id).output, path, options.signal);
         if (!file) throw new EvidenceFileError(404, "not found");
         size = file.size;
         body = file.body;

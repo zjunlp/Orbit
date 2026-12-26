@@ -1,8 +1,16 @@
 // Explicit terminal-record fixtures; exercises the real store, daemon HTTP API and file deletion.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
@@ -89,6 +97,7 @@ it.each(["target", "source"])(
     const { job, trials } = f.bench.job(id);
     const preview = await f.bench.consolidate("target", body);
     f.store.addReport(buildReport(job, trials, "finished", 1, at));
+    const reports = vi.spyOn(f.store, "latestReport");
     await expect(
       f.bench.consolidate("target", { ...body, dryRun: false, expect: preview.digest }),
     ).rejects.toThrow("plan changed since preview");
@@ -99,6 +108,7 @@ it.each(["target", "source"])(
     await expect(
       f.bench.consolidate("target", { ...body, dryRun: false, expect: published.digest }),
     ).rejects.toThrow("plan changed since preview");
+    expect(reports).not.toHaveBeenCalled();
     expect(f.store.latestReport(id)?.revision).toBe(1);
     expect(f.store.trialByRun("source.a-solve")?.id).toBe("source.a");
   },
@@ -473,6 +483,119 @@ function fixture(planned = false) {
   return { paths, store, runs, bench, job, trial, auth, registry };
 }
 
+it("preserves all jobs when an outside Trial starts referencing evidence after the preview", async () => {
+  const f = fixture();
+  const options = { sources: ["source"], pruneInvalid: true };
+  const preview = await f.bench.consolidate("target", options);
+  const shared = "target.c-verify";
+  expect(preview.removedRuns).toContain(shared);
+  f.job("z-outside");
+  const other = f.trial("z-outside", "a", true);
+  if (!other.outcome) throw new Error("missing verdict");
+  f.store.putTrial({
+    ...other,
+    history: [{ verifyRunId: shared, outcome: other.outcome, endedAt: at }],
+  });
+  const snapshot = () =>
+    ["source", "target", "z-outside"].map((id) => ({
+      job: f.store.getJob(id),
+      trials: f.store.trials(id),
+      reports: f.store.reports(id),
+    }));
+  const before = snapshot();
+  await expect(f.bench.deleteJob("target")).rejects.toThrow(/shared run/);
+  expect(snapshot()).toEqual(before);
+  await expect(
+    f.bench.consolidate("target", { ...options, dryRun: false, expect: preview.digest }),
+  ).rejects.toThrow(/shared run|belongs to bench job|ownership/);
+  expect(snapshot()).toEqual(before);
+  await expect(f.bench.consolidate("target", options)).rejects.toThrow(/shared run|ownership/);
+  expect(f.store.trialIdsByRun(shared)).toEqual(["target.c", "z-outside.a"]);
+  for (const id of preview.removedRuns) expect(existsSync(join(f.paths.runs, id))).toBe(true);
+});
+
+it("rolls back retry adoption and publication when deleting obsolete Run records fails", async () => {
+  const f = fixture();
+  const options = { sources: ["source"], pruneInvalid: true };
+  const preview = await f.bench.consolidate("target", options);
+  const snapshot = () => ({
+    target: f.bench.job("target"),
+    source: f.store.getJob("source"),
+    runs: f.store.listRuns(),
+    reports: f.store.reports("target"),
+  });
+  const before = snapshot();
+  f.store.db.exec(`CREATE TRIGGER fail_removal BEFORE DELETE ON runs
+    WHEN OLD.id='target.c-verify' BEGIN SELECT RAISE(ABORT, 'cannot remove Run'); END`);
+  const apply = () =>
+    f.bench.consolidate("target", { ...options, dryRun: false, expect: preview.digest });
+  await expect(apply()).rejects.toThrow("cannot remove Run");
+  expect(snapshot()).toEqual(before);
+  expect(f.store.trialIdsByRun("source.a-solve")).toEqual(["source.a"]);
+  for (const id of preview.removedRuns) expect(existsSync(join(f.paths.runs, id))).toBe(true);
+  f.store.db.exec("DROP TRIGGER fail_removal");
+  expect((await apply()).removedRuns).toEqual(preview.removedRuns);
+  expect(f.store.getJob("source")).toBeNull();
+  expect(f.store.reports("target")).toHaveLength(1);
+  for (const id of preview.removedRuns) expect(existsSync(join(f.paths.runs, id))).toBe(false);
+});
+
+it.each([
+  ["runs", "source.a-solve", "$.id", "source.a-verify"],
+  ["bench_jobs", "source", "$.id", "target"],
+  ["trials", "source.a", "$.id", "target.a"],
+  ["trials", "source.a", "$.jobId", "target"],
+])(
+  "preserves records and files when %s row %s disagrees with %s",
+  async (table, id, key, other) => {
+    const f = fixture();
+    const { db } = f.store;
+    db.prepare(`UPDATE ${table} SET doc=json_set(doc,?,?) WHERE id=?`).run(key, other, id);
+    const snapshot = () =>
+      ["bench_jobs", "trials", "runs", "trial_runs"].map((name) =>
+        db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all(),
+      );
+    const before = snapshot();
+    await expect(f.bench.deleteJob("source")).rejects.toThrow(/inconsistent .* record/i);
+    expect(snapshot()).toEqual(before);
+    await expect(f.bench.consolidate("target", { sources: ["source"] })).rejects.toThrow(
+      /inconsistent .* record/i,
+    );
+    expect(snapshot()).toEqual(before);
+    for (const run of ["source.a-solve", "source.a-verify", "target.a-solve", "target.a-verify"])
+      expect(existsSync(join(f.paths.runs, run))).toBe(true);
+  },
+);
+
+it("checks each distinct Run once when deleting a batch and tolerates absent legacy attempts", async () => {
+  const f = fixture();
+  const trial = f.store.getTrial("source.a");
+  if (!trial) throw new Error("missing Trial");
+  f.store.tx(() => {
+    for (let i = 0; i < 64; i++) {
+      f.store.putTrial({
+        ...trial,
+        id: `source.extra-${i}`,
+        priorAttempts: [{ solveRunId: "absent", verifyRunId: null, history: [], outcome: null }],
+      });
+    }
+  });
+  const load = vi.spyOn(f.store, "getRun");
+  const owners = vi.spyOn(f.store, "trialsByRun");
+  const all = vi.spyOn(f.store, "trials");
+  const result = await f.bench.deleteJob("source");
+  expect(result).toEqual({ deleted: ["source.a-solve", "source.a-verify"], leftovers: [] });
+  expect(load.mock.calls.map(([id]) => id)).toEqual([
+    "source.a-solve",
+    "source.a-verify",
+    "absent",
+  ]);
+  expect(owners).not.toHaveBeenCalled();
+  expect(all).not.toHaveBeenCalled();
+  expect(f.store.getJob("source")).toBeNull();
+  expect(f.store.getJob("target")).not.toBeNull();
+});
+
 it("archives the whole rescore selection or none of it", () => {
   const f = fixture();
   const before = f.store.trials("target");
@@ -565,6 +688,34 @@ it("retains an attempt that failed before creating any Run", async () => {
   ]);
   expect(f.store.reports("target").at(-1)?.methods[0]?.entries[0]?.attempt).toBe(2);
 });
+
+it.each([true, false])(
+  "rejects consolidation and deletion on a replacement disk (older staging present: %s)",
+  async (staged) => {
+    const f = fixture();
+    if (staged) mkdirSync(join(f.paths.bench, "source"), { recursive: true });
+    f.store.close();
+    stores.splice(stores.indexOf(f.store), 1);
+    daemon = await startDaemon(f.paths, { port: 0 });
+    const client = await tryConnect(f.paths);
+    if (!client) throw new Error("daemon unreachable");
+    const input = { sources: ["source"], pruneInvalid: true };
+    const plan = await client.benchConsolidate("target", input);
+    const source = await client.benchJob("source");
+    const target = await client.benchJob("target");
+    if (staged) renameSync(f.paths.bench, `${f.paths.bench}-saved`);
+    const other = join(f.paths.bench, "source");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "proof"), "unrelated");
+    await expect(
+      client.benchConsolidate("target", { ...input, dryRun: false, expect: plan.digest }),
+    ).rejects.toThrow(/changed or is unavailable/);
+    await expect(client.benchDeleteJob("source")).rejects.toThrow(/changed or is unavailable/);
+    expect(await client.benchJob("source")).toEqual(source);
+    expect(await client.benchJob("target")).toEqual(target);
+    expect(readFileSync(join(other, "proof"), "utf8")).toBe("unrelated");
+  },
+);
 
 it("previews without changes; merges zero scores over HTTP while retaining the target matrix and deleting only invalid artifacts", async () => {
   const f = fixture();

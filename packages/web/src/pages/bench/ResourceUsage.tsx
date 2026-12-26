@@ -1,5 +1,5 @@
 import type { BenchUsageRow } from "@zjunlp/orbit/contracts";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { CopyButton, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
@@ -41,11 +41,27 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
   );
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
+  const listStart = useRef<HTMLSpanElement>(null);
+  const jump = (next: number) => {
+    setPage(next);
+    listStart.current?.focus({ preventScroll: true });
+    listStart.current?.scrollIntoView();
+  };
   const rows = (data.data?.usage.rows ?? []).filter((r) =>
     r.task.toLowerCase().includes(search.trim().toLowerCase()),
   );
   const last = Math.max(0, Math.ceil(rows.length / 5) - 1);
   const current = Math.min(page, last);
+  if (data.data?.usage.rows.length === 0)
+    return (
+      <div className="card-b col">
+        <p className="sub">
+          No sizing data. Choose a job with a finished Agent solve. Empty and oracle controls are
+          excluded.
+        </p>
+        <ReadStatus state={data} label="usage" />
+      </div>
+    );
   return (
     <div className="card-b col">
       <div className="resource-usage-toolbar">
@@ -80,16 +96,11 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
               placeholder="Task ID"
             />
           </label>
-          <span className="sub" role="status">
+          <span className="sub" role="status" ref={listStart} tabIndex={-1}>
             {rows.length} of {data.data.usage.rows.length} tasks ·{" "}
             {data.loading ? "Refreshing…" : "Loaded measurements"}
           </span>
-          {data.data.usage.rows.length === 0 ? (
-            <p className="sub">
-              No finished Agent solve attempts yet. Empty and oracle controls do not provide
-              resource-sizing evidence.
-            </p>
-          ) : rows.length === 0 ? (
+          {rows.length === 0 ? (
             <p className="sub">No tasks match this search.</p>
           ) : (
             rows
@@ -102,7 +113,7 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
                 type="button"
                 className="btn sm"
                 disabled={current === 0}
-                onClick={() => setPage(current - 1)}
+                onClick={() => jump(current - 1)}
               >
                 Previous tasks
               </button>
@@ -113,7 +124,7 @@ function UsageDetails({ id, finished }: { id: string; finished: number }) {
                 type="button"
                 className="btn sm"
                 disabled={current === last}
-                onClick={() => setPage(current + 1)}
+                onClick={() => jump(current + 1)}
               >
                 Next tasks
               </button>

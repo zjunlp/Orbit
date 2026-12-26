@@ -22,6 +22,7 @@ import {
   evaluationTasks,
   importMethods,
   methodDraft,
+  methodHistory,
   parseSamplePlan,
   policyResourceValues,
   profileAllowed,
@@ -31,6 +32,7 @@ import {
   samplePlanTasks,
   taskResourceReview,
   taskSubset,
+  taskSubsetHref,
   withLineage,
 } from "../src/pages/bench/new-job.ts";
 
@@ -47,6 +49,29 @@ const tasks: BenchTask[] = [
   { id: "unsupported", title: null, supported: false, reason: "Not implemented", tags: {} },
 ];
 const empty: Method = { name: "empty", agent: "empty" };
+
+it("retains only methods and labels from legacy history and deduplicates overlapping pages", () => {
+  const method = { name: "setup", agent: "codex", auth: "fixture", agentVersion: "1.2.3" };
+  const recent = {
+    id: "b",
+    spec: { name: "Newer", benchmark: "demo", methods: [method], tasks: ["large"] },
+    resources: { one: {} },
+  };
+  const older = { id: "a", spec: { benchmark: "demo", methods: [empty] } };
+  const next = { id: recent.id, createdAt: "2026-11-25" };
+  const first = methodHistory(null, { jobs: [recent], next });
+  const page = methodHistory(first, { jobs: [recent, older], next: null });
+  expect(page.jobs.map(({ id }) => id)).toEqual(["b", "a"]);
+  expect(page.jobs[0]).toEqual({
+    id: "b",
+    spec: { benchmark: "demo", name: "Newer", methods: [method] },
+  });
+  expect(first.jobs).toHaveLength(1);
+  expect(methodHistory(undefined, { jobs: [recent] }).next).toBeUndefined();
+  expect(() => methodHistory(first, { jobs: [recent] })).toThrow(/advance/);
+  expect(() => methodHistory(first, { jobs: [recent], next })).toThrow(/advance/);
+});
+
 it("reviews the matching profile's model and only active run parameters", () => {
   const profile = { name: "work", harness: "codex", model: "fixture-model" } as AuthProfile;
   const draft = methodDraft({
@@ -219,6 +244,22 @@ it("preserves commas inside task IDs when copying a repeated task query", () => 
   expect(taskSubset(new URLSearchParams("tasks=a,b"))).toEqual(["a", "b"]);
   expect(taskSubset(new URLSearchParams())).toBeUndefined();
   expect(taskSubset(new URLSearchParams("task="))).toEqual([]);
+});
+
+it("keeps short task links compatible and verifies long selections on reload", () => {
+  const tasks = new Set(["a,b", "other/task"]);
+  expect(taskSubsetHref("demo", tasks)).toBe("/bench/new?from=demo&task=a%2Cb&task=other%2Ftask");
+  expect(taskSubset(new URLSearchParams("from=demo"), "task=unrelated")).toBeUndefined();
+  for (let i = 0; i < 600; i++) tasks.add(`task #${i}+△&source=other`);
+  const link = new URL(taskSubsetHref("demo", tasks), "http://localhost");
+  expect(link.pathname + link.search).toBe("/bench/new?from=demo&taskSubset=602");
+  const hash = link.hash.slice(1);
+  expect(taskSubset(link.searchParams, hash)).toEqual([...tasks]);
+  expect(taskSubset(link.searchParams)).toEqual([]);
+  expect(taskSubset(link.searchParams, hash.slice(0, -1))).toEqual([]);
+  link.searchParams.set("from", "other");
+  expect(taskSubset(link.searchParams, hash)).toEqual([]);
+  expect(taskSubset(new URLSearchParams("task=old"), hash)).toEqual(["old"]);
 });
 
 it("copies a selected task subset and preserves explicit options without mutating the source", () => {

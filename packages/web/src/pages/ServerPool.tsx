@@ -1,17 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Gpu, type Ledger, type NodeStatus, type Run } from "../lib/api.ts";
-import { ago, dateTime } from "../lib/format.ts";
+import { ago, dateTime, diskReading } from "../lib/format.ts";
 import { useRunsState } from "../lib/runs-store.ts";
 import { PlacementControls, useCardMatch, useDestination } from "./Placement.tsx";
 
 type OpenNode = (name: string, gpu?: number) => void;
+export type ServerChanges = { blocked: string; onChange: () => void };
 
 function AddServer({
-  reload,
+  changes: { blocked, onChange },
   ledger,
   onOpen,
 }: {
-  reload: () => void;
+  changes: ServerChanges;
   ledger: Ledger;
   onOpen: OpenNode;
 }) {
@@ -21,6 +22,7 @@ function AddServer({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [added, setAdded] = useState("");
+  const registered = added && ledger.nodes.find((node) => node.name === added);
   const field = useRef<HTMLInputElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const duplicate = [
@@ -40,7 +42,7 @@ function AddServer({
   }
 
   async function add() {
-    if (saving || duplicate || !host.trim()) return;
+    if (saving || blocked || duplicate || !host.trim()) return;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/.test(host.trim())) {
       setError("Use an SSH alias or hostname without a username, port or command.");
       return;
@@ -49,9 +51,9 @@ function AddServer({
     setError("");
     try {
       const node = await api.nodeAdd(host.trim(), observeOnly || undefined);
-      setAdded(`${node.name} · ${serverMode(node)}`);
+      setAdded(node.name);
       close();
-      reload();
+      onChange();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -62,9 +64,16 @@ function AddServer({
   return (
     <>
       <div className="server-actions">
-        {added && (
-          <span role="status" className="muted">
-            {added}
+        {(registered || blocked) && (
+          <span role="status" style={{ overflowWrap: "anywhere" }}>
+            {blocked ? (
+              <>
+                {added && `Registered ${added}. `}
+                <span>{blocked}</span>
+              </>
+            ) : (
+              registered && `${registered.name} · ${serverMode(registered)}`
+            )}
           </span>
         )}
         <button
@@ -74,7 +83,7 @@ function AddServer({
           aria-expanded={open}
           disabled={saving}
           onClick={() => {
-            setAdded("");
+            if (!blocked) setAdded("");
             if (open) close();
             else setOpen(true);
           }}
@@ -113,7 +122,7 @@ function AddServer({
           <button
             type="submit"
             className="btn primary"
-            disabled={saving || !!duplicate || !host.trim()}
+            disabled={saving || !!blocked || !!duplicate || !host.trim()}
           >
             {saving ? "Connecting…" : "Add server"}
           </button>
@@ -157,20 +166,26 @@ export function serverMode(node: NodeStatus) {
   return node.observeOnly === false ? "Setup pending" : "Observe only";
 }
 
-export function ServerAccess({ node, reload }: { node: NodeStatus; reload: () => void }) {
+export function ServerAccess({
+  node,
+  changes: { blocked, onChange },
+}: {
+  node: NodeStatus;
+  changes: ServerChanges;
+}) {
   const [confirm, setConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   if (node.observeOnly === undefined) return null;
   const action = node.observeOnly ? "Enable execution" : "Switch to observe only";
   async function update() {
-    if (saving) return;
+    if (saving || blocked) return;
     setSaving(true);
     setError("");
     try {
       await api.nodeAdd(node.name, !node.observeOnly);
       setConfirm(false);
-      reload();
+      onChange();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -189,7 +204,7 @@ export function ServerAccess({ node, reload }: { node: NodeStatus; reload: () =>
           <button
             type="button"
             className="btn primary sm"
-            disabled={saving}
+            disabled={saving || !!blocked}
             onClick={() => void update()}
           >
             {saving ? "Connecting…" : "Confirm change"}
@@ -207,10 +222,16 @@ export function ServerAccess({ node, reload }: { node: NodeStatus; reload: () =>
           </button>
         </>
       ) : (
-        <button type="button" className="btn sm" onClick={() => setConfirm(true)}>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={!!blocked}
+          onClick={() => setConfirm(true)}
+        >
           {action}
         </button>
       )}
+      {blocked && <span role="status">{blocked}</span>}
       {error && (
         <span role="alert" className="warn-text">
           {error}
@@ -224,28 +245,49 @@ export function ServerPool({
   ledger,
   runs,
   onOpen,
-  reload,
+  changes,
 }: {
   ledger: Ledger;
   runs: Run[];
   onOpen: OpenNode;
-  reload: () => void;
+  changes: ServerChanges;
 }) {
   const online = 1 + ledger.nodes.filter((node) => node.online).length;
   const executing =
     1 + ledger.nodes.filter((node) => node.online && node.mode !== "observe").length;
+  const { loaded, error } = useRunsState();
+  const counts = useMemo(() => {
+    let local = 0;
+    const remote = new Map<string, number>();
+    for (const run of runs) {
+      if (run.state !== "running" && run.state !== "starting") continue;
+      if (run.remote) remote.set(run.node, (remote.get(run.node) ?? 0) + 1);
+      else local++;
+    }
+    return { local, remote };
+  }, [runs]);
   return (
     <section id="servers" className="server-pool" aria-label="Servers">
       <h3 className="section-title">
         Servers · {online} / {ledger.nodes.length + 1} online
         {executing !== online && <span> · {executing} can run tasks</span>}
       </h3>
-      <AddServer reload={reload} ledger={ledger} onOpen={onOpen} />
+      <AddServer changes={changes} ledger={ledger} onOpen={onOpen} />
       <PlacementControls />
       <div className="resource-nodes">
-        <ServerCard ledger={ledger} runs={runs} onOpen={onOpen} />
+        <ServerCard
+          ledger={ledger}
+          count={loaded && !error ? counts.local : undefined}
+          onOpen={onOpen}
+        />
         {ledger.nodes.map((node) => (
-          <ServerCard key={node.name} node={node} ledger={ledger} runs={runs} onOpen={onOpen} />
+          <ServerCard
+            key={node.name}
+            node={node}
+            ledger={ledger}
+            count={loaded && !error ? (counts.remote.get(node.name) ?? 0) : undefined}
+            onOpen={onOpen}
+          />
         ))}
       </div>
     </section>
@@ -255,30 +297,25 @@ export function ServerPool({
 function ServerCard({
   node,
   ledger,
-  runs,
+  count,
   onOpen,
 }: {
   node?: NodeStatus;
   ledger: Ledger;
-  runs: Run[];
+  count: number | undefined;
   onOpen: OpenNode;
 }) {
-  const metadata = useRunsState();
   const name = node?.name ?? ledger.resources.node;
   const online = node?.online ?? true;
   const observe = node?.mode === "observe";
   const info = node ? node.info : ledger;
   const res = info?.resources;
+  const { capacity, warning } = diskReading(res?.disk);
   const unavailable = !online || observe || !res;
   const action = useDestination({ mode: "target", node: name }, unavailable);
   const seen = node ? node.lastSeen : res?.probedAt;
   const active = info?.leases.filter((lease) => lease.state === "active") ?? [];
   const held = new Set(active.flatMap((lease) => lease.gpuIds));
-  const ours = runs.filter(
-    (run) =>
-      (node ? run.remote && run.node === name : !run.remote) &&
-      (run.state === "running" || run.state === "starting"),
-  ).length;
   const measured = res?.gpus.filter((gpu) => gpu.memoryReliable && gpu.scheduling) ?? [];
   const idle = res?.gpus.filter(
     (gpu) => gpu.available && gpu.memoryReliable !== false && !held.has(gpu.uuid),
@@ -329,9 +366,7 @@ function ServerCard({
               </div>
               <div title={res.disk.path}>
                 <dt>Disk free</dt>
-                <dd>
-                  {res.disk.freeGB.toFixed(0)} / {res.disk.totalGB.toFixed(0)} GB
-                </dd>
+                <dd>{capacity ? `${capacity.freeGB} / ${capacity.totalGB} GB` : "Unavailable"}</dd>
               </div>
               {observe ? (
                 <div>
@@ -345,10 +380,11 @@ function ServerCard({
               ) : (
                 <div>
                   <dt>Runs from this daemon</dt>
-                  <dd>{metadata.loaded && !metadata.error ? ours : "Unknown"}</dd>
+                  <dd>{count ?? "Unknown"}</dd>
                 </div>
               )}
             </dl>
+            {warning && <p className="resource-report-status warn-text">{warning}</p>}
             {res.gpuError ? (
               <p className="resource-report-status warn-text">
                 GPU report unavailable · {res.gpuError}

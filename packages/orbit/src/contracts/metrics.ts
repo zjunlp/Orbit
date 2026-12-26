@@ -6,8 +6,55 @@
 // clustered by task (the seeds of a task are not independent samples), and comparisons use paired
 // per-task differences, following the usual practice of model evaluation reports.
 
-import type { BenchCompare, Outcome, ReportEntry, Trial, TrialVerification } from "./bench.ts";
-import type { RunUsage } from "./runs.ts";
+import type {
+  BenchCompare,
+  BenchDeleteJobInput,
+  Outcome,
+  ReportEntry,
+  Trial,
+  TrialVerification,
+} from "./bench.ts";
+import type { Run, RunUsage } from "./runs.ts";
+
+/** Older checkpoints only recorded wall time. An absent limit leaves the budget open. */
+export function checkpointRemainingMin(run: Run): number | undefined {
+  const elapsed =
+    run.checkpoint?.executionMin ??
+    (run.startedAt && run.endedAt
+      ? Math.max(0, Date.parse(run.endedAt) - Date.parse(run.startedAt)) / 60_000
+      : 0);
+  return run.spec.timeoutMin === undefined ? undefined : run.spec.timeoutMin - elapsed;
+}
+
+/** Every referenced execution and scoring, including retained batch retry attempts. */
+export function trialRunIds(t: Trial): string[] {
+  return [
+    t.solveRunId,
+    t.verifyRunId,
+    ...t.history.map((h) => h.verifyRunId),
+    ...(t.priorAttempts ?? []).flatMap((attempt) => [
+      attempt.solveRunId,
+      attempt.verifyRunId,
+      ...attempt.history.map((history) => history.verifyRunId),
+    ]),
+  ].filter((r): r is string => Boolean(r));
+}
+
+export function jobDeletionScope(trials: readonly Trial[]) {
+  return { expectedRuns: [...new Set(trials.flatMap(trialRunIds))], expectedTrials: trials.length };
+}
+
+export function matchesJobDeletion(
+  expected: BenchDeleteJobInput,
+  runIds: ReadonlySet<string>,
+  trialCount: number,
+) {
+  if (expected.expectedTrials !== undefined && expected.expectedTrials !== trialCount) return false;
+  const confirmed = new Set(expected.expectedRuns);
+  if (confirmed.size !== runIds.size) return false;
+  for (const id of runIds) if (!confirmed.has(id)) return false;
+  return true;
+}
 
 /** The scoring a report entry adopted and the attempt it belongs to, as the trial now records them. */
 export interface AdoptedScoring {
@@ -242,20 +289,26 @@ function stat(means: readonly number[], trials: number): MetricStat | null {
   };
 }
 
-/** Per-task means of a metric over the given (valid) trials. */
+/** Means over valid trials or the already selected metric in a report. */
 export function taskMeans(
-  trials: readonly { task: string; outcome: MetricSource | null }[],
+  trials: readonly { task: string; outcome: MetricSource | null }[] | readonly ReportEntry[],
   name: string,
 ): Map<string, { mean: number; n: number }> {
-  const by = new Map<string, number[]>();
+  const by = new Map<string, { mean: number; n: number }>();
   for (const t of trials) {
-    const v = metricValue(t.outcome, name);
+    const v =
+      "outcome" in t ? metricValue(t.outcome, name) : t.evaluation === "valid" ? t.value : null;
     if (v === null) continue;
-    const xs = by.get(t.task);
-    if (xs) xs.push(v);
-    else by.set(t.task, [v]);
+    let row = by.get(t.task);
+    if (!row) {
+      row = { mean: 0, n: 0 };
+      by.set(t.task, row);
+    }
+    row.mean += v;
+    row.n++;
   }
-  return new Map([...by].map(([task, xs]) => [task, { mean: avg(xs), n: xs.length }]));
+  for (const row of by.values()) row.mean /= row.n;
+  return by;
 }
 
 /** Mean over tasks of per-task means, restricted to `only` when given. */
@@ -263,20 +316,25 @@ export function aggregate(
   means: Map<string, { mean: number; n: number }>,
   only?: ReadonlySet<string>,
 ): MetricStat | null {
-  const rows = [...means].filter(([task]) => !only || only.has(task)).map(([, r]) => r);
-  return stat(
-    rows.map((r) => r.mean),
-    rows.reduce((a, r) => a + r.n, 0),
-  );
+  const values: number[] = [];
+  let trials = 0;
+  for (const [task, row] of means) {
+    if (only && !only.has(task)) continue;
+    values.push(row.mean);
+    trials += row.n;
+  }
+  return stat(values, trials);
 }
 
 /** Mean paired difference `b − a` over the tasks both have, with its clustered SE and CI. */
 export function pairedDiff(
   a: Map<string, { mean: number }>,
   b: Map<string, { mean: number }>,
+  only?: ReadonlySet<string>,
 ): MetricStat | null {
   const ds: number[] = [];
   for (const [task, x] of a) {
+    if (only && !only.has(task)) continue;
     const y = b.get(task);
     if (y) ds.push(y.mean - x.mean);
   }

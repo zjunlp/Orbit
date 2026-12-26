@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import {
   FEISHU_APP,
+  type GroupRun,
   isTerminal,
   type Metrics,
   type NotifyEvent,
@@ -9,7 +9,7 @@ import {
   type NotifyTargetInput as NotifyTargetInputT,
   type Run,
 } from "../contracts/index.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
+import { PrivateRegistry, readRegistry, writePrivateJson } from "../lib/private-json.ts";
 import { FeishuApi, groupCard, runCard, textCard } from "./feishu.ts";
 
 /** A target that cannot be saved as given (shown to the user). */
@@ -35,17 +35,9 @@ const toPublic = (t: StoredTarget): NotifyTarget =>
     : { name: t.name, kind: t.kind, on: t.on, urlHint: urlHint(t.url) };
 
 /** Notification targets in one 0600 JSON file, written only by the daemon. */
-export class NotifyStore {
-  private readonly file: string;
-
-  constructor(file: string) {
-    this.file = file;
-  }
-
+export class NotifyStore extends PrivateRegistry {
   private read(): StoredTarget[] {
-    if (!existsSync(this.file)) return [];
-    const raw = JSON.parse(readFileSync(this.file, "utf8")) as { targets?: unknown[] };
-    return (raw.targets ?? []).map((t) => NotifyTargetInput.parse(t));
+    return readRegistry(this.file, "targets", NotifyTargetInput.parse);
   }
 
   private write(targets: StoredTarget[]): void {
@@ -99,15 +91,13 @@ export class NotifyStore {
   }
 }
 
-export interface Message {
+export type Message = {
   event: NotifyEvent;
   title: string;
   text: string;
-  runs: Run[];
-  group?: string;
   /** Redacted log tail of a failed run (also in `text`). */
   log?: string;
-}
+} & ({ group?: undefined; runs: Run[] } | { group: string; runs: GroupRun[] });
 
 /** Request body for each webhook kind. */
 export function payload(kind: WebhookTarget["kind"], m: Message): unknown {
@@ -136,7 +126,7 @@ export function payload(kind: WebhookTarget["kind"], m: Message): unknown {
   }
 }
 
-const label = (r: Run) => r.spec.name ?? r.id;
+const label = (r: GroupRun) => r.spec.name ?? r.id;
 
 export function runMessage(run: Run, logTail: string, webUrl?: string): Message {
   const ok = run.state === "succeeded";
@@ -153,7 +143,7 @@ export function runMessage(run: Run, logTail: string, webUrl?: string): Message 
   };
 }
 
-export function groupMessage(group: string, runs: Run[], webUrl?: string): Message {
+export function groupMessage(group: string, runs: GroupRun[], webUrl?: string): Message {
   const count = (s: Run["state"]) => runs.filter((r) => r.state === s).length;
   const bad = runs.filter((r) => r.state !== "succeeded");
   const lines = [
@@ -207,10 +197,10 @@ export async function send(target: WebhookTarget, m: Message): Promise<void> {
 
 export interface NotifierDeps {
   store: NotifyStore;
-  /** All runs of a group. */
-  groupRuns(group: string): Run[];
+  /** Members of a finished group, or null while any member remains active. */
+  groupRuns(group: string): GroupRun[] | null;
   /** Last lines of the (already redacted) log. */
-  logTail(runId: string): string;
+  logTail(runId: string): string | Promise<string>;
   /** Daemon URL for links, known once the server listens. */
   webUrl?: () => string | undefined;
   /** Metric series of a run, for the curves on Feishu app cards. */
@@ -231,17 +221,26 @@ export class Notifier {
   }
 
   /** Call with each run change whose event kind is the run's new terminal state. */
-  onTerminal(run: Run): Promise<void> {
-    if (!isTerminal(run.state)) return Promise.resolve();
+  async onTerminal(run: Run): Promise<void> {
+    if (!isTerminal(run.state)) return;
     const group = run.spec.group;
+    if (!group && run.state === "cancelled") return;
+    const event = group ? "group" : run.state === "succeeded" ? "succeeded" : "failed";
+    if (!this.deps.store.targets().some((target) => target.on.includes(event))) return;
     if (!group) {
-      if (run.state === "cancelled") return Promise.resolve();
-      const tail = run.state === "succeeded" ? "" : this.deps.logTail(run.id);
+      let tail = "";
+      if (run.state !== "succeeded") {
+        try {
+          tail = await this.deps.logTail(run.id);
+        } catch {
+          // Missing or inaccessible evidence must not suppress the failure notification.
+        }
+      }
       const m = runMessage(run, tail, this.deps.webUrl?.());
       return this.deliver(m);
     }
     const runs = this.deps.groupRuns(group);
-    if (runs.some((r) => !isTerminal(r.state))) return Promise.resolve();
+    if (!runs?.length || runs.some((r) => !isTerminal(r.state))) return;
     return this.deliver(groupMessage(group, runs, this.deps.webUrl?.()));
   }
 
@@ -273,7 +272,7 @@ export class Notifier {
     const users = t.users ?? [];
     if (users.length === 0)
       throw new Error("no paired users: message the bot in Feishu, then run `orbit notify pair`");
-    const run = m.runs.length === 1 && !m.group ? m.runs[0] : undefined;
+    const run = m.group === undefined && m.runs.length === 1 ? m.runs[0] : undefined;
     const c = run
       ? runCard(run, (await this.deps.metrics?.(run.id).catch(() => null)) ?? null, m.log)
       : m.group

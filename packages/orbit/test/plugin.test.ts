@@ -1,5 +1,10 @@
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { Command } from "commander";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerPlugin } from "../src/cli/plugin.ts";
 import { exec } from "../src/lib/exec.ts";
 import { VERSION } from "../src/lib/version.ts";
@@ -14,7 +19,75 @@ async function install(args: string[] = []) {
 
 afterEach(() => vi.resetAllMocks());
 
+function project() {
+  const original = process.cwd();
+  const root = mkdtempSync(join(tmpdir(), "orbit-plugin-source-"));
+  onTestFinished(() => {
+    process.chdir(original);
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  process.chdir(root);
+  const home = join(process.cwd(), "home");
+  mkdirSync(home);
+  vi.stubEnv("HOME", home);
+  vi.mocked(exec).mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+  return home;
+}
+
+async function installerSource(...args: string[]) {
+  vi.mocked(exec).mockClear();
+  await install(args);
+  return vi.mocked(exec).mock.calls[1]?.[1].at(-1);
+}
+
 describe("native plugin installation (explicit command fake)", () => {
+  it("keeps official defaults and URI sources independent of project contents", async () => {
+    project();
+    const pkg = `@zjunlp/orbit@${VERSION}`;
+    const url = "https://example.test/plugin.git";
+    for (const path of ["zjunlp/Orbit", pkg, url, `npm:${pkg}`]) {
+      mkdirSync(path, { recursive: true });
+    }
+    expect(await installerSource()).toBe("zjunlp/Orbit");
+    expect(await installerSource("codex")).toBe("zjunlp/Orbit");
+    expect(await installerSource("dsh", "--profile", "headless")).toBe(pkg);
+    expect(await installerSource("pi")).toBe(`npm:${pkg}`);
+    expect(await installerSource("codex", "--source", url)).toBe(url);
+    expect(await installerSource("pi", "--source", `npm:${pkg}`)).toBe(`npm:${pkg}`);
+    expect(await installerSource("pi", "--source", url)).toBe(url);
+  });
+
+  it("keeps quoted home, explicit project and linked sources distinct", async () => {
+    const home = project();
+    const checkout = join(home, "Orbit plugin");
+    mkdirSync("./~/Orbit plugin", { recursive: true });
+    await expect(install(["codex", "--source", "~/Orbit plugin"])).rejects.toThrow(
+      "does not exist",
+    );
+    expect(exec).not.toHaveBeenCalled();
+    mkdirSync(checkout);
+    symlinkSync(checkout, "linked");
+    expect(await installerSource("codex", "--source", "~/Orbit plugin")).toBe(checkout);
+    expect(await installerSource("claude", "--source", "./~/Orbit plugin")).toBe(
+      join(process.cwd(), "~/Orbit plugin"),
+    );
+    expect(await installerSource("pi", "--source", "linked/../Orbit plugin")).toBe(checkout);
+    expect(await installerSource("dsh", "--profile", "headless", "--source", "~")).toBe(
+      `file:${home}`,
+    );
+  });
+
+  it("accepts a regular dsh archive and rejects a pipe before invoking the installer", async () => {
+    const home = project();
+    const args = ["dsh", "--profile", "headless", "--source"];
+    await promisify(execFile)("mkfifo", ["pipe"]);
+    await expect(install([...args, "./pipe"])).rejects.toThrow("regular file");
+    expect(exec).not.toHaveBeenCalled();
+    writeFileSync(join(home, "orbit.tgz"), "fixture");
+    expect(await installerSource(...args, "~/orbit.tgz")).toBe(`file:${home}/orbit.tgz`);
+  });
+
   it("registers the marketplace before installing the user plugin", async () => {
     vi.mocked(exec).mockResolvedValue({ code: 0, stdout: "", stderr: "" });
     await install();

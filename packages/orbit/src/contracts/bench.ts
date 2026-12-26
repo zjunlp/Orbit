@@ -26,6 +26,8 @@ import {
   AfterStatus,
   CheckpointPolicy,
   InputPin,
+  isTerminal,
+  type RunCompletion,
   RunPhase,
   RunTokens,
   RunUsage,
@@ -493,19 +495,14 @@ export const Trial = z
 
 export type Trial = z.infer<typeof Trial>;
 
-/** Every referenced execution and scoring, including retained batch retry attempts. */
-export function trialRunIds(t: Trial): string[] {
-  return [
-    t.solveRunId,
-    t.verifyRunId,
-    ...t.history.map((h) => h.verifyRunId),
-    ...(t.priorAttempts ?? []).flatMap((attempt) => [
-      attempt.solveRunId,
-      attempt.verifyRunId,
-      ...attempt.history.map((history) => history.verifyRunId),
-    ]),
-  ].filter((r): r is string => Boolean(r));
-}
+export { trialRunIds } from "./metrics.ts";
+
+/** References shown before the user confirmed removal, including retained attempts. */
+export const BenchDeleteJob = z.strictObject({
+  expectedRuns: z.array(z.string().min(1)),
+  expectedTrials: z.number().int().nonnegative().optional(),
+});
+export type BenchDeleteJobInput = z.input<typeof BenchDeleteJob>;
 
 /** Merge completed retries or append new tasks, preserving their evaluation validity. */
 export const BenchConsolidate = z.strictObject({
@@ -795,6 +792,26 @@ export const BenchReport = z.object({
 
 export type BenchReport = z.infer<typeof BenchReport>;
 
+/** Immutable revision metadata used by the version picker and the CLI history table. */
+export const BenchReportVersion = BenchReport.pick({
+  jobId: true,
+  revision: true,
+  createdAt: true,
+  reason: true,
+  deliverable: true,
+  planDigest: true,
+}).extend({
+  methods: z.array(
+    BenchReport.shape.methods.element.pick({
+      method: true,
+      planned: true,
+      valid: true,
+      missing: true,
+    }),
+  ),
+});
+export type BenchReportVersion = z.infer<typeof BenchReportVersion>;
+
 const MaybeSeconds = z.number().nonnegative().nullable();
 const RunMeasurement = z.object({
   reserved: z
@@ -941,8 +958,10 @@ export const BenchTimeline = z.object({
 
 export type BenchTimeline = z.infer<typeof BenchTimeline>;
 
-export const BenchJobDetail = z.object({
-  job: BenchJob,
+export const BenchJobRecord = z.object({ job: BenchJob });
+export type BenchJobRecord = z.infer<typeof BenchJobRecord>;
+
+export const BenchJobDetail = BenchJobRecord.extend({
   trials: z.array(Trial),
   summary: z.array(MethodSummary),
   /** For calibration jobs (`spec.calibration`). */
@@ -950,6 +969,34 @@ export const BenchJobDetail = z.object({
 });
 
 export type BenchJobDetail = z.infer<typeof BenchJobDetail>;
+
+/** A read-only check of the original completion barrier, including every retained attempt. */
+export const BenchJobPoll = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("pending"), jobId: z.string() }),
+  z.object({
+    status: z.literal("cleanup_failed"),
+    jobId: z.string(),
+    runs: z.array(z.string()).min(1),
+  }),
+  z.object({ status: z.literal("ready"), detail: BenchJobDetail }),
+]);
+export type BenchJobPoll = z.infer<typeof BenchJobPoll>;
+
+export function benchWaitIssue(
+  jobId: string,
+  trials: Trial[],
+  runs: Iterable<RunCompletion>,
+): Exclude<BenchJobPoll, { status: "ready" }> | null {
+  let pending = trials.some((t) => t.state !== "done" || t.outcome?.cleanup === "pending");
+  const failed: string[] = [];
+  for (const run of runs) {
+    if (run.cleanup === "failed") failed.push(run.id);
+    if (!isTerminal(run.state) || run.cleanup !== "done" || run.lease?.state === "active")
+      pending = true;
+  }
+  if (failed.length) return { status: "cleanup_failed", jobId, runs: failed };
+  return pending ? { status: "pending", jobId } : null;
+}
 
 export const BenchJobCursor = z.object({
   createdAt: z.string().min(1).max(128),
@@ -974,6 +1021,40 @@ export const BenchJobList = z.object({
 });
 
 export type BenchJobList = z.infer<typeof BenchJobList>;
+
+/** Reusing an Agent configuration needs its complete method but no sample inputs or results. */
+export const BenchJobMethods = BenchJob.pick({ id: true }).extend({
+  spec: CommonBenchJobSpec.pick({ name: true, benchmark: true, methods: true }),
+});
+export type BenchJobMethods = z.infer<typeof BenchJobMethods>;
+
+export const BenchJobMethodsList = BenchJobList.extend({
+  jobs: z.array(BenchJobMethods),
+});
+export type BenchJobMethodsList = z.infer<typeof BenchJobMethodsList>;
+
+/** List views need method labels and progress, but no inputs or execution configuration. */
+export const BenchJobHeader = BenchJob.pick({
+  id: true,
+  state: true,
+  createdAt: true,
+  endedAt: true,
+  folder: true,
+  reportDue: true,
+  metrics: true,
+}).extend({
+  spec: CommonBenchJobSpec.pick({ name: true, benchmark: true }).extend({
+    methods: z.array(z.object({ name: Method.shape.name, agent: Method.shape.agent })).min(1),
+    seeds: z.int().min(1).max(100).optional(),
+    calibration: z.object({ mode: JobCalibration.shape.mode }).optional(),
+  }),
+});
+export type BenchJobHeader = z.infer<typeof BenchJobHeader>;
+
+export const BenchJobSummaryList = BenchJobList.extend({
+  jobs: z.array(BenchJobHeader.extend({ summary: z.array(MethodSummary) })),
+});
+export type BenchJobSummaryList = z.infer<typeof BenchJobSummaryList>;
 
 /** A method that is not a calibration method, by what makes it the same method across jobs. */
 export const CatalogMethod = z.object({

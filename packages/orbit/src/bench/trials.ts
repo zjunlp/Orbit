@@ -2,10 +2,16 @@
 // by changes of its Runs. Job-level operations (submit, cancel, rescore, consolidate) live in
 // BenchService and reach trials only through the public methods here.
 
-import { appendFileSync, existsSync, rmSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { AuthStore } from "../auth/index.ts";
-import type { OrbitPaths } from "../config/paths.ts";
+import {
+  checkedRecordDirectory,
+  dataDirectoryIssue,
+  ensureDataTree,
+  type OrbitPaths,
+} from "../config/paths.ts";
 import {
   type AdapterSolveBatch,
   type AgentDefinition,
@@ -16,9 +22,9 @@ import {
   isTerminal,
   type Method,
   type Outcome,
+  planRank,
   type Run,
   type RunSpecInput,
-  RunState,
   type ScoreResult,
   type ServiceSpec,
   sampleIdentity,
@@ -29,14 +35,16 @@ import {
 } from "../contracts/index.ts";
 import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
 import { LAUNCH_PARTS } from "../harness/identity.ts";
-import { UserError } from "../lib/errors.ts";
+import { stagedDirectories } from "../lib/creation.ts";
+import { isStorageFailure, NotFoundError, UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { verifyInputs } from "../lib/input-pins.ts";
-import { ensurePrivateDir, readRegular } from "../lib/safe-fs.ts";
+import { openPrivateAppend, readRegular } from "../lib/safe-fs.ts";
+import { requireStateDisk, stateDiskCheck } from "../resources/disk.ts";
 import type { RunService } from "../runs/service.ts";
 import { type AgentFailure, loadRunAgentTranscript, runAgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
-import { DatasetRegistry } from "../workspace/datasets.ts";
+import type { DatasetRegistry } from "../workspace/datasets.ts";
 import { type CalibrationLifecycle, ownedRuns, policyDeadline } from "./calibration.ts";
 import { classify, cleanupOf, shouldCheckAgentFailure, solveVerdict } from "./classify.ts";
 import { benchGroup } from "./consolidate.ts";
@@ -45,12 +53,13 @@ import { type AdapterClient, AdapterError, type TrialInput } from "./library/ada
 import { trialInputs } from "./library/content.ts";
 import { preparationBundle } from "./library/preparation-recipes.ts";
 import { applyOverride } from "./library/resources.ts";
-import { retainedSolveDigest, stageSolveInputs } from "./portable.ts";
+import { retainedSolveDigest, solveInputsDirectory, stageSolveInputs } from "./portable.ts";
 import { toRunSpec } from "./run-spec.ts";
 
 export interface TrialMachineDeps {
   store: Store;
   runs: RunService;
+  datasets: DatasetRegistry;
   paths: OrbitPaths;
   auth?: AuthStore;
   log?: (msg: string) => void;
@@ -61,7 +70,7 @@ export interface TrialMachineDeps {
   adapter: (b: Benchmark) => AdapterClient;
   agentDef: (m: Method) => AgentDefinition;
   /** Append a report revision once a job's last trial has ended. */
-  report: (jobId: string) => void;
+  report: (jobId: string, pendingTrial?: string) => void;
 }
 
 function manualRescore(t: Trial): boolean {
@@ -144,11 +153,54 @@ export class TrialMachine {
   private readonly busy = new Set<string>();
   private readonly again = new Set<string>();
   private readonly batchBusy = new Set<string>();
+  private cleanupReports?: Set<string>;
+  private readonly sampleRanks = new WeakMap<BenchJob, ReadonlyMap<string, number>>();
+  private readonly deferred = new Set<string>();
+  private readonly pendingStops = new Set<string>();
+  private readonly pendingChanges = new Map<string, { state: Run["state"]; jobId?: string }>();
+  private retryTimer?: NodeJS.Timeout;
   /** Live Runs from before Run submission and Trial linkage became atomic. */
   private readonly liveAtStart = new Map<string, Map<string, string>>();
+  /** A null claim means more than one Run matched the same frozen plan. */
+  private readonly batchesAtStart = new Map<string, string | null>();
 
   constructor(deps: TrialMachineDeps) {
     this.deps = deps;
+  }
+
+  stop(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.deferred.clear();
+    this.pendingStops.clear();
+    this.pendingChanges.clear();
+  }
+
+  /** A failed transition retries from its last committed Trial. Other Trials can still advance. */
+  private defer(id: string): void {
+    if (this.deps.stopped()) return;
+    this.deferred.add(id);
+    this.scheduleRetry();
+  }
+
+  private scheduleRetry(): void {
+    this.retryTimer ??= setTimeout(async () => {
+      const timer = this.retryTimer;
+      // Reapply durable cancellations even while low free space blocks new submissions.
+      if (this.pendingStops.size) await this.stopRuns([...this.pendingStops]);
+      if (this.deps.stopped()) return;
+      for (const [id, change] of [...this.pendingChanges])
+        this.handleRun(id, change.state, change.jobId);
+      const space = this.deferred.size ? await stateDiskCheck(this.deps.paths) : null;
+      if (timer !== this.retryTimer) return;
+      this.retryTimer = undefined;
+      if (this.pendingStops.size || this.pendingChanges.size) this.scheduleRetry();
+      if (this.deps.stopped() || !this.deferred.size) return;
+      if (!space?.ok || dataDirectoryIssue(this.deps.paths)) return this.scheduleRetry();
+      const ids = [...this.deferred];
+      this.deferred.clear();
+      this.advanceAll(ids);
+    }, 3_000).unref();
   }
 
   /** Whether a trial is being advanced right now (job operations wait for it). */
@@ -159,16 +211,31 @@ export class TrialMachine {
   /** Remember active Runs before RunService schedules recovered work. */
   captureLiveRuns(): void {
     this.liveAtStart.clear();
-    const live = RunState.options.filter((state) => !isTerminal(state));
-    for (const run of this.deps.runs.storeList({ states: live, limit: 100_000 })) {
-      const { job, phase, trial, execution_batch } = run.spec.tags;
-      if (!job || run.spec.group !== benchGroup(job)) continue;
+    for (const { id, grp, job, phase, trial, batch } of this.deps.store.liveTrialRuns()) {
+      if (!job || grp !== benchGroup(job)) continue;
       const runs = this.liveAtStart.get(job) ?? new Map<string, string>();
-      const key =
-        phase === "solve" && execution_batch ? `batch:${execution_batch}` : `${phase}:${trial}`;
-      if (!runs.has(key)) runs.set(key, run.id);
+      const key = phase === "solve" && batch ? `batch:${batch}` : `${phase}:${trial}`;
+      if (!runs.has(key)) runs.set(key, id);
       this.liveAtStart.set(job, runs);
     }
+  }
+
+  /** New shared solves link their members atomically. Scan for older claims once on recovery. */
+  recover(): void {
+    const ids: string[] = [];
+    const plans = new Map<string, { group: string; digest: string }>();
+    for (const { id, job, batch, digest } of this.deps.store.recoveryTrials()) {
+      ids.push(id);
+      if (batch && digest) plans.set(batch, { group: benchGroup(job), digest });
+    }
+    this.batchesAtStart.clear();
+    const groups = new Set(Array.from(plans.values(), (plan) => plan.group));
+    for (const { id, grp, batch, digest } of this.deps.store.batchRuns([...groups])) {
+      const plan = plans.get(batch);
+      if (plan?.group === grp && plan.digest === digest)
+        this.batchesAtStart.set(batch, this.batchesAtStart.has(batch) ? null : id);
+    }
+    this.advanceAll(ids);
   }
 
   hasLiveRuns(jobId: string): boolean {
@@ -178,20 +245,41 @@ export class TrialMachine {
   /** Advance trials one after another in the background (each may run adapter processes). */
   advanceAll(ids: string[]): void {
     void (async () => {
-      for (const id of ids) await this.advance(id);
+      let advanced = 0;
+      for (const id of ids) {
+        if (this.deps.stopped()) return;
+        await this.advance(id);
+        if (++advanced % 32 === 0) await setImmediate();
+      }
     })();
   }
 
   onRun(run: Run): void {
     if (this.deps.stopped()) return;
+    if (run.state === "queued" && run.stopRequested === "cancel") return;
     if (!("bench" in run.spec.tags) && !run.spec.group?.startsWith("bench-")) return;
-    for (const t of this.deps.store.trialsByRun(run.id)) void this.advance(t.id);
-    const job = this.deps.store.getJob(run.spec.tags.job ?? "");
-    if (job?.spec.calibration?.mode === "policy")
-      setImmediate(() => {
-        if (!this.deps.stopped() && !this.deps.store.hasOpenTrials(job.id))
-          this.deps.calibrations.afterTrials(job.id);
-      });
+    this.handleRun(run.id, run.state, run.spec.tags.job);
+  }
+
+  private handleRun(id: string, state: Run["state"], jobId?: string): void {
+    this.pendingChanges.delete(id);
+    try {
+      // Active trials wait for an exit. A cancelled Job may still need to stop a live Run.
+      const { store } = this.deps;
+      const running = Boolean(jobId && store.jobState(jobId) === "running");
+      if (!running || isTerminal(state))
+        this.groupCleanupReports(() => {
+          for (const trial of store.trialIdsByRun(id)) void this.advance(trial);
+        });
+      if (jobId) this.deps.calibrations.onRun(jobId, running);
+    } catch (error) {
+      if (!isStorageFailure(error)) {
+        this.deps.log?.(`bench Run ${id}: ${(error as Error).message}`);
+        return;
+      }
+      this.pendingChanges.set(id, { state, jobId });
+      this.scheduleRetry();
+    }
   }
 
   private async advance(id: string): Promise<void> {
@@ -204,8 +292,9 @@ export class TrialMachine {
       do {
         this.again.delete(id);
         await this.step(id);
-      } while (this.again.has(id));
+      } while (this.again.has(id) && !this.deps.stopped());
     } catch (e) {
+      if (isStorageFailure(e)) return this.defer(id);
       this.deps.log?.(`bench trial ${id}: ${(e as Error).message}`);
     } finally {
       this.busy.delete(id);
@@ -215,13 +304,15 @@ export class TrialMachine {
   private context(job: BenchJob, t: Trial): { b: Benchmark; trial: TrialInput } {
     const method = job.spec.methods.find((m) => m.name === t.method);
     if (!method) throw new Error(`method ${t.method} not in job ${job.id}`);
-    const sample = t.sampleRef
-      ? job.spec.samplePlan?.items.find((s) => s.sampleId === t.sampleRef)
-      : undefined;
+    const plan = job.spec.samplePlan;
+    if (t.sampleRef && plan && !this.sampleRanks.has(job))
+      this.sampleRanks.set(job, planRank(plan));
+    const rank = t.sampleRef ? this.sampleRanks.get(job)?.get(t.sampleRef) : undefined;
+    const sample = rank === undefined ? undefined : plan?.items[rank];
     const binding = job.resolvedBindings?.[t.method];
     if (t.sampleRef && (!sample || sample.taskId !== t.task || !binding))
       throw new Error("trial sample reference or binding does not match its frozen job");
-    ensurePrivateDir(this.deps.paths.bench);
+    ensureDataTree(this.deps.paths, "bench");
     return {
       b: job.benchmarkSnapshot ?? this.deps.benchmark(job.spec.benchmark),
       trial: {
@@ -262,6 +353,11 @@ export class TrialMachine {
     return [...(pins ?? []), { path: this.deps.runs.dirs(solve.id).output, digest }];
   }
 
+  /** Leave open trials for recovery if shutdown interrupts an adapter or preflight. */
+  private requireRunning(): void {
+    if (this.deps.stopped()) throw new UserError("bench stopped before Run submission");
+  }
+
   private async submitRun(
     job: BenchJob,
     t: Trial,
@@ -270,17 +366,15 @@ export class TrialMachine {
     onAccepted: (run: Run) => undefined,
     verification?: TrialVerification,
   ) {
-    const fresh = this.deps.store.getJob(job.id) ?? job;
-    const deadline = policyDeadline(fresh);
-    if (
-      fresh.spec.calibration?.mode === "policy" &&
-      (this.cancelled(job.id, t) || (deadline !== null && Date.now() >= deadline))
-    ) {
-      if (deadline !== null && Date.now() >= deadline) await this.deps.calibrations.expire(job.id);
-      throw new UserError("policy integration check stopped before Run submission");
+    this.requireRunning();
+    if (job.spec.calibration?.mode === "policy") {
+      const deadline = policyDeadline(this.deps.store.trialJob(job.id) ?? job);
+      const cancelled = this.cancelled(job.id, t);
+      const expired = deadline !== null && Date.now() >= deadline;
+      if (expired) await this.deps.calibrations.expire(job.id);
+      if (cancelled || expired)
+        throw new UserError("policy integration check stopped before Run submission");
     }
-    // Read again: the job may have been moved to another folder meanwhile.
-    const folder = this.deps.store.getJob(job.id)?.folder ?? job.folder;
     const sample = t.sampleRef || (job.spec.seeds ?? 1) > 1 ? ` #${sampleLabel(t)}` : "";
     const submitted = this.deps.runs.submit(
       {
@@ -321,20 +415,22 @@ export class TrialMachine {
         },
       },
       {
-        folder,
         inferenceFree: phase === "verify" && localSweGrader(job, t, spec),
         onAccepted: (run) => {
+          this.requireRunning();
           // Preflight is asynchronous. A concurrent cancellation can still veto admission.
           if (
             this.cancelled(job.id, t) &&
             !(phase === "verify" && t.batch && job.spec.calibration?.mode !== "policy")
           )
             throw new UserError("job cancelled before Run submission");
+          run.folder = this.deps.store.jobFolder(job.id) ?? job.folder;
           onAccepted(run);
         },
       },
     );
     return submitted.catch((error) => {
+      if (this.deps.stopped()) throw error;
       // An after-commit observer can fail after both writes are durable.
       const current = this.deps.store.getTrial(t.id);
       const id = phase === "solve" ? current?.solveRunId : current?.verifyRunId;
@@ -346,14 +442,10 @@ export class TrialMachine {
   }
 
   /** Observe a new evaluation only once cleanup is confirmed. Only the last trial can publish. */
-  private saveOutcome(t: Trial): BenchJob | null {
+  private saveOutcome(t: Trial): boolean {
     const { store, runs } = this.deps;
     store.putTrial(t);
-    const open = store.hasOpenTrials(t.jobId);
     const { observeEvaluation } = runs;
-    if (open && !observeEvaluation) return null;
-    const job = store.getJob(t.jobId);
-    if (!job) return null;
     const { solveRunId, outcome } = t;
     if (
       observeEvaluation &&
@@ -361,15 +453,17 @@ export class TrialMachine {
       !t.history.length &&
       !t.source &&
       !t.priorAttempts?.length &&
-      job.state !== "cancelled" &&
       outcome?.cleanup === "done" &&
       (outcome.execution === "succeeded" || outcome.execution === "failed") &&
       outcome.evaluation !== "unknown"
     ) {
-      const valid = outcome.evaluation === "valid";
-      store.afterCommit(() => observeEvaluation(solveRunId, valid));
+      const state = store.jobState(t.jobId);
+      if (state && state !== "cancelled") {
+        const valid = outcome.evaluation === "valid";
+        store.afterCommit(() => observeEvaluation(solveRunId, valid));
+      }
     }
-    return open ? null : job;
+    return !store.hasOpenTrials(t.jobId);
   }
 
   private finish(t: Trial, outcome: Outcome): void {
@@ -378,7 +472,8 @@ export class TrialMachine {
     t.endedAt = nowIso();
     const { store } = this.deps;
     store.tx(() => {
-      const job = this.saveOutcome(t);
+      if (!this.saveOutcome(t)) return;
+      const job = store.getJob(t.jobId);
       if (!job) return;
       const reason =
         job.state === "running"
@@ -396,10 +491,14 @@ export class TrialMachine {
       store.putJob(job);
       // End the execution budget on the last verdict, even if publication still awaits cleanup.
       if (job.spec.calibration?.mode === "policy") this.deps.calibrations.settle(job);
-      store.afterCommit(() => this.deps.report(job.id));
+      store.afterCommit(() =>
+        this.deps.report(job.id, outcome.cleanup === "pending" ? t.id : undefined),
+      );
     });
     try {
-      rmSync(join(this.deps.paths.bench, t.jobId, t.id), { recursive: true, force: true });
+      const staging = checkedRecordDirectory(this.deps.paths, "bench", t.jobId, t.id);
+      rmSync(staging, { recursive: true, force: true });
+      rmSync(solveInputsDirectory(staging), { recursive: true, force: true });
     } catch (e) {
       this.deps.log?.(`bench trial ${t.id}: staging cleanup: ${(e as Error).message}`);
     }
@@ -410,12 +509,10 @@ export class TrialMachine {
    * trial being rescored is never affected by an earlier cancel.
    */
   private cancelled(jobId: string, t: Trial): boolean {
-    const job = this.deps.store.getJob(jobId);
-    return (
-      job?.state === "cancelled" &&
-      (!manualRescore(t) ||
-        (job.spec.calibration?.mode === "policy" && !job.calibrationExecutionEndedAt))
-    );
+    if (this.deps.store.jobState(jobId) !== "cancelled") return false;
+    if (!manualRescore(t)) return true;
+    const job = this.deps.store.trialJob(jobId);
+    return job?.spec.calibration?.mode === "policy" && !job.calibrationExecutionEndedAt;
   }
 
   /**
@@ -423,38 +520,60 @@ export class TrialMachine {
    * their active Runs, including unlinked legacy submissions. Explicit later rescores and
    * verification of completed batch evidence are allowed on cancelled jobs.
    */
-  private stopRunIds(job: BenchJob, all: Trial[]): string[] {
-    const owned = ownedRuns(this.deps.runs, job, all);
-    const live = (run: Run | null | undefined): run is Run =>
-      Boolean(run && !isTerminal(run.state) && run.stopRequested !== "cancel");
-    if (job.spec.calibration?.mode === "policy")
-      return job.calibrationExecutionEndedAt
+  stopPlan(job: BenchJob) {
+    const { store, runs } = this.deps;
+    const policy = job.spec.calibration?.mode === "policy";
+    const trials = policy ? store.trials(job.id) : store.openTrials(job.id);
+    const pending = trials.filter((t) => t.state !== "done").map((t) => t.id);
+    if (policy) {
+      const targets = job.calibrationExecutionEndedAt
         ? []
-        : [...owned.values()].filter(live).map((run) => run.id);
-    const linked = new Set(all.flatMap(trialRunIds));
-    const active = all
-      .filter(
-        (t) => t.state !== "done" && !manualRescore(t) && !(t.batch && t.state === "verifying"),
-      )
-      .map((t) =>
-        t.state === "solving" ? t.solveRunId : t.state === "verifying" ? t.verifyRunId : null,
-      )
-      .filter((id): id is string => id !== null);
-    const unlinked = [...owned.values()]
-      .filter((run) => {
-        if (!live(run) || linked.has(run.id)) return false;
-        if (run.spec.tags.phase === "solve") return true;
-        if (run.spec.tags.phase !== "verify") return false;
-        const owner = all.find((t) => t.id === run.spec.tags.trial);
-        return owner && !owner.batch && !manualRescore(owner);
-      })
-      .map((run) => (run as Run).id);
-    return [...new Set([...active, ...unlinked])];
+        : Array.from(ownedRuns(runs, job, trials).values()).flatMap((run) =>
+            run && !isTerminal(run.state) && run.stopRequested !== "cancel" ? [run.id] : [],
+          );
+      return { pending, targets };
+    }
+    const active = new Set<string>();
+    for (const t of trials) {
+      if (manualRescore(t)) continue;
+      if (t.state === "solving" && t.solveRunId) active.add(t.solveRunId);
+      if (t.state === "verifying" && !t.batch && t.verifyRunId) active.add(t.verifyRunId);
+    }
+    for (const run of store.liveTrialRuns({ group: benchGroup(job.id), job: job.id })) {
+      if (run.stop === "cancel") continue;
+      if (run.phase === "solve") active.add(run.id);
+      if (run.phase === "verify" && run.trial) {
+        const t = store.getTrial(run.trial);
+        if (t?.jobId === job.id && !t.batch && !manualRescore(t)) active.add(run.id);
+      }
+    }
+    return { pending, targets: [...active] };
   }
 
-  async stopRuns(job: BenchJob, all: Trial[]): Promise<void> {
-    for (const runId of this.stopRunIds(job, all))
-      await this.deps.runs.cancel(runId).catch(() => undefined);
+  async stopRuns(ids: string[]): Promise<void> {
+    let stopped = 0;
+    for (const runId of ids) {
+      if (this.deps.stopped()) return;
+      await this.stopRun(runId);
+      if (++stopped % 32 === 0) await setImmediate();
+    }
+  }
+
+  private async stopRun(id: string): Promise<void> {
+    try {
+      await this.deps.runs.cancel(id);
+      this.pendingStops.delete(id);
+    } catch (error) {
+      if (this.deps.stopped() || error instanceof NotFoundError) {
+        this.pendingStops.delete(id);
+        return;
+      }
+      // A committed stop excludes this Run from scheduling. Only cancellation can finish it.
+      if (!this.pendingStops.has(id) && !isStorageFailure(error))
+        this.deps.log?.(`bench Run ${id}: cancellation could not be confirmed, retrying`);
+      this.pendingStops.add(id);
+      this.scheduleRetry();
+    }
   }
 
   /**
@@ -471,15 +590,15 @@ export class TrialMachine {
 
   /** A job cancelled while a run was being submitted: cancel that run too. */
   private async cancelIfJobCancelled(jobId: string, t: Trial, runId: string): Promise<void> {
+    if (!this.cancelled(jobId, t)) return;
     if (
       t.batch &&
       runId === t.verifyRunId &&
-      this.deps.store.getJob(jobId)?.spec.calibration?.mode !== "policy"
+      this.deps.store.trialJob(jobId)?.spec.calibration?.mode !== "policy"
     )
       return;
     const run = this.deps.store.getRun(runId);
-    if (this.cancelled(jobId, t) && run && !isTerminal(run.state) && run.stopRequested !== "cancel")
-      await this.deps.runs.cancel(runId).catch(() => undefined);
+    if (run && !isTerminal(run.state) && run.stopRequested !== "cancel") await this.stopRun(runId);
   }
 
   /** Why the Agent in a solve run could not work (credentials, quota, model endpoint), or null. */
@@ -512,6 +631,31 @@ export class TrialMachine {
     });
   }
 
+  recoverCleanup(): void {
+    this.groupCleanupReports(() => {
+      for (const t of this.deps.store.pendingTrialCleanup()) {
+        if (this.reconcileCleanup(t))
+          this.deps.log?.(`bench trial ${t.id}: repaired outcome cleanup`);
+      }
+    });
+  }
+
+  /** A shared Run can repair many Trials synchronously. Publish once per Job for this change. */
+  private groupCleanupReports(repair: () => void): void {
+    if (this.cleanupReports) {
+      repair();
+      return;
+    }
+    const jobs = new Set<string>();
+    this.cleanupReports = jobs;
+    try {
+      repair();
+    } finally {
+      this.cleanupReports = undefined;
+      for (const id of jobs) this.deps.report(id);
+    }
+  }
+
   reconcileCleanup(t: Trial): boolean {
     if (t.state !== "done" || !t.outcome || t.outcome.cleanup === "done") return false;
     // Archived verifiers retain their own status. Only the adopted pair gates this revision.
@@ -523,25 +667,33 @@ export class TrialMachine {
     t.outcome.cleanup = cleanup;
     const { store } = this.deps;
     store.tx(() => {
-      const job = this.saveOutcome(t);
-      if (!job) return;
-      if (!job.reportDue) {
+      if (!this.saveOutcome(t) || this.cleanupReports?.has(t.jobId)) return;
+      if (!store.hasDueReport(t.jobId)) {
+        const job = store.getJob(t.jobId);
+        if (!job) return;
         job.reportDue = { reason: "backfill" };
         store.putJob(job);
       }
-      store.afterCommit(() => this.deps.report(job.id));
+      store.afterCommit(() => {
+        if (this.cleanupReports) this.cleanupReports.add(t.jobId);
+        else this.deps.report(t.jobId);
+      });
     });
     return true;
   }
 
   private async step(id: string): Promise<void> {
+    this.deferred.delete(id);
     const t = this.deps.store.getTrial(id);
-    const job = t ? this.deps.store.getJob(t.jobId) : null;
-    if (!t || !job) return;
+    if (!t) return;
     if (t.state === "done") {
-      this.reconcileCleanup(t);
+      if (t.outcome?.cleanup !== "done" && this.deps.store.hasJob(t.jobId))
+        this.reconcileCleanup(t);
       return;
     }
+    const job = this.deps.store.trialJob(t.jobId);
+    if (!job) return;
+    if (dataDirectoryIssue(this.deps.paths) && !this.cancelled(job.id, t)) return this.defer(id);
     if (t.state === "pending") return this.stepPending(job, t);
     const solve = t.solveRunId ? this.deps.runs.get(t.solveRunId) : null;
     if (!solve) return this.skipped(t, "unknown", "solve run missing");
@@ -554,7 +706,7 @@ export class TrialMachine {
       const claimed = this.claimedRun(job, t, "solve");
       if (!claimed) return this.skipped(t, "unknown", "job cancelled");
       if (!isTerminal(claimed.state) && claimed.stopRequested !== "cancel")
-        await this.deps.runs.cancel(claimed.id).catch(() => undefined);
+        await this.stopRun(claimed.id);
       t.solveRunId = claimed.id;
       return this.skipped(t, "unknown", "job cancelled", this.deps.runs.get(claimed.id) ?? claimed);
     }
@@ -570,7 +722,9 @@ export class TrialMachine {
       return;
     }
     try {
-      const { spec, issues, verification } = await this.solveSpec(job, t);
+      using scope = new DisposableStack();
+      const staging = stagedDirectories(scope);
+      const { spec, issues, verification } = await this.solveSpec(job, t, staging.reserve);
       t.issues.push(...issues);
       const run = await this.submitRun(
         job,
@@ -579,21 +733,33 @@ export class TrialMachine {
         spec,
         (solve) => {
           this.deps.store.putTrial({ ...t, solveRunId: solve.id, verification, state: "solving" });
+          this.deps.store.afterCommit(staging.keep);
         },
         verification,
       );
       await this.cancelIfJobCancelled(job.id, t, run.id);
     } catch (e) {
+      if (this.deps.stopped()) return;
       if (this.cancelled(job.id, t)) return this.skipped(t, "unknown", "job cancelled");
+      if (isStorageFailure(e) || dataDirectoryIssue(this.deps.paths)) return this.defer(t.id);
       return this.skipped(t, "invalid", `solve rejected: ${(e as Error).message}`);
     }
   }
 
-  private async solveSpec(job: BenchJob, t: Trial, batch?: AdapterSolveBatch) {
+  private async solveSpec(
+    job: BenchJob,
+    t: Trial,
+    onStaged: (directory: string) => void,
+    batch?: AdapterSolveBatch,
+  ) {
+    await requireStateDisk(this.deps.paths);
+    this.requireRunning();
     const { b, trial } = this.context(job, t);
     const inputs = trialInputs(job, ...(batch?.trials.map((item) => item.task) ?? [t.task]));
     await verifyInputs(inputs);
+    this.requireRunning();
     const response = await this.deps.adapter(b).solve(trial, batch);
+    this.requireRunning();
     const reply = { ...response, spec: structuredClone(response.spec) };
     if (trial.method.agent === "policy") {
       const definition = trial.method.policySnapshot;
@@ -607,9 +773,7 @@ export class TrialMachine {
         ...(definition.service.gpusOf ? {} : { role: "policy" as const }),
       };
       if (definition.weights) {
-        const source = new DatasetRegistry(this.deps.paths.datasets).path(
-          definition.weights.dataset,
-        );
+        const source = this.deps.datasets.path(definition.weights.dataset);
         if (!source)
           throw new Error(`policy dataset not registered: ${definition.weights.dataset}`);
         service.binds.push({ source, target: definition.weights.target, mode: "ro" });
@@ -633,10 +797,13 @@ export class TrialMachine {
         b,
         "solve",
         () => this.deps.agentDef(trial.method),
-        trial.staging,
-        job.revisions[trial.method.name]?.basis.bundleDigest,
-        trial,
-        job.spec.taskPrompts?.[t.task],
+        {
+          staging: trial.staging,
+          expectedBundleDigest: job.revisions[trial.method.name]?.basis.bundleDigest,
+          identity: trial,
+          prompt: job.spec.taskPrompts?.[t.task],
+          onStaged,
+        },
       ),
       runnerVerified
         ? { ...override, timeoutMin: undefined }
@@ -697,14 +864,8 @@ export class TrialMachine {
       if (members.some((member) => !member || member.batch?.plan.digest !== plan.digest))
         throw new Error("fixed batch membership differs from its frozen plan");
       const trials = members as Trial[];
-      const existing = this.deps.runs
-        .storeList({ group: benchGroup(job.id), limit: 100_000 })
-        .filter(
-          (run) =>
-            run.spec.tags.execution_batch === plan.id &&
-            run.spec.params.batchDigest === plan.digest,
-        );
-      if (existing.length > 1) throw new Error("multiple runs claim one fixed batch attempt");
+      const existing = this.batchesAtStart.get(plan.id);
+      if (existing === null) throw new Error("multiple runs claim one fixed batch attempt");
       const bind = (solve: Run, issues: string[]) => {
         for (const member of trials) {
           const fresh = this.deps.store.getTrial(member.id) as Trial;
@@ -717,17 +878,23 @@ export class TrialMachine {
         }
       };
       let run: Run;
-      const previous = existing[0];
-      if (previous) {
+      if (existing) {
+        const previous = this.deps.runs.get(existing);
+        if (!previous || previous.spec.params.batchDigest !== plan.digest)
+          throw new Error("recovered fixed batch attempt changed before binding");
         this.deps.store.tx(() => bind(previous, []));
+        this.batchesAtStart.delete(plan.id);
         run = previous;
       } else {
         const first = trials[0] as Trial;
-        const reply = await this.solveSpec(job, first, {
+        using scope = new DisposableStack();
+        const staging = stagedDirectories(scope);
+        const reply = await this.solveSpec(job, first, staging.reserve, {
           plan,
           trials: trials.map((member) => this.context(job, member).trial),
         });
-        if (this.deps.store.getJob(job.id)?.state === "cancelled") return;
+        if (this.deps.stopped()) return;
+        if (this.deps.store.jobState(job.id) === "cancelled") return;
         run = await this.submitRun(
           job,
           first,
@@ -735,6 +902,7 @@ export class TrialMachine {
           reply.spec,
           (solve) => {
             bind(solve, reply.issues);
+            this.deps.store.afterCommit(staging.keep);
           },
           reply.verification,
         );
@@ -742,13 +910,14 @@ export class TrialMachine {
       await this.cancelIfJobCancelled(job.id, t, run.id);
       this.advanceAll(trials.map((member) => member.id));
     } catch (e) {
-      for (const member of this.deps.store.trials(job.id))
-        if (member.batch?.plan.id === plan.id && member.state === "pending")
-          this.skipped(
-            member,
-            this.cancelled(job.id, member) ? "unknown" : "invalid",
-            `batch solve rejected: ${(e as Error).message}`,
-          );
+      if (this.deps.stopped()) return;
+      if (isStorageFailure(e) || dataDirectoryIssue(this.deps.paths)) return this.defer(t.id);
+      for (const member of this.deps.store.pendingBatchTrials(job.id, plan.id))
+        this.skipped(
+          member,
+          this.cancelled(job.id, member) ? "unknown" : "invalid",
+          `batch solve rejected: ${(e as Error).message}`,
+        );
     } finally {
       this.batchBusy.delete(plan.id);
     }
@@ -839,12 +1008,16 @@ export class TrialMachine {
     // The verifier ran in the solve container (its after phase) or inside the upstream runner:
     // score from the solve run.
     if (solve.spec.after || runner) return this.score(job, t, solve, solve);
+    if (!(await stateDiskCheck(this.deps.paths)).ok) return this.defer(t.id);
+    if (this.deps.stopped()) return;
     let spec: RunSpecInput;
     try {
       const { b, trial } = this.context(job, t);
       const pins = this.verificationInputs(job, t, solve);
       await verifyInputs(pins);
+      if (this.deps.stopped()) return;
       const reply = await this.deps.adapter(b).verify(trial, this.ref(solve));
+      if (this.deps.stopped()) return;
       spec = toRunSpec(reply.spec, trial.method, b, "verify", () =>
         this.deps.agentDef(trial.method),
       );
@@ -852,6 +1025,8 @@ export class TrialMachine {
       // A rescore asks again; the same solve output yields the same issues.
       t.issues = [...new Set([...t.issues, ...reply.issues])];
     } catch (e) {
+      if (this.deps.stopped()) return;
+      if (isStorageFailure(e) || dataDirectoryIssue(this.deps.paths)) return this.defer(t.id);
       const outcome = failed(solve, t.issues, `verify spec: ${(e as Error).message}`);
       if (solve.remote && !(e instanceof AdapterError)) outcome.failure = "infra";
       return this.finish(t, outcome);
@@ -862,7 +1037,9 @@ export class TrialMachine {
       });
       await this.cancelIfJobCancelled(job.id, { ...t, verifyRunId: run.id }, run.id);
     } catch (e) {
+      if (this.deps.stopped()) return;
       if (this.cancelled(job.id, t) && !batchEvidence) return withoutVerify();
+      if (isStorageFailure(e) || dataDirectoryIssue(this.deps.paths)) return this.defer(t.id);
       return this.finish(t, failed(solve, t.issues, `verify rejected: ${(e as Error).message}`));
     }
   }
@@ -903,7 +1080,9 @@ export class TrialMachine {
         const { b, trial } = this.context(job, t);
         await verifyInputs(this.verificationInputs(job, t, solve));
         score = await this.deps.adapter(b).score(trial, this.ref(solve), this.ref(verify));
+        if (dataDirectoryIssue(this.deps.paths)) return this.defer(t.id);
       } catch (e) {
+        if (isStorageFailure(e) || dataDirectoryIssue(this.deps.paths)) return this.defer(t.id);
         const message = (e as Error).message;
         // A failing adapter is the benchmark's scorer; anything else is Orbit's own fault.
         const own = !(e instanceof AdapterError);
@@ -949,13 +1128,12 @@ export class TrialMachine {
         this.deps.runs.dirs(solve.id).output,
         this.deps.runs.dirs(verify.id).output,
       );
-    this.recordMetrics(job, verify, outcome);
     if (
       retryable &&
       outcome.evaluation === "invalid" &&
       outcome.failure === "scorer_error" &&
       outcome.cleanup === "done" &&
-      this.deps.store.getJob(job.id)?.state === "running"
+      this.deps.store.jobState(job.id) === "running"
     ) {
       if (runner) {
         // Runner-owned verification lost its environment. Keep the entire attempt.
@@ -986,9 +1164,11 @@ export class TrialMachine {
       }
       this.deps.store.putTrial(t);
       this.again.add(t.id);
-      return;
+    } else {
+      this.finish(t, outcome);
     }
-    this.finish(t, outcome);
+    // A rolled-back verdict must not leave a score in the Run's metric history.
+    this.recordMetrics(job, verify, outcome);
   }
 
   /**
@@ -1003,7 +1183,13 @@ export class TrialMachine {
     }
     if (Object.keys(line).length === 0) return;
     try {
-      appendFileSync(this.deps.runs.dirs(verify.id).metrics, `${JSON.stringify(line)}\n`);
+      checkedRecordDirectory(this.deps.paths, "runs", verify.id, "orbit");
+      const { fd } = openPrivateAppend(this.deps.runs.dirs(verify.id).metrics);
+      try {
+        appendFileSync(fd, `${JSON.stringify(line)}\n`);
+      } finally {
+        closeSync(fd);
+      }
     } catch (e) {
       this.deps.log?.(`bench trial metrics of ${verify.id}: ${(e as Error).message}`);
     }

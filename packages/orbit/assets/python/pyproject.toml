@@ -1,6 +1,7 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+# The SDK may be installed from a read-only CLI package. Build outside its source tree.
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
 
 [project]
 name = "orbit-evaluation-sdk"
@@ -8,5 +9,6 @@ version = "0.3.0"
 description = "Benchmark evaluation and revision-bound feedback through Orbit"
 requires-python = ">=3.11"
 
-[tool.setuptools.packages.find]
-include = ["orbit_evals*", "orbit_rsi*"]
+[tool.hatch.build]
+ignore-vcs = true
+include = ["/orbit_evals/**/*.py", "/orbit_rsi/**/*.py"]

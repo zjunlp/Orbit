@@ -16,7 +16,7 @@ export function splitBatches<T>(job: BatchJob, items: T[], task: (item: T) => st
   let budget: string | null = null;
   for (const item of items) {
     const { task: _, ...effective } = executionBudget(job, task(item));
-    const next = contentDigest(effective);
+    const next = JSON.stringify(effective);
     const last = groups.at(-1);
     if (last && next === budget && last.length < size) last.push(item);
     else groups.push([item]);

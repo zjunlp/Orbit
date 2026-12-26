@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, sep } from "node:path";
+import type { z } from "zod";
 import {
   BenchSplitManifest,
   parseTaskFile,
@@ -8,9 +9,10 @@ import {
   type TaskFileInput,
   type TaskPartition,
 } from "../contracts/index.ts";
+import { parseInput, resolveCliPath } from "./options.ts";
 
 export function readBounded(file: string, limit: number): Buffer {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  const fd = openSync(resolveCliPath(file, "input"), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error("text files must be regular files");
@@ -30,6 +32,24 @@ export function readBounded(file: string, limit: number): Buffer {
   }
 }
 
+export function readDefinition<T extends z.ZodType>(schema: T, label: string, file: string) {
+  return parseInput(schema, readJsonFile(label, file), label);
+}
+
+export function readJsonFile(label: string, file: string, limit = 1024 * 1024): unknown {
+  return parseJson(label, readBounded(file, limit));
+}
+
+export function parseJson(label: string, input: string | Buffer): unknown {
+  try {
+    const text =
+      typeof input === "string" ? input : new TextDecoder("utf-8", { fatal: true }).decode(input);
+    return JSON.parse(text);
+  } catch {
+    throw new SyntaxError(`${label} requires UTF-8 JSON`);
+  }
+}
+
 export function readTaskFile(file: string): { tasks: string[]; tasksFile: TaskFileInput } {
   const bytes = readBounded(file, TASK_FILE_MAX_BYTES);
   const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -38,7 +58,7 @@ export function readTaskFile(file: string): { tasks: string[]; tasksFile: TaskFi
   let raw: string;
   try {
     raw = new TextDecoder("utf-8", { fatal: true }).decode(
-      readBounded(join(dirname(file), "split.json"), 1024 * 1024),
+      readBounded(`${dirname(file)}${sep}split.json`, 1024 * 1024),
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")

@@ -43,11 +43,16 @@ export function resourceSample({ resources: r, leases, queued }: Ledger) {
   };
 }
 
-export async function sampleResources(client: OrbitClient, interval: number, count?: number) {
+export async function sampleResources(
+  connect: () => Promise<OrbitClient>,
+  interval: number,
+  count?: number,
+) {
   if (!Number.isFinite(interval) || interval < 1 || interval * 1000 > 2147483647)
     throw new Error("--sample needs an interval of 1 to 2147483 seconds");
   if (count !== undefined && (!Number.isSafeInteger(count) || count < 1))
     throw new Error("--count needs a positive integer");
+  const client = await connect();
   for (let i = 0; count === undefined || i < count; i++) {
     if (i) await delay(interval * 1000);
     const row = resourceSample(await client.ledger());

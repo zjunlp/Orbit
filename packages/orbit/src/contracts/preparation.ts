@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BenchIdentity, BenchmarkInput } from "./benchmark.ts";
-import { EnvName, ProfileName } from "./common.ts";
+import { DownloadProxy, EnvName, ProfileName } from "./common.ts";
 import { Run } from "./runs.ts";
 
 const AbsolutePath = z
@@ -78,13 +78,7 @@ export const PreparationInput = z.strictObject({
   values: z.record(z.string(), z.string().max(4096)).default({}),
   authorized: z.array(z.string()).default([]),
   registrationFile: AbsolutePath.optional(),
-  proxy: z
-    .url()
-    .refine((value) => {
-      const url = new URL(value);
-      return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
-    }, "use an HTTP proxy without embedded credentials")
-    .optional(),
+  proxy: DownloadProxy.optional(),
   tokenEnv: EnvName.optional(),
 });
 export type PreparationInput = z.input<typeof PreparationInput>;

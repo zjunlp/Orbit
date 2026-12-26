@@ -1,17 +1,19 @@
 // Real scheduling, trial linkage, worker HTTP handlers, bundle transport and SQLite.
 // Adapter replies, SSH transport, resource probes and container completion are fixtures.
 import {
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { AdapterClient } from "../src/bench/library/adapter-client.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
@@ -201,6 +203,9 @@ it("dispatches a portable candidate, waits for retained evidence, and rescores w
   expect(readFileSync(join(code?.source ?? "", "solve.py"), "utf8")).toContain("fixture");
   expect(readFileSync(question?.source ?? "", "utf8")).toContain("2+2");
   expect(readdirSync(remote.spec.solveInputs?.path ?? "")).toEqual(["0", "1"]);
+  const staged = primary.runs.get(remote.id)?.spec.solveInputs?.path;
+  if (!staged) throw new Error("primary solve inputs missing");
+  expect(existsSync(staged)).toBe(true);
   worker.store.putRun(done(remote));
   const send = client.request.bind(client);
   const interrupted = vi.spyOn(client, "request").mockImplementation((path, init) => {
@@ -232,6 +237,7 @@ it("dispatches a portable candidate, waits for retained evidence, and rescores w
   primary.store.putRun(done(verifier));
   primary.runs.emit("change", { run: done(verifier) });
   await expect.poll(() => trial()?.outcome?.evaluation).toBe("valid");
+  expect(existsSync(dirname(staged))).toBe(false);
   cluster.removeNode("worker");
   writeFileSync(join(output, "feedback.json"), "changed on worker");
   const feedback = await evidenceSources({ runs: primary.runs, cluster }).feedback(
@@ -255,7 +261,15 @@ it("exports retained remote outputs offline, skipping missing or changed copies"
   const dest = mkdtempSync(join(tmpdir(), "orbit-bench-export-"));
   cleanups.push(() => rmSync(dest, { recursive: true, force: true }));
   const result = await bench.exportFolder("", dest);
-  expect(result.skipped).toEqual(["ordinary: outputs stay on worker"]);
+  const verifying = trial()?.verifyRunId;
+  expect(verifying).toBeTruthy();
+  expect(result.runs).toBe(1);
+  expect(result.skipped.sort()).toEqual(
+    [
+      `${verifying}: wait for execution and cleanup to finish before exporting Run files`,
+      "ordinary: outputs stay on worker",
+    ].sort(),
+  );
   const solve = join(dest, "runs", run.id);
   expect(readFileSync(join(solve, "orbit", "output", "answer"), "utf8")).toBe("4");
   expect(JSON.parse(readFileSync(join(solve, "run.json"), "utf8"))).toMatchObject({
@@ -265,6 +279,31 @@ it("exports retained remote outputs offline, skipping missing or changed copies"
   writeFileSync(join(primary.runs.dirs(run.id).output, "answer"), "changed");
   const next = await bench.exportFolder("", join(dest, "again"));
   expect(next.skipped).toContainEqual(expect.stringContaining(`${run.id}: retained solve output`));
+});
+
+it("keeps local output conflicts pending until the original files have been set aside", async () => {
+  const { cluster, worker, primary, remote, verify, trial } = await fixture();
+  worker.store.putRun(done(remote));
+  const output = primary.runs.dirs(remote.id).output;
+  writeFileSync(join(output, "answer"), "local");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  await cluster.syncAll();
+  expect(log).toHaveBeenCalled();
+  expect(primary.runs.get(remote.id)).toMatchObject({
+    state: "succeeded",
+    cleanup: "done",
+    recordSync: "pending",
+  });
+  expect(verify).not.toHaveBeenCalled();
+  expect(readFileSync(join(output, "answer"), "utf8")).toBe("local");
+  renameSync(output, join(primary.paths.home, "held"));
+  mkdirSync(output);
+  await cluster.syncAll();
+  await expect.poll(() => trial()?.state).toBe("verifying");
+  expect(primary.runs.get(remote.id)).toMatchObject({
+    recordSync: "complete",
+    remoteOutput: { digest: expect.stringMatching(/^sha256:/) },
+  });
 });
 
 it.each(["symbolic", "hard"])(
@@ -314,6 +353,42 @@ it("keeps the received output pinned through verification and scoring", async ()
   expect(AdapterClient.prototype.score).not.toHaveBeenCalled();
 });
 
+it("keeps a whole-directory mount stable across retries, concurrent staging and content changes", async () => {
+  const { paths } = node("primary");
+  const staging = join(paths.bench, "job", "trial");
+  mkdirSync(staging, { recursive: true });
+  const source = join(staging, "question.json");
+  writeFileSync(source, "first");
+  const original = await pinInput(staging);
+  const prepare = () =>
+    stageSolveInputs(
+      {
+        ...fixtureImage,
+        mounts: [{ source: staging, target: "/input", mode: "ro" }],
+      },
+      staging,
+      "manifest",
+    );
+  const [first, second] = await Promise.all([prepare(), prepare()]);
+  if (!first) throw new Error("missing first snapshot");
+  expect(second).toEqual(first);
+  for (let i = 0; i < 4; i++) expect(await prepare()).toEqual(first);
+  expect(await pinInput(staging)).toEqual(original);
+  expect(readdirSync(staging)).toEqual(["question.json"]);
+  expect(readdirSync(dirname(first.path))).toHaveLength(1);
+  expect(readdirSync(join(first.path, "0"))).toEqual(["question.json"]);
+  writeFileSync(source, "second");
+  const changed = await prepare();
+  if (!changed) throw new Error("missing changed snapshot");
+  expect(changed.digest).not.toBe(first.digest);
+  expect(readFileSync(join(changed.path, "0", "question.json"), "utf8")).toBe("second");
+  expect(readFileSync(join(first.path, "0", "question.json"), "utf8")).toBe("first");
+  expect(readdirSync(dirname(first.path))).toHaveLength(2);
+  writeFileSync(join(changed.path, "0", "question.json"), "unreviewed");
+  expect(await prepare()).toBeUndefined();
+  expect(readdirSync(staging)).toEqual(["question.json"]);
+});
+
 it("stages only reviewed scripts and private read-only trial sources, never general host mounts", async () => {
   const { paths, runs } = node("primary");
   const staging = join(paths.bench, "job", "trial");
@@ -343,7 +418,7 @@ it("stages only reviewed scripts and private read-only trial sources, never gene
   ])
     expect(await stageSolveInputs({ ...spec, ...extra }, staging, adapter)).toBeUndefined();
   const portable = await stageSolveInputs(spec, staging, adapter);
-  expect(portable?.path).toContain(staging);
+  expect(portable?.path.startsWith(`${staging}/`)).toBe(false);
   expect(AdapterRunSpec.safeParse({ ...fixtureImage, solveInputs: portable }).success).toBe(false);
   await expect(runs.submit({ ...fixtureImage, solveInputs: portable })).rejects.toThrow(
     /only evaluation trials/,

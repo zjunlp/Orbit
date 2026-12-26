@@ -1,9 +1,22 @@
 import { Transform } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 
 export const REDACTED = "[redacted]";
 /** Shorter values are too likely to occur by chance to be replaced safely. */
 const MIN_SECRET = 8;
+
+export function safeUtf8End(buf: Buffer): number {
+  // Walk back over continuation bytes to the lead byte and drop the sequence if incomplete.
+  let i = buf.length - 1;
+  let cont = 0;
+  while (i >= 0 && ((buf[i] ?? 0) & 0xc0) === 0x80 && cont < 3) {
+    i--;
+    cont++;
+  }
+  if (i < 0) return buf.length;
+  const lead = buf[i] ?? 0;
+  const need = lead >= 0xf0 ? 3 : lead >= 0xe0 ? 2 : lead >= 0xc0 ? 1 : 0;
+  return need > cont ? i : buf.length;
+}
 
 /** Replaces every occurrence of known secrets. */
 export class Redactor {
@@ -25,9 +38,9 @@ export class Redactor {
   }
 
   apply(text: string): string {
-    let out = text;
-    for (const s of this.secrets) out = out.split(s).join(REDACTED);
-    return out;
+    if (!this.secrets.some((secret) => text.includes(secret))) return text;
+    const buf = Buffer.from(text);
+    return this.applyWindow(buf, 0, buf.length);
   }
 
   /** Redact a byte window using its surrounding context, keeping offsets in the original file. */
@@ -35,8 +48,16 @@ export class Redactor {
     const matches: [number, number][] = [];
     for (const secret of this.secrets) {
       const value = Buffer.from(secret);
-      for (let at = buf.indexOf(value); at >= 0; at = buf.indexOf(value, at + 1))
-        if (at < to && at + value.length > from) matches.push([at, at + value.length]);
+      let previous: [number, number] | undefined;
+      for (let at = buf.indexOf(value); at >= 0 && at < to; at = buf.indexOf(value, at + 1)) {
+        const end = at + value.length;
+        if (end <= from) continue;
+        if (previous && at < previous[1]) previous[1] = end;
+        else {
+          previous = [at, end];
+          matches.push(previous);
+        }
+      }
     }
     matches.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
     let cursor = from;
@@ -49,22 +70,23 @@ export class Redactor {
     return out + buf.subarray(Math.min(cursor, to), to).toString("utf8");
   }
 
-  /**
-   * A streaming redactor. It holds back the last `maxLength - 1` characters of each chunk so a secret
-   * split across chunks is still caught.
-   */
+  /** Keep raw bytes on both sides of the cut so overlapping values stay masked across chunks. */
   stream({ final = true }: { final?: boolean } = {}): Transform {
-    let carry = "";
     const keep = Math.max(0, this.maxLength - 1);
-    const decoder = new StringDecoder("utf8");
+    let carry: Buffer = Buffer.alloc(0);
+    let from = 0;
     return new Transform({
       transform: (chunk: Buffer, _enc, done) => {
-        const text = this.apply(carry + decoder.write(chunk));
-        const cut = Math.max(0, text.length - keep);
-        carry = text.slice(cut);
-        done(null, text.slice(0, cut));
+        const input = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+        const end = Math.max(from, input.length - keep);
+        const to = from + safeUtf8End(input.subarray(from, end));
+        const output = this.applyWindow(input, from, to);
+        const start = Math.max(0, to - keep);
+        carry = input.subarray(start);
+        from = to - start;
+        done(null, output);
       },
-      flush: (done) => done(null, final ? this.apply(carry + decoder.end()) : ""),
+      flush: (done) => done(null, final ? this.applyWindow(carry, from, carry.length) : ""),
     });
   }
 }

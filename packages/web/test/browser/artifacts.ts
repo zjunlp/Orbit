@@ -1,6 +1,6 @@
 // Real Chromium and filesystem traversal with an explicit synthetic Run/API harness; no Agent or Docker execution.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { listArtifacts, outputFile } from "../../../orbit/src/records/index.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
+import { installRunStream, sendRunEvent } from "../fixtures/run-stream.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-artifacts-browser-"));
 const root = join(output, "outputs");
@@ -25,9 +26,29 @@ await writeFile(
 );
 await writeFile(join(root, scope, "bundle/AGENTS.md"), "Synthetic method instructions.");
 const run = conversationRun("artifacts-fixture");
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>';
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
+  cacheDir: join(output, "vite-cache"),
   logLevel: "error",
+  // Native browser downloads may bypass page.route. Keep them inside the fixture server.
+  plugins: [
+    {
+      name: "artifact-download-fixture",
+      configureServer(server) {
+        server.middlewares.use("/api", (req, res) => {
+          if (
+            decodeURIComponent(req.url ?? "") !==
+            `/v1/runs/${run.id}/files/${scope}/图.svg?download=1`
+          ) {
+            res.writeHead(404).end();
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(svg);
+        });
+      },
+    },
+  ],
   server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
 });
 await server.listen();
@@ -39,10 +60,18 @@ const browser = await chromium.launch({
   args: ["--no-sandbox"],
 });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+await context.addInitScript(installRunStream);
 // Exercise the UI response-identity guard even when transport cancellation is ignored.
 await context.addInitScript(() => {
   const original = window.fetch;
-  window.fetch = (input, init) => original(input, { ...init, signal: undefined });
+  window.fetch = (input, init) => {
+    if (String(input).endsWith("/result.txt")) {
+      init?.signal?.addEventListener("abort", () => {
+        document.body.dataset.cancelled = "yes";
+      });
+    }
+    return original(input, { ...init, signal: undefined });
+  };
 });
 const page = await context.newPage();
 page.setDefaultTimeout(15_000);
@@ -51,16 +80,27 @@ const unexpected: string[] = [];
 const checks: string[] = [];
 const requests: string[] = [];
 let fail = false;
+let previewUnavailable = false;
 let held: { path: string; started: () => void; gate: Promise<void> } | null = null;
 let release = () => {};
+function hold(path: string) {
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  release = gate.resolve;
+  held = { path, started: started.resolve, gate: gate.promise };
+  return started.promise;
+}
+async function waitForRelease(path: string) {
+  if (held?.path !== path) return;
+  const pending = held;
+  held = null;
+  pending.started();
+  await pending.gate;
+}
 page.on("pageerror", (error) => errors.push(error.message));
 await page.route("**/api/v1/**", async (route) => {
   const url = new URL(route.request().url());
   const path = url.pathname;
-  if (path === "/api/v1/stream") {
-    await route.fulfill({ contentType: "text/event-stream", body: ": synthetic run fixture\n\n" });
-    return;
-  }
   let body: unknown;
   if (path === "/api/v1/health") body = { ok: true };
   else if (path === "/api/v1/runs") body = { runs: [run], next: null };
@@ -70,12 +110,7 @@ await page.route("**/api/v1/**", async (route) => {
   else if (path === `/api/v1/runs/${run.id}/artifacts`) {
     const directory = url.searchParams.get("path") ?? "";
     requests.push(directory);
-    if (held?.path === directory) {
-      const pending = held;
-      held = null;
-      pending.started();
-      await pending.gate;
-    }
+    await waitForRelease(directory);
     if (fail) {
       await route.fulfill({
         status: 503,
@@ -90,12 +125,15 @@ await page.route("**/api/v1/**", async (route) => {
       return;
     }
   } else if (path.startsWith(`/api/v1/runs/${run.id}/files/`)) {
+    if (url.searchParams.has("download")) return route.continue();
     const relative = decodeURIComponent(path.split("/files/")[1] ?? "");
+    await waitForRelease(relative);
+    if (previewUnavailable) return route.fulfill({ status: 503, body: "Transfer interrupted" });
     const file = await outputFile(root, relative);
     assert(file, `Missing fixture file ${relative}`);
     await route.fulfill({
       body: Buffer.from(await new Response(file.body).arrayBuffer()),
-      contentType: "text/plain",
+      contentType: relative.endsWith(".svg") ? "image/svg+xml" : "text/plain",
     });
     return;
   } else {
@@ -138,20 +176,15 @@ try {
   await page.getByText("File not in this listing", { exact: true }).waitFor();
   await page.getByText(/This listing reached a file or traversal limit/).waitFor();
   assert.equal(await page.locator(".artifact-browser .sidetree button").count(), 2000);
-  await page.goBack();
+  await page.getByRole("link", { name: "Open containing directory" }).click();
   await preview()
     .getByText("New step result, visible after more than 2000 earlier files.", { exact: true })
     .waitFor();
-  checks.push("Truncated parent listing never silently selects an unrelated file.");
+  assert.equal(new URL(page.url()).searchParams.get("path"), scope);
+  assert.equal(decodeURIComponent(new URL(page.url()).hash.slice(1)), `${scope}/result.txt`);
+  checks.push("A truncated listing restores the selected file through its containing directory.");
 
-  let started = () => {};
-  const requested = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  held = { path: `${scope}/bundle`, started, gate };
+  const requested = hold(`${scope}/bundle`);
   await page.locator(".sidetree").getByRole("link", { name: "bundle", exact: true }).click();
   await requested;
   await page
@@ -218,6 +251,72 @@ try {
   checks.push(
     "Desktop and 390px light/dark views keep breadcrumbs, file list and preview within the page.",
   );
+
+  run.remote = true;
+  run.recordSync = "pending";
+  await page.goto(url(scope, `${scope}/result.txt`));
+  await preview()
+    .getByText(/New step result/)
+    .waitFor();
+  const latest = "Final output with UTF-8: 完成 🪐";
+  await writeFile(join(root, scope, "result.txt"), latest);
+  await writeFile(join(root, scope, "图.svg"), svg);
+  previewUnavailable = true;
+  run.recordSync = "complete";
+  await sendRunEvent(page, "run", run);
+  const imageFile = page.locator(".sidetree").getByRole("button", { name: /图.svg/ });
+  await imageFile.waitFor({ timeout: 3500 });
+  const retry = preview().getByRole("button", { name: "Retry preview" });
+  await retry.waitFor({ timeout: 3500 });
+  assert.match(await preview().innerText(), /503/);
+  assert.doesNotMatch(await preview().innerText(), /New step result/);
+  previewUnavailable = false;
+  await retry.click();
+  await preview().getByText(latest, { exact: true }).waitFor();
+  checks.push(
+    "Remote sync completion picks up the final listing; a failed changed file drops old text and retries in place.",
+  );
+
+  previewUnavailable = true;
+  await imageFile.click();
+  await retry.waitFor();
+  previewUnavailable = false;
+  await retry.click();
+  await page.waitForFunction(
+    () => (document.querySelector<HTMLImageElement>(".preview img")?.naturalWidth ?? 0) > 0,
+  );
+  const beforeDownload = page.url();
+  const download = page.waitForEvent("download");
+  await preview().getByRole("link", { name: "Download", exact: true }).click();
+  const saved = await download;
+  assert.equal(await saved.failure(), null);
+  assert.equal(saved.suggestedFilename(), "图.svg");
+  assert.equal(await readFile(await saved.path(), "utf8"), svg);
+  assert.equal(page.url(), beforeDownload);
+  checks.push(
+    "Broken image previews retry in place and native UTF-8 downloads keep the selected file open.",
+  );
+
+  await page.evaluate(() => {
+    delete document.body.dataset.cancelled;
+  });
+  const reading = hold(`${scope}/result.txt`);
+  await page
+    .locator(".sidetree")
+    .getByRole("button", { name: /result\.txt/ })
+    .click();
+  await reading;
+  await page
+    .locator(".sidetree")
+    .getByRole("button", { name: /AGENTS\.md/ })
+    .click();
+  await preview().getByText("Synthetic method instructions.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.body.dataset.cancelled), "yes");
+  const completed = page.waitForResponse((res) => res.url().endsWith("/result.txt"));
+  release();
+  await (await completed).finished();
+  assert.equal(await preview().locator("pre").innerText(), "Synthetic method instructions.");
+  checks.push("Switching files cancels the previous read and ignores its late response.");
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(

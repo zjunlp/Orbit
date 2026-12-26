@@ -6,12 +6,14 @@ from collections import Counter
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk"))
 from orbit_bench import invalid, main, pinned
@@ -174,13 +176,77 @@ def pinned_config(req, source, family_digests):
     return updated
 
 
+def _matches_task(source, target, config):
+    """Recheck the entire staged tree before retrying an unsubmitted solve."""
+    def matches(src, dst):
+        original, staged = src.lstat(), dst.lstat()
+        if original.st_mode != staged.st_mode:
+            return False
+        if stat.S_ISDIR(original.st_mode):
+            names = {p.name for p in src.iterdir() if p.name != "__pycache__" and not p.name.endswith(".pyc")}
+            return (names == {p.name for p in dst.iterdir()}
+                    and all(matches(src / name, dst / name) for name in names))
+        if not stat.S_ISREG(original.st_mode) or staged.st_nlink != 1:
+            return False
+        if src == source / "task.toml":
+            return staged.st_size == len(config) and dst.read_bytes() == config
+        if original.st_size != staged.st_size:
+            return False
+        with src.open("rb") as left, dst.open("rb") as right:
+            while chunk := left.read(1024 * 1024):
+                if right.read(len(chunk)) != chunk:
+                    return False
+            return not right.read(1)
+
+    return matches(source, target)
+
+
 def stage_pinned_task(req, source, family_digests):
-    """Harbor reads images from task.toml. Stage a private copy for this attempt."""
-    updated = pinned_config(req, source, family_digests)
-    target = Path(req["trial"]["staging"]) / "pinned" / source.name
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    (target / "task.toml").write_text(updated)
-    return target
+    """Publish the private copy only after Harbor's two image references are pinned."""
+    updated = pinned_config(req, source, family_digests).encode()
+    staging = Path(req["trial"]["staging"])
+    parent = staging / "pinned"
+    parents = {}
+    for path in (staging, parent):
+        path.mkdir(parents=True, mode=0o700, exist_ok=True)
+        parents[path] = path.lstat()
+        if not stat.S_ISDIR(parents[path].st_mode):
+            raise ValueError("RLE-Bench staging must use real directories")
+
+    def unchanged():
+        try:
+            return all(os.path.samestat(saved, path.lstat()) for path, saved in parents.items())
+        except FileNotFoundError:
+            return False
+
+    target = parent / source.name
+    if target.is_symlink() or target.exists():
+        parents[target] = target.lstat()
+        if not _matches_task(source, target, updated) or not unchanged():
+            raise ValueError("RLE-Bench staged task differs from the pinned input")
+        return target
+
+    def copy_file(src, dst):
+        if Path(src) != source / "task.toml":
+            return shutil.copy2(src, dst)
+        with open(dst, "xb") as stream:
+            stream.write(updated)
+        shutil.copystat(src, dst)
+
+    private = Path(tempfile.mkdtemp(prefix=".preparing-", dir=parent))
+    parents[private] = private.lstat()
+    try:
+        # Only the fresh mkdtemp directory accepts writes. A prior task stays read-only.
+        shutil.copytree(source, private, dirs_exist_ok=True, copy_function=copy_file,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if not unchanged() or target.is_symlink() or target.exists():
+            raise ValueError("RLE-Bench staging changed during preparation")
+        private.rename(target)
+        return target
+    except BaseException:
+        if unchanged():
+            shutil.rmtree(private)
+        raise
 
 
 def delegate(req):

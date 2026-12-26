@@ -35,7 +35,11 @@ Completed
 results are sealed before optional video work and still get independently verified after collection.
 A later model-service failure or Run OOM does not invalidate earlier verified episodes. Incomplete
 evidence receives its own unknown/invalid outcome; the original shared Run's execution state stays
-visible. `orbit bench rescore JOB --trial TRIAL` verifies only the selected saved episode, retains its
+visible.
+
+Once the report is available, run `orbit bench report JOB --latest`. Find the method and sample
+you want to rescore and copy the ID from the `TRIAL` column.
+`orbit bench rescore JOB --trial TRIAL` verifies only the selected saved episode, retains its
 history and appends a report revision. No model or simulator is loaded for verification.
 
 Trial configuration shows batch position, stream scope and cancellation scope. Solve duration and

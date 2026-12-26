@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RunState } from "../lib/api.ts";
 import { STATE_LABEL } from "../lib/format.ts";
+import { visiblePolling } from "../lib/polling.ts";
 import { onLinkClick } from "../lib/router.ts";
 import { IconBan, IconCheck, IconCircle, IconCopy, IconHelp, IconLoader, IconX } from "./icons.tsx";
 
@@ -64,7 +65,11 @@ export function Toaster() {
     const t = setTimeout(() => setMsg(null), 1800);
     return () => clearTimeout(t);
   }, [msg]);
-  return msg ? <div className="toast">{msg}</div> : null;
+  return msg ? (
+    <div className="toast" role="status">
+      {msg}
+    </div>
+  ) : null;
 }
 
 export async function copy(text: string, what = "Copied") {
@@ -128,13 +133,20 @@ export function Loading({ what = "Loading" }: { what?: string }) {
   );
 }
 
-/** Re-render every `ms` so live durations tick. */
+/** Tick only while visible and refresh elapsed time immediately on return. */
 export function useNow(ms = 1000, enabled = true): number {
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!enabled) return;
-    const t = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(t);
+    const clock = visiblePolling(
+      () => {
+        setNow(Date.now());
+        clock.settled();
+      },
+      () => ({ poll: true, pollMs: ms }),
+    );
+    clock.settled();
+    return clock.dispose;
   }, [ms, enabled]);
   return now;
 }
@@ -159,79 +171,106 @@ export function Params({ params }: { params: Record<string, string> }) {
   );
 }
 
-/**
- * Irreversible actions, confirmed GitHub-style: the button stays disabled until `expected` is typed
- * exactly. Escape or a click outside closes it.
- */
+export function ActionDialog(props: {
+  titleId: string;
+  descriptionId?: string;
+  children: React.ReactNode;
+  onClose: () => void;
+  dismissOutside?: boolean;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog action-dialog"
+      aria-labelledby={props.titleId}
+      aria-describedby={props.descriptionId}
+      onCancel={props.onClose}
+      onClick={(event) => {
+        if (props.dismissOutside && event.target === event.currentTarget) props.onClose();
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      {props.children}
+    </dialog>
+  );
+}
+
+/** Irreversible actions require typing `expected` exactly before the request can be sent. */
 export function ConfirmDialog(props: {
   title: string;
   children: React.ReactNode;
   expected: string;
+  blocked?: string;
   action: string;
   onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
   const [typed, setTyped] = useState("");
+  const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ok = typed === props.expected && !busy;
+  const ok = typed === props.expected && !busy && !props.blocked;
   const run = async () => {
     if (!ok) return;
     setBusy(true);
     setError(null);
     try {
       await props.onConfirm();
-      props.onClose();
+      if (input.current) props.onClose();
     } catch (e) {
+      if (!input.current) {
+        toast(`Could not confirm deletion. ${(e as Error).message}`);
+        return;
+      }
       setError((e as Error).message);
       setBusy(false);
     }
   };
   return (
-    <div className="overlay" onMouseDown={props.onClose}>
-      <div
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="confirm-title"
-        onMouseDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") props.onClose();
-        }}
-      >
-        <div className="dialog-h" id="confirm-title">
-          {props.title}
-        </div>
-        <div className="dialog-b">
-          {props.children}
-          <div className="warnbox">This cannot be undone.</div>
-          <label htmlFor="confirm-input" className="faint" style={{ fontSize: 12 }}>
-            To confirm, type <b className="mono">{props.expected}</b> below
-          </label>
-          <input
-            id="confirm-input"
-            className="input mono"
-            // biome-ignore lint/a11y/noAutofocus: the dialog exists to take this input
-            autoFocus
-            autoComplete="off"
-            spellCheck={false}
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void run();
-            }}
-          />
-          {error && <div className="errbox">{error}</div>}
-        </div>
-        <div className="dialog-f">
-          <button type="button" className="btn" onClick={props.onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn danger" disabled={!ok} onClick={() => void run()}>
-            {busy ? "Deleting…" : props.action}
-          </button>
-        </div>
+    <ActionDialog titleId="confirm-title" onClose={props.onClose} dismissOutside>
+      <div className="dialog-h" id="confirm-title">
+        {props.title}
       </div>
-    </div>
+      <div className="dialog-b">
+        {props.children}
+        <div className="warnbox">This cannot be undone.</div>
+        <label htmlFor="confirm-input" className="faint" style={{ fontSize: 12 }}>
+          To confirm, type <b className="mono">{props.expected}</b> below
+        </label>
+        <input
+          id="confirm-input"
+          className="input mono"
+          ref={input}
+          autoComplete="off"
+          spellCheck={false}
+          value={typed}
+          readOnly={busy || Boolean(props.blocked)}
+          onChange={(e) => setTyped(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void run();
+          }}
+        />
+        {!busy && (props.blocked || error) && (
+          <div className="errbox" role="alert">
+            {props.blocked || error}
+          </div>
+        )}
+        {busy && <div role="status">Deletion continues if you close this dialog.</div>}
+      </div>
+      <div className="dialog-f">
+        <button type="button" className="btn" onClick={props.onClose}>
+          {busy ? "Close" : "Cancel"}
+        </button>
+        <button type="button" className="btn danger" disabled={!ok} onClick={() => void run()}>
+          {busy ? "Deleting…" : props.action}
+        </button>
+      </div>
+    </ActionDialog>
   );
 }

@@ -13,7 +13,7 @@ import type {
 } from "../contracts/index.ts";
 import { readStdinSecret } from "./confirm.ts";
 import { compactTable as table } from "./format.ts";
-import { kv } from "./options.ts";
+import { kv, resolveCliPath } from "./options.ts";
 
 export type Print = (json: boolean | undefined, value: unknown, text: () => string) => void;
 
@@ -66,16 +66,24 @@ const SECRET_VAR: Record<string, Partial<Record<AuthKind, string>>> = {
 async function codexLogin(): Promise<string> {
   const home = mkdtempSync(join(tmpdir(), "orbit-codex-login-"));
   try {
-    const code = await new Promise<number>((resolve) => {
+    const code = await new Promise<number>((resolve, reject) => {
       const p = spawn("codex", ["login", "--device-auth"], {
-        stdio: "inherit",
+        // Keep login prompts out of the profile result, including --json output.
+        stdio: ["inherit", 2, "inherit"],
         env: { ...process.env, CODEX_HOME: home },
       });
-      p.on("error", () => resolve(127));
-      p.on("close", (c) => resolve(c ?? 1));
+      p.once("error", (error: NodeJS.ErrnoException) =>
+        reject(
+          new Error(
+            `Cannot start codex login (${error.code ?? "spawn failed"}). Check the local PATH and run \`codex --version\` in this terminal.`,
+          ),
+        ),
+      );
+      p.once("close", (c) => resolve(c ?? 1));
     });
+    if (code !== 0) throw new Error(`codex login failed (exit ${code})`);
     const file = join(home, "auth.json");
-    if (code !== 0 || !existsSync(file)) throw new Error(`codex login failed (exit ${code})`);
+    if (!existsSync(file)) throw new Error("codex login did not write auth.json");
     return readFileSync(file, "utf8");
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -96,7 +104,7 @@ async function readSecret(o: AddOpts, env: Record<string, string>): Promise<stri
           "      the other may have to log in again. `orbit auth add` without --from logs in separately.",
       );
     }
-    return readFileSync(o.from, "utf8").trim();
+    return readFileSync(resolveCliPath(o.from, "input"), "utf8").trim();
   }
   if (o.fromEnv) {
     const name = SECRET_VAR[o.harness]?.[o.kind];

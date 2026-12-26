@@ -31,7 +31,7 @@ def check_sample(sample, sample_ref):
         raise ValueError("sampleId differs from the sample content or frozen sampleRef")
 
 
-def seed_asset(reference, task):
+def seed_asset(reference, task, *, profile_digest=None):
     environment = reference["environment"]
     assets = environment.get("assets")
     if assets and not assets.get("digest"):
@@ -52,7 +52,7 @@ def seed_asset(reference, task):
             reset = "fixedInitialState[taskId][initialStateId],environmentSeed"
         if "initialStateDigests" in environment and task not in environment.get("unsupported", {}):
             return environment["initialStateDigests"][task]
-    return digest({"reset": reset, "task": task, "profile": digest(reference)})
+    return digest({"reset": reset, "task": task, "profile": profile_digest or digest(reference)})
 
 
 def cliport_episode(environment, sample):

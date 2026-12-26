@@ -58,12 +58,13 @@ export function useSubmissionFlow() {
       mounted.current = false;
     };
   }, []);
-  const send = async (draft: SubmissionDraft, saved: boolean) => {
+  const send = async (draft: SubmissionDraft, stored?: SubmissionDraft) => {
     const requestId = draft.requestId;
+    if (draft.jobId || stored?.jobId || pending.current.has(requestId)) return;
     const body = frozenSubmission(draft);
-    const calibration = frozenCalibrationSubmission(draft);
-    if ((!body && !calibration) || pending.current.has(requestId)) return;
-    if (draft.jobId || restoreSubmission(requestId)?.jobId) return;
+    const calibration = body ? undefined : frozenCalibrationSubmission(draft);
+    if (!body && !calibration) return;
+    const saved = stored?.snapshot === draft.snapshot;
     pending.current.add(requestId);
     setProgress({ draft, saved, pending: true });
     let observedJobId: string | undefined;
@@ -89,10 +90,7 @@ export function useSubmissionFlow() {
               }
             : current,
         );
-      if (mounted.current && currentRequest(requestId)) {
-        setQuery({ requestJob: job.id });
-        navigate(jobPath(job.id));
-      }
+      if (mounted.current && currentRequest(requestId)) navigate(jobPath(job.id));
     } catch (error) {
       if (mounted.current)
         setProgress((current) =>
@@ -116,11 +114,11 @@ export function useSubmissionFlow() {
     if (!globalThis.crypto?.randomUUID)
       throw new Error("Open Orbit using HTTPS or localhost to create a recoverable request.");
     const requestId = crypto.randomUUID();
-    const returnHref = location.pathname + location.search;
+    const returnHref = location.pathname + location.search + location.hash;
     const draft = freeze(requestId, returnHref);
     const saved = persistSubmission(draft);
     setQuery({ requestId, requestJob: null });
-    void send(draft, saved);
+    void send(draft, saved ? draft : undefined);
   };
   return {
     progress,
@@ -128,8 +126,7 @@ export function useSubmissionFlow() {
       beginDraft((id, href) => freezeSubmission(id, spec, folder, href)),
     beginCalibration: (request: CalibrationRequestInput) =>
       beginDraft((id, href) => freezeCalibrationSubmission(id, request, href)),
-    retry: (draft: SubmissionDraft) =>
-      send(draft, restoreSubmission(draft.requestId)?.snapshot === draft.snapshot),
+    retry: (draft: SubmissionDraft) => send(draft, restoreSubmission(draft.requestId)),
   };
 }
 
@@ -148,11 +145,16 @@ export function SubmissionRecovery({
   const active = progress?.draft.requestId === requestId ? progress : null;
   const draft = active?.draft ?? restored;
   const frozen = draft && frozenSubmission(draft);
-  const calibration = draft && frozenCalibrationSubmission(draft);
+  const calibration = draft && !frozen ? frozenCalibrationSubmission(draft) : undefined;
   const original = Boolean(frozen || calibration);
   const [observedJobId, setObservedJobId] = useState(knownJobId ?? restored?.jobId);
   const jobId = knownJobId ?? observedJobId ?? draft?.jobId;
-  const lookup = useAsync((signal) => api.benchSubmission(requestId, signal), [requestId]);
+  const [manualCheck, setManualCheck] = useState(false);
+  const waiting = active?.pending && !manualCheck;
+  const lookup = useAsync((signal) => api.benchSubmission(requestId, signal), [requestId], {
+    enabled: !waiting,
+    resetKey: active?.pending,
+  });
   const found = lookup.error ? undefined : lookup.data?.job;
   const mismatch = Boolean(
     found &&
@@ -201,7 +203,7 @@ export function SubmissionRecovery({
           </p>
         ) : found ? (
           <p>The daemon found the saved evaluation for this request.</p>
-        ) : (
+        ) : waiting ? null : (
           <p>
             Check whether the daemon created this evaluation. No saved result does not prove the
             original request failed; it may still be in progress.
@@ -235,7 +237,7 @@ export function SubmissionRecovery({
             not replace the saved body.
           </p>
         )}
-        {original && (
+        {original && !waiting && (
           <details open>
             <summary>Original request · {draft && dateTime(draft.createdAt)}</summary>
             <dl className="kv" style={{ marginTop: 12 }}>
@@ -300,7 +302,7 @@ export function SubmissionRecovery({
             </p>
           </details>
         )}
-        {original && draft && !jobId && (
+        {original && draft && !jobId && !active?.pending && (
           <p className="muted">
             <Link href={draft.returnHref}>Review original setup</Link> to adjust inputs. This opens
             a separate setup; verify its inputs before starting a new request. Check this result
@@ -313,7 +315,12 @@ export function SubmissionRecovery({
               Open evaluation
             </Link>
           )}
-          <button className="btn" type="button" disabled={lookup.loading} onClick={lookup.reload}>
+          <button
+            className="btn"
+            type="button"
+            disabled={lookup.loading}
+            onClick={waiting ? () => setManualCheck(true) : lookup.reload}
+          >
             {lookup.loading ? "Checking…" : "Check result"}
           </button>
           {canRetry && draft && (
@@ -321,7 +328,10 @@ export function SubmissionRecovery({
               className="btn primary"
               type="button"
               disabled={Boolean(active?.pending) || lookup.loading}
-              onClick={() => void onRetry(draft)}
+              onClick={() => {
+                setManualCheck(false);
+                void onRetry(draft);
+              }}
             >
               {active?.pending ? "Submitting…" : "Retry same request"}
             </button>

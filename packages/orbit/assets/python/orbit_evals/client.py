@@ -1,13 +1,16 @@
 """Benchmark evaluation through Orbit's CLI and existing daemon-owned jobs."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,7 +18,7 @@ import uuid
 
 from .checkpoint import (EvaluationConflict, EvaluationError, EvaluationRejected, Ticket,
                          check_scope, claim, fingerprint, save_acknowledgement)
-from .protocol import encode, write_json
+from .protocol import encode
 
 
 def _structured(body):
@@ -29,6 +32,13 @@ def _agent_versions(body):
     if any("agentVersion" in m for m in methods):
         return [(m.get("name"), m.get("agent"), m.get("agentVersion")) for m in methods]
     return None
+
+
+def _transient(status, message):
+    if isinstance(status, int):
+        return status in (408, 429) or status >= 500
+    return message.removeprefix('orbit: ') in (
+        'fetch failed', 'The operation was aborted due to timeout', 'This operation was aborted')
 
 
 def _delivery(on_invalid, prefetch):
@@ -60,10 +70,14 @@ class _AsyncCall:
 class EvaluationClient:
     # A report is published right after its trials end; wait this long for it before giving up.
     report_attempts, report_delay = 10, 3
-    def __init__(self, *, work_root, orbit=("orbit",), folder="", on_timing=None):
+    def __init__(self, *, work_root, orbit=None, folder="", on_timing=None):
         self.work_root = Path(work_root).resolve()
         self.work_root.mkdir(parents=True, exist_ok=True)
-        self.orbit = [orbit] if isinstance(orbit, str) else list(orbit)
+        if orbit is None:
+            orbit = "orbit"
+            if sys.prefix != sys.base_prefix and not shutil.which(orbit):
+                orbit = shutil.which(str(Path(sys.prefix) / "bin" / orbit)) or orbit
+        self.orbit = [str(orbit)] if isinstance(orbit, (str, Path)) else list(orbit)
         self.folder = folder
         self._pending = {}
         self._lock = threading.RLock()
@@ -110,7 +124,7 @@ class EvaluationClient:
 
     def _call(self, *args, payload=None, timeout=660, allow_failure=False):
         try:
-            result = subprocess.run([*self.orbit, *args], input=payload, text=True,
+            result = subprocess.run([*self.orbit, *args], input=payload, encoding="utf-8",
                                     capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise EvaluationError(f"Orbit CLI could not complete: {exc}",
@@ -125,10 +139,7 @@ class EvaluationClient:
             message = error.get("message") or result.stderr.strip() or f"orbit exited {result.returncode}"
             kind = error.get("kind")
             status = error.get("status")
-            retryable = (status in (408, 429) or status >= 500) if isinstance(status, int) else (
-                message.removeprefix('orbit: ') in (
-                    'fetch failed', 'The operation was aborted due to timeout',
-                    'This operation was aborted'))
+            retryable = _transient(status, message)
             if kind == "rejected" and not retryable:
                 cls = EvaluationConflict if error.get("status") == 409 else EvaluationRejected
                 raise cls(message)
@@ -177,6 +188,15 @@ class EvaluationClient:
         """Read a submitted job with its frozen methods and trials, including plugin submissions."""
         return json.loads(self._read("bench", "show", job_id, "--json").stdout)
 
+    def _job_record(self, job_id):
+        try:
+            response = self._read("bench", "show", job_id, "--job-only", "--json")
+        except EvaluationError as exc:
+            if "unknown option '--job-only'" not in str(exc):
+                raise
+            return self.job(job_id)["job"]
+        return json.loads(response.stdout)["job"]
+
     def timeline(self, job_id):
         """Read the job's current Run timings, including attempts outside an adopted revision."""
         data = json.loads(self._read("bench", "timeline", job_id, "--json").stdout)
@@ -222,7 +242,7 @@ class EvaluationClient:
     def _request(self, body, request_id, context):
         if body.get("requestId") is not None:
             raise ValueError("pass request_id separately from the benchmark submission")
-        identity = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
+        identity = str(uuid.uuid4() if request_id is None else uuid.UUID(request_id))
         with self._timing("plan", request_id=identity):
             plan = self._plan(body, self.folder)
         return {"schema": "orbit.evaluation-ticket/1", "request_id": identity,
@@ -232,19 +252,44 @@ class EvaluationClient:
     def prepare(self, body, *, request_id=None, context=None):
         data = self._request(body, request_id, context)
         directory = Path(tempfile.mkdtemp(prefix="evaluation-", dir=self.work_root))
-        ticket = Ticket(directory / "ticket.json")
-        write_json(ticket.path, data)
-        return ticket
+        original = directory.lstat()
+        fd = None
+        try:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            path = directory / "ticket.json"
+            ticket = Ticket(path)
+            if not os.path.samestat(original, os.fstat(fd)) or ticket.path != path:
+                raise EvaluationConflict("ticket directory changed")
+            ticket._save(data, create_in=fd)
+            return ticket
+        except BaseException:
+            with suppress(OSError):
+                if os.path.samestat(directory.lstat(), original):
+                    directory.rmdir()
+            raise
+        finally:
+            if fd is not None:
+                os.close(fd)
 
-    def _identity(self, data):
+    @staticmethod
+    def _read_ticket(ticket):
+        data = ticket.read()
         if data.get("schema") != "orbit.evaluation-ticket/1":
             raise EvaluationConflict("unsupported evaluation ticket")
         uuid.UUID(data["request_id"])
-        with self._timing("plan", request_id=data["request_id"]):
-            plan = self._plan(data["body"], data["folder"])
-        if data["payload_digest"] != plan["payloadDigest"]:
+        return data
+
+    def _identity(self, data, current=None):
+        # A repeated evaluate() has already planned the request. Older tickets may need normalization.
+        if (current is not None and current["folder"] == data["folder"]
+                and encode(current["body"]) == encode(data["body"])):
+            digest = current["payload_digest"]
+        else:
+            with self._timing("plan", request_id=data["request_id"]):
+                digest = self._plan(data["body"], data["folder"])["payloadDigest"]
+        if data["payload_digest"] != digest:
             raise EvaluationConflict("evaluation ticket changed; prepare a new request identity")
-        return plan["payloadDigest"]
+        return digest
 
     def _match(self, job, identity, digest):
         submission = job.get("submission") or {}
@@ -282,8 +327,8 @@ class EvaluationClient:
             self._pending[identity] = {"job_id": job["id"], "digest": digest}
 
     def submit(self, ticket):
-        with claim(ticket.path.parent):
-            data = ticket.read()
+        with claim(ticket.path.parent, create=False):
+            data = self._read_ticket(ticket)
             self._submit(ticket, data, self._identity(data))
         return ticket
 
@@ -350,7 +395,11 @@ class EvaluationClient:
         try:
             detail = json.loads(raw.stdout)
             if detail.get("job", {}).get("id") != job_id:
-                raise ValueError((detail.get("error") or {}).get("message") or "mismatched evaluation result")
+                error = detail.get("error") or {}
+                message = error.get("message") or "mismatched evaluation result"
+                if _transient(error.get("status"), message):
+                    message += f"\nResume waiting with orbit bench wait {job_id}"
+                raise ValueError(message)
             if detail["job"].get("state") not in ("done", "cancelled"):
                 raise ValueError("evaluation has not reached a terminal state")
             if any(t.get("state") != "done" for t in detail["trials"]):
@@ -366,7 +415,7 @@ class EvaluationClient:
     def wait(self, ticket, *, on_invalid="raise", prefetch=None):
         """Wait for the current report. Diagnostic mode never bypasses the cleanup barrier."""
         options = _delivery(on_invalid, prefetch)
-        data = ticket.read()
+        data = self._read_ticket(ticket)
         digest = self._identity(data)
         job = self._lookup_ticket(data, digest)
         if job is None:
@@ -389,12 +438,20 @@ class EvaluationClient:
                 self._match(detail["job"], data["request_id"], data["payload_digest"])
                 trials = detail["trials"]
                 # CLI wait also exits 1 for a failed execution that the verifier scored validly.
-                invalid = any(t["outcome"].get("evaluation") != "valid" for t in trials)
+                invalid = next((t for t in trials if t["outcome"].get("evaluation") != "valid"), None)
                 failed = any(t["outcome"].get("execution") not in ("succeeded", "skipped") for t in trials)
                 if (detail["job"].get("state") != "done" or not trials
                         or (code and not (code == 1 and (invalid or failed)))
                         or (invalid and options["on_invalid"] == "raise")):
-                    raise EvaluationError("benchmark evaluation did not produce valid completed trials",
+                    if detail["job"].get("state") == "cancelled":
+                        message = "benchmark evaluation was cancelled"
+                    elif invalid:
+                        outcome = invalid["outcome"]
+                        reason = outcome.get("failure") or outcome.get("evaluation")
+                        message = f"Trial {invalid['id']} ({invalid['task']}/{invalid['method']}) · {reason}"
+                    else:
+                        message = "benchmark evaluation did not produce valid completed trials"
+                    raise EvaluationError(f"{message}\nInspect with orbit bench show {job['id']}",
                                           job_id=job["id"], detail=detail)
                 if detail["job"].get("reportDue"):
                     raise EvaluationError("the report for the latest results is not published yet",
@@ -432,18 +489,21 @@ class EvaluationClient:
         from .results import EvaluationResult, revision_trials
         with self._timing("historical_report", job_id=job_id):
             report = self._historical_report(job_id, revision, report_digest)
-            job = job if job is not None else self.job(job_id)["job"]
+            job = job if job is not None else self._job_record(job_id)
         result = EvaluationResult({
             "schema": "orbit.evaluation-result/1", "job": job, "report": report, "context": None}, self)
-        if options["artifacts"]:
-            samples = list(result.samples(include=["artifacts", "verification"], page_size=1000))
-            result["artifacts"] = self._listings(samples)
+        listings = {} if options["artifacts"] else None
+        if listings is not None:
+            samples = result.samples(include=["artifacts", "verification"], page_size=1000)
         else:
-            samples = [{**e, "method": m["method"], "evidence": {}}
-                       for m in report["methods"] for e in m["entries"]]
-        result["trials"] = revision_trials(samples, job_id)
+            samples = ({**e, "method": m["method"], "evidence": {}}
+                       for m in report["methods"] for e in m["entries"])
+        trials = revision_trials(samples, job_id, listings)
+        if listings is not None:
+            result["artifacts"] = list(listings.values())
+        result["trials"] = trials
         cleaned = report.get("deliverable") is not False and all(
-            s.get("cleanup", "done") == "done" for s in samples if s["evaluation"] != "pending")
+            t["outcome"]["cleanup"] == "done" for t in result["trials"] if t["outcome"] is not None)
         result["cleanup"] = {"complete": cleaned}
         return result
 
@@ -465,24 +525,18 @@ class EvaluationClient:
     def query_evidence(self, body):
         """One page of a published revision's samples (``orbit evidence query``)."""
         with self._timing("evidence", job_id=body.get("job")):
-            raw = self._read("evidence", "query", "--input", "-", "--json", payload=json.dumps(body))
+            payload = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+            raw = self._read("evidence", "query", "--input", "-", "--json", payload=payload)
             return json.loads(raw.stdout)
-
-    @staticmethod
-    def _listings(samples):
-        artifacts, seen = [], set()
-        for sample in samples:
-            for run in sample["evidence"]["artifacts"]["runs"]:
-                if run["run"] not in seen:
-                    seen.add(run["run"])
-                    artifacts.append({"run_id": run["run"], "phase": run["phase"],
-                                      "files": run["files"], "truncated": run["truncated"]})
-        return artifacts
 
     def _report_artifacts(self, result, entries):
         """Only an explicit unsupported-route error permits the legacy fallback."""
+        from .results import add_artifacts
+        listings = {}
         try:
-            return self._listings(result.samples(include=["artifacts"], page_size=1000))
+            for sample in result.samples(include=["artifacts"], page_size=1000):
+                add_artifacts(listings, sample)
+            return list(listings.values())
         except EvaluationError as exc:
             if entries is None or not (str(exc) == "not found" or "unknown command 'evidence'" in str(exc)):
                 raise
@@ -628,15 +682,18 @@ class EvaluationClient:
             ticket = self.prepare(body, request_id=request_id, context=context)
             return self._execute(ticket, ticket.read(), delivery, call)
 
-        with claim(checkpoint) as ticket:
+        with claim(checkpoint, create=body is not None) as ticket:
             if ticket.path.exists():
-                data = ticket.read()
-                self._identity(data)
+                data = self._read_ticket(ticket)
                 receipt = data.get("checkpoint")
                 if not receipt or (intent is not None and receipt["intent"] != fingerprint(intent)):
                     raise EvaluationConflict("checkpoint belongs to another evaluation intent")
+                current = None
                 if body is not None:
-                    current = self._request(body, request_id or data["request_id"], context)
+                    identity = data["request_id"] if request_id is None else request_id
+                    current = self._request(body, identity, context)
+                self._identity(data, current)
+                if current is not None:
                     if (current["payload_digest"] != data["payload_digest"]
                             or current["request_id"] != data["request_id"]
                             or fingerprint(current["context"]) != fingerprint(data["context"])
@@ -731,7 +788,7 @@ class EvaluationClient:
         self._wait_job(job_id)
 
     def cancel(self, ticket):
-        data = ticket.read()
+        data = self._read_ticket(ticket)
         digest = self._identity(data)
         job = self._lookup_ticket(data, digest)
         if job is None:

@@ -11,12 +11,27 @@ import { api } from "../../lib/api.ts";
 import { DEFINITION_LIMIT, parseDefinition } from "./registration-input.ts";
 import "./registration.css";
 
-export function RegistrationForm({ definition }: { definition?: BenchmarkInput }) {
-  const [text, setText] = useState(() => (definition ? JSON.stringify(definition, null, 2) : ""));
+export function showOnboardingError(alert: HTMLElement | null) {
+  alert?.scrollIntoView({ block: "nearest" });
+}
+
+export function RegistrationForm({
+  text,
+  setText,
+  registering,
+  setRegistering,
+}: {
+  text: string;
+  setText: (text: string) => void;
+  registering: boolean;
+  setRegistering: (value: boolean) => void;
+}) {
   const [review, setReview] = useState<BenchRegistrationCheck | null>(null);
   const [registered, setRegistered] = useState<Benchmark | null>(null);
-  const [pending, setPending] = useState<"check" | "file" | "register" | null>(null);
+  const [reading, setReading] = useState<"check" | "file" | null>(null);
+  const pending = registering ? "register" : reading;
   const [error, setError] = useState<string | null>(null);
+  const formHeading = useRef<HTMLHeadingElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const successHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -28,6 +43,7 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
+    formHeading.current?.focus();
     return () => {
       mounted.current = false;
       version.current++;
@@ -38,20 +54,19 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
     setReview(null);
     setError(null);
     lock.current = null;
-    setPending(null);
+    setReading(null);
     return version.current;
   }
   async function readFile(file: File | undefined) {
     if (lock.current === "register") return;
     const token = invalidate();
     if (!file) return;
-    setText("");
     if (file.size > DEFINITION_LIMIT) {
-      setError("Definition JSON must be at most 1 MiB.");
+      setError("The selected file must be at most 1 MiB.");
       return;
     }
     lock.current = "file";
-    setPending("file");
+    setReading("file");
     try {
       const contents = await file.text();
       if (mounted.current && token === version.current) setText(contents);
@@ -61,7 +76,7 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
     } finally {
       if (mounted.current && token === version.current) {
         lock.current = null;
-        setPending(null);
+        setReading(null);
       }
     }
   }
@@ -78,7 +93,7 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
       return;
     }
     lock.current = "check";
-    setPending("check");
+    setReading("check");
     try {
       const result = await api.benchRegistrationCheck(input);
       if (mounted.current && token === version.current) setReview(result);
@@ -88,18 +103,21 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
     } finally {
       if (mounted.current && token === version.current) {
         lock.current = null;
-        setPending(null);
+        setReading(null);
       }
     }
   }
   async function register() {
     if (!review || review.existing || lock.current) return;
     lock.current = "register";
-    setPending("register");
+    setRegistering(true);
     setError(null);
     try {
       const result = await api.benchRegister(review.definition);
-      if (mounted.current) setRegistered(result);
+      if (mounted.current) {
+        setText("");
+        setRegistered(result);
+      }
     } catch (cause) {
       if (mounted.current) {
         setError(
@@ -109,7 +127,7 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
       }
     } finally {
       lock.current = null;
-      if (mounted.current) setPending(null);
+      if (mounted.current) setRegistering(false);
     }
   }
   if (registered)
@@ -138,7 +156,9 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
     );
   return (
     <section className="registration-form" aria-label="Import benchmark definition">
-      <h2>Import an existing definition</h2>
+      <h2 ref={formHeading} tabIndex={-1}>
+        Import an existing definition
+      </h2>
       <p>
         Upload or paste a benchmark JSON definition (up to 1 MiB). Paths refer to the daemon
         machine, including adapter and resource files.
@@ -205,7 +225,7 @@ export function RegistrationForm({ definition }: { definition?: BenchmarkInput }
         </p>
       )}
       {error && (
-        <div className="callout" role="alert">
+        <div ref={showOnboardingError} className="callout" role="alert">
           {error}
         </div>
       )}

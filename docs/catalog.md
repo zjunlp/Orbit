@@ -29,7 +29,8 @@ Use `--static` for product definitions and cached registration links only. The u
 array. This request does not refresh adapter listings. A route can lack a link until a trusted
 task listing confirms its scope. Use the ordinary catalog for local coverage and evidence.
 
-The Web execution filter and `--execution` match any integration and retain the whole family.
+The Web catalog and CLI `--search` also match local registration names. With an execution
+filter, only names associated with a matching route count. The result retains the whole family.
 The catalog has **64 families and 66 integrations**. MiniWoB++ has two browser routes. LIBERO
 has both a native Policy route and a separate vla-eval route.
 

@@ -1,17 +1,33 @@
 // Real scheduler and SQLite. Telemetry, transport and process launch are explicit test doubles.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { formatRun, formatRuns } from "../src/cli/format.ts";
-import { nodeInfo } from "../src/cluster/worker.ts";
+import { createWorkerApp, nodeInfo } from "../src/cluster/worker.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import type { NodeResources, Run, RunPlacement, RunSpecInput } from "../src/contracts/index.ts";
+import {
+  CLUSTER_PREFIX,
+  type NodeResources,
+  type Run,
+  type RunPlacement,
+  type RunSpecInput,
+} from "../src/contracts/index.ts";
 import * as docker from "../src/executor/docker.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
+import { packBundle, receiveBundle, treeHash } from "../src/workspace/bundle.ts";
 import { DatasetRegistry } from "../src/workspace/datasets.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -87,12 +103,9 @@ it("holds even a mature manual run outside admission and queue protection", asyn
   const held = await runs.submit(spec({ gpus: 3 }));
   const backfill = await runs.submit({ ...spec({ gpus: 1, gpuIds: ["GPU-c"] }), manual: false });
   await runs.tick();
-  expect(
-    runs
-      .ledger()
-      .leases.map((l) => l.runId)
-      .sort(),
-  ).toEqual([first.id, backfill.id].sort());
+  expect((await runs.ledger()).leases.map((l) => l.runId).sort()).toEqual(
+    [first.id, backfill.id].sort(),
+  );
   expect(runs.get(held.id)).toMatchObject({
     state: "queued",
     lease: null,
@@ -180,6 +193,123 @@ it("previews without changes, rejects conflicting pins, and queues an exact busy
   expect(launch).toHaveBeenCalledExactlyOnceWith(run.id);
 });
 
+it("prepares output only for admitted Runs and never follows a redirected output directory", async () => {
+  const { runs, launch, home } = fixture();
+  const blocked = await runs.submit(spec());
+  const ready = await runs.submit(spec());
+  const dirs = runs.dirs(blocked.id);
+  expect(readdirSync(dirs.root)).toEqual(["log.txt"]);
+  const outside = join(home, "unrelated");
+  mkdirSync(outside);
+  symlinkSync(outside, dirs.orbit);
+  await runs.place(blocked.id, target());
+  await runs.place(ready.id, target());
+  await runs.tick();
+  expect(runs.get(blocked.id)).toMatchObject({
+    state: "queued",
+    lease: null,
+    reason: expect.stringMatching(/Run output/),
+  });
+  expect(readdirSync(outside)).toEqual([]);
+  expect(launch).toHaveBeenCalledExactlyOnceWith(ready.id);
+  expect(readFileSync(runs.dirs(ready.id).metrics, "utf8")).toBe("");
+  expect(readdirSync(runs.dirs(ready.id).output)).toEqual([]);
+  renameSync(dirs.orbit, join(home, "old-link"));
+  await runs.tick();
+  expect(launch).toHaveBeenCalledWith(blocked.id);
+  expect(readdirSync(dirs.output)).toEqual([]);
+});
+
+it("rolls back acceptance if staging is replaced and leaves both directories alone", async () => {
+  const { runs, store, home } = fixture();
+  const original = join(home, "reserved");
+  let replacement = "";
+  await expect(
+    runs.submit(spec(), {
+      onAccepted(run) {
+        replacement = runs.dirs(run.id).root;
+        renameSync(replacement, original);
+        mkdirSync(replacement);
+        writeFileSync(join(replacement, "log.txt"), "unrelated");
+      },
+    }),
+  ).rejects.toThrow("Run directory changed during submission");
+  expect(store.listRuns()).toEqual([]);
+  expect(readFileSync(join(replacement, "log.txt"), "utf8")).toBe("unrelated");
+  expect(readdirSync(original)).toEqual(["log.txt"]);
+});
+
+it("waits for the reserved log even if the Run directory is still in place", async () => {
+  const { runs, home, launch } = fixture();
+  const held = await runs.submit(spec());
+  const dirs = runs.dirs(held.id);
+  const original = join(home, "log");
+  renameSync(dirs.log, original);
+  await runs.place(held.id, target());
+  await runs.tick();
+  expect(readdirSync(dirs.root)).toEqual([]);
+  expect(launch).not.toHaveBeenCalled();
+  writeFileSync(dirs.log, "unrelated");
+  await runs.tick();
+  expect(runs.get(held.id)).toMatchObject({
+    state: "queued",
+    reason: expect.stringMatching(/original Run directory/),
+    lease: null,
+  });
+  expect(launch).not.toHaveBeenCalled();
+  expect(readdirSync(dirs.root)).toEqual(["log.txt"]);
+  expect(readFileSync(dirs.log, "utf8")).toBe("unrelated");
+  renameSync(dirs.log, join(home, "replacement-log"));
+  renameSync(original, dirs.log);
+  await runs.tick();
+  expect(launch).toHaveBeenCalledExactlyOnceWith(held.id);
+});
+
+it("waits for the original Run directory even if a replacement has a log", async () => {
+  const { runs, home, launch } = fixture();
+  const held = await runs.submit(spec());
+  const dirs = runs.dirs(held.id);
+  const original = join(home, "reserved");
+  renameSync(dirs.root, original);
+  mkdirSync(dirs.root);
+  writeFileSync(dirs.log, "");
+  await runs.place(held.id, target());
+  await runs.tick();
+  expect(readdirSync(dirs.root)).toEqual(["log.txt"]);
+  expect(launch).not.toHaveBeenCalled();
+  expect(runs.get(held.id)).toMatchObject({ state: "queued", lease: null });
+  renameSync(dirs.root, join(home, "unrelated"));
+  renameSync(original, dirs.root);
+  await runs.tick();
+  expect(launch).toHaveBeenCalledExactlyOnceWith(held.id);
+});
+
+it("reports a failed local image lookup separately from a known cache miss", async () => {
+  const { runs } = fixture();
+  vi.spyOn(docker, "dockerHostInfo").mockResolvedValue({
+    root: null,
+    permissions: { name: "docker permissions", ok: true, warn: false, detail: "fixture" },
+  });
+  const lookup = vi.spyOn(docker, "imageExists").mockRejectedValue(new Error("private endpoint"));
+  const input = { ...spec(), manual: false };
+  const check = await runs.check(input);
+  expect(check.ok).toBe(false);
+  expect(check.checks.find((c) => c.name === "image")).toMatchObject({
+    ok: false,
+    warn: false,
+    detail: "Cannot inspect the local Docker image. Check Docker and retry.",
+  });
+  const manual = await runs.check(spec());
+  expect(manual.checks.find((c) => c.name === "image")).toMatchObject({ ok: true, warn: true });
+  lookup.mockResolvedValue(false);
+  const missing = await runs.check(input);
+  expect(missing.checks.find((c) => c.name === "image")).toMatchObject({
+    ok: true,
+    warn: true,
+    detail: expect.stringContaining("pulled at start"),
+  });
+});
+
 it("places mounts only on nodes where a registered dataset still exists", async () => {
   const primary = fixture();
   const worker = fixture("worker");
@@ -204,9 +334,11 @@ it("places mounts only on nodes where a registered dataset still exists", async 
     manual: false,
     mounts: [{ dataset: "data", target: "/input", mode: "ro" }],
   };
-  vi.spyOn(docker, "imageExists").mockResolvedValue(true);
+  const image = vi.spyOn(docker, "imageExists").mockRejectedValue(new Error("no local Docker"));
   const check = await primary.runs.check({ ...input, resources: { node: "worker" } });
   expect(check.ok).toBe(true);
+  expect(image).not.toHaveBeenCalled();
+  expect(check.checks.find((c) => c.name === "image")?.detail).toContain("selected node");
   expect(check.checks.find((c) => c.name === "mount /input")?.detail).toBe(
     "dataset data (ro) on worker",
   );
@@ -232,6 +364,85 @@ it("places mounts only on nodes where a registered dataset still exists", async 
   expect(worker.runs.get(run.id)).toBeNull();
   renameSync(join(worker.home, "moved"), join(worker.home, "registered-input"));
   expect((await info()).datasets).toEqual(["data"]);
+});
+
+it("cancels an idle upload and releases extraction staging when the worker request aborts", async () => {
+  const worker = fixture("worker");
+  const bundles = orbitPaths({ ORBIT_HOME: worker.home }).bundles;
+  const app = createWorkerApp({
+    ...worker,
+    bundles,
+    token: () => "fixture",
+    profiles: async () => [],
+  });
+  const controller = new AbortController();
+  const ready = Promise.withResolvers<void>();
+  const cancel = vi.fn();
+  const body = new ReadableStream<Uint8Array>(
+    { pull: () => ready.resolve(), cancel },
+    { highWaterMark: 0 },
+  );
+  const request = app.request(`${CLUSTER_PREFIX}/bundles/${"a".repeat(64)}`, {
+    method: "PUT",
+    headers: { authorization: "Bearer fixture" },
+    body,
+    signal: controller.signal,
+    ...{ duplex: "half" },
+  });
+  await ready.promise;
+  controller.abort();
+  expect((await request).status).toBe(400);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(readdirSync(bundles)).toEqual([]);
+});
+
+it("refuses redirected bundle paths and checks cached code before recording a worker run", async () => {
+  const primary = fixture();
+  const worker = fixture("worker");
+  const run = await primary.runs.submit(spec());
+  const bundles = orbitPaths({ ORBIT_HOME: worker.home }).bundles;
+  const source = join(primary.home, "code");
+  mkdirSync(source);
+  writeFileSync(join(source, "main.py"), "pass");
+  const hash = await treeHash(source);
+  const dest = await receiveBundle(bundles, hash, packBundle(source));
+  const app = createWorkerApp({
+    ...worker,
+    bundles,
+    token: () => "fixture",
+    profiles: async () => [],
+  });
+  const url = `${CLUSTER_PREFIX}/bundles/${hash}`;
+  const headers = { authorization: "Bearer fixture" };
+  const head = () => app.request(url, { method: "HEAD", headers });
+  expect((await head()).status).toBe(200);
+  renameSync(dest, join(worker.home, "saved"));
+  expect((await head()).status).toBe(404);
+  symlinkSync(source, dest);
+  expect((await head()).status).toBe(400);
+  const rejected = await app.request(url, { method: "PUT", headers, body: "unused" });
+  expect(rejected.status).toBe(400);
+  expect(await rejected.text()).toContain("real bundle directory");
+  const incoming = {
+    id: run.id,
+    origin: primary.runs.nodeName,
+    spec: run.spec,
+    code: null,
+    workspace: hash,
+    dockerfile: null,
+    agentBundle: null,
+  };
+  await expect(worker.runs.submitRemote(incoming)).rejects.toThrow(/real bundle directory/);
+  renameSync(dest, join(worker.home, "redirect"));
+  mkdirSync(dest);
+  writeFileSync(join(dest, "main.py"), "changed");
+  await expect(worker.runs.submitRemote(incoming)).rejects.toThrow(/cached code bundle .* changed/);
+  expect(worker.store.listRuns()).toEqual([]);
+  expect(readFileSync(join(dest, "main.py"), "utf8")).toBe("changed");
+  renameSync(dest, join(worker.home, "changed"));
+  renameSync(join(worker.home, "saved"), dest);
+  expect((await worker.runs.submitRemote(incoming)).id).toBe(run.id);
+  expect(readFileSync(join(worker.runs.dirs(run.id).workspace, "main.py"), "utf8")).toBe("pass");
 });
 
 it("a worker cannot replace an existing directory or reassign a primary's Run ID", async () => {
@@ -572,7 +783,7 @@ it("explains only the selected worker's wait and resumes there after it returns"
 });
 
 it("previews a temporary worker refusal only on the affected worker", async () => {
-  const { runs, resources, store } = fixture();
+  const { runs, resources, store, home } = fixture();
   const dispatch = vi.fn(async () => ({
     ok: false as const,
     kind: "rejected" as const,
@@ -597,6 +808,32 @@ it("previews a temporary worker refusal only on the affected worker", async () =
     reason: expect.stringContaining("refused: worker declined"),
   });
   expect((await runs.previewPlacement(job.id, target())).status).toBe("ready");
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  const dirs = runs.dirs(job.id);
+  expect(readFileSync(dirs.metrics, "utf8")).toBe("");
+  writeFileSync(dirs.metrics, '{"step":1,"loss":42}\n');
+  writeFileSync(join(dirs.output, "evidence"), "retained");
+  const original = join(home, "before-refusal");
+  renameSync(dirs.root, original);
+  mkdirSync(dirs.root);
+  writeFileSync(dirs.log, "");
+  await runs.place(job.id, target());
+  await runs.tick();
+  expect(runs.get(job.id)).toMatchObject({ state: "queued", lease: null });
+  expect(readdirSync(dirs.root)).toEqual(["log.txt"]);
+  renameSync(dirs.root, join(home, "replacement"));
+  renameSync(original, dirs.root);
+  const log = join(home, "reserved-log");
+  renameSync(dirs.log, log);
+  writeFileSync(dirs.log, "");
+  await runs.tick();
+  expect(runs.get(job.id)).toMatchObject({ state: "queued", lease: null });
+  renameSync(dirs.log, join(home, "new-log"));
+  renameSync(log, dirs.log);
+  await runs.tick();
+  expect(runs.get(job.id)).toMatchObject({ state: "starting", remote: false });
+  expect(readFileSync(dirs.metrics, "utf8")).toBe('{"step":1,"loss":42}\n');
+  expect(readFileSync(join(dirs.output, "evidence"), "utf8")).toBe("retained");
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
 

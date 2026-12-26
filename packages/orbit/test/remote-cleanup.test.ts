@@ -10,8 +10,8 @@ import { ClusterService } from "../src/cluster/service.ts";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { Lease, NodeResources, Run } from "../src/contracts/index.ts";
 import type { RunContext } from "../src/runs/context.ts";
-import { nodeLeases } from "../src/runs/placement.ts";
-import { dispatchRemote, mirrors } from "../src/runs/remote.ts";
+import { remoteAdmission } from "../src/runs/placement.ts";
+import { dispatchRemote, placeRemote } from "../src/runs/remote.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 import { DatasetRegistry } from "../src/workspace/datasets.ts";
@@ -82,6 +82,112 @@ function fixture() {
   return { home, paths, store, runs, run, resources, cancel };
 }
 
+it("keeps pending worker reservations separate from completed record transfers", () => {
+  const { store, run } = fixture();
+  const sync = store.getSync(run.id);
+  if (!sync || !run.lease) throw new Error("missing initial worker record");
+  for (const [id, local, done, released] of [
+    ["accepted", false, false, false],
+    ["records-only", false, false, true],
+    ["closed", false, true, false],
+    ["local", true, false, false],
+  ] as const) {
+    const lease = { ...run.lease, id: `lease-${id}`, runId: id };
+    if (released) lease.state = "released";
+    store.putRun({ ...run, id, remote: !local, lease });
+    store.putSync({ ...sync, runId: id, done });
+  }
+  store.putSync({ ...sync, confirmed: false, cancel: true });
+  const get = vi.spyOn(store, "getRun");
+  const held = store.activeRemoteLeases();
+  expect(held.map((r) => r.id)).toEqual(["accepted", run.id]);
+  expect(held[1]).toEqual({ id: run.id, node: run.node, state: run.state, lease: run.lease });
+  expect(get).not.toHaveBeenCalled();
+  const version = store.remoteRevision;
+  store.deleteSync(run.id);
+  expect(store.remoteRevision).toBeGreaterThan(version);
+  expect(store.activeRemoteLeases().map((r) => r.id)).toEqual(["accepted"]);
+});
+
+function placementFixture() {
+  const f = fixture();
+  const { id } = f.run;
+  f.store.deleteSync(id);
+  const run: Run = {
+    ...f.run,
+    node: "primary",
+    remote: false,
+    state: "queued",
+    lease: null,
+    startedAt: null,
+    containerId: null,
+  };
+  f.store.putRun(run);
+  const ctx = (f.runs as unknown as { context: RunContext }).context;
+  ctx.tick = async () => {};
+  const dispatch = vi.fn(async () => ({ ok: true as const }));
+  f.runs.setRemote({ nodes: () => [], dispatch, cancel: f.cancel });
+  return { ...f, id, dispatch, place: () => placeRemote(ctx, run, "worker", []) };
+}
+
+it("does not dispatch a placement rolled back by its caller", () => {
+  const f = placementFixture();
+  expect(() =>
+    f.store.tx(() => {
+      f.place();
+      throw new Error("rollback");
+    }),
+  ).toThrow("rollback");
+  expect(f.store.getSync(f.id)).toBeNull();
+  expect(f.runs.get(f.id)).toMatchObject({ state: "queued", lease: null });
+  expect(f.dispatch).not.toHaveBeenCalled();
+});
+
+it("dispatches committed placement despite a failing subscriber", async () => {
+  const f = placementFixture();
+  f.runs.on("change", ({ event }) => {
+    if (event?.kind === "placed") throw new Error("listener failed");
+  });
+  expect(f.place).toThrow("after-commit callback failed");
+  await vi.waitFor(() => expect(f.store.getSync(f.id)?.confirmed).toBe(true));
+  expect(f.dispatch).toHaveBeenCalledOnce();
+});
+
+it("completes a cancellation received before sending the placement", async () => {
+  const f = placementFixture();
+  f.runs.on("change", ({ event }) => {
+    if (event?.kind === "placed") void f.runs.cancel(f.id);
+  });
+  f.place();
+  expect(f.dispatch).not.toHaveBeenCalled();
+  expect(f.runs.get(f.id)).toMatchObject({
+    state: "cancelled",
+    cleanup: "done",
+    lease: null,
+    remote: false,
+    stopRequested: "cancel",
+  });
+  expect(f.store.getSync(f.id)).toBeNull();
+});
+
+it("sends remote cancellation only after a durable request, even with a failing observer", async () => {
+  const f = fixture();
+  expect(() =>
+    f.store.tx(() => {
+      void f.runs.cancel(f.run.id);
+      throw new Error("rollback");
+    }),
+  ).toThrow("rollback");
+  expect(f.store.getSync(f.run.id)?.cancel).toBe(false);
+  expect(f.cancel).not.toHaveBeenCalled();
+  f.runs.on("change", ({ event }) => {
+    if (event?.kind === "cancel") throw new Error("listener failed");
+  });
+  await expect(f.runs.cancel(f.run.id)).rejects.toThrow("after-commit callback failed");
+  expect(f.store.getSync(f.run.id)?.cancel).toBe(true);
+  expect(f.cancel).toHaveBeenCalledOnce();
+});
+
 it("keeps missing remote execution unconfirmed and reserved without resubmitting or losing its cleanup subscription", () => {
   const f = fixture();
   f.runs.loseRemote(f.run.id, "worker no longer has the run");
@@ -92,9 +198,9 @@ it("keeps missing remote execution unconfirmed and reserved without resubmitting
   });
   expect(f.store.getSync(f.run.id)?.done).toBe(false);
   expect(f.runs.deleteBlocker(f.runs.get(f.run.id) as Run)).toContain("cleanup");
-  const held = mirrors({ store: f.store } as Parameters<typeof mirrors>[0]);
+  const held = f.store.activeRemoteLeases();
   expect(
-    nodeLeases(
+    remoteAdmission(
       {
         name: "worker",
         online: true,
@@ -105,7 +211,7 @@ it("keeps missing remote execution unconfirmed and reserved without resubmitting
       },
       held,
     ),
-  ).toHaveLength(1);
+  ).toMatchObject({ leases: [{ runId: f.run.id }] });
   const count = f.runs.events(f.run.id).length;
   f.runs.loseRemote(f.run.id, "worker no longer has the run");
   expect(f.runs.events(f.run.id)).toHaveLength(count);

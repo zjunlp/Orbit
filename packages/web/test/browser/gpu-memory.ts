@@ -1,6 +1,6 @@
 // Real Chromium; synthetic API and GPU telemetry, production capacity projection. No GPU/Docker/model.
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ import {
 } from "../../../orbit/src/resources/allocate.ts";
 import { gpuCapacity } from "../../../orbit/src/resources/gpu-capacity.ts";
 import { conversationRun } from "../fixtures/conversation.ts";
+import { installRunStream, sendRunEvent } from "../fixtures/run-stream.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-gpu-memory-browser-"));
 const checks: string[] = [];
@@ -41,9 +42,15 @@ let writes = 0;
 let failLedger = true;
 let ledgerReads = 0;
 let ledgerGate: Promise<void> | null = null;
+const registrationGate = Promise.withResolvers<void>();
 let ledgerSeen = () => {};
 let failRunDetails = false;
 let runDetailsGate: Promise<void> | null = null;
+let workerHistory: Run[] | undefined;
+let runPages = 0;
+let assignmentReads = 0;
+const placementEntered = Promise.withResolvers<void>();
+const placementRelease = Promise.withResolvers<void>();
 const runs = ["a", "b"].map((suffix) => {
   const base = conversationRun(`shared-${suffix}`);
   return Run.parse({
@@ -129,6 +136,11 @@ const batch = Array.from({ length: 23 }, (_, index) => {
   });
 });
 let visibleBatch = batch;
+const arrival = Run.parse({
+  ...batch[0],
+  id: "arrived-during-outage",
+  spec: { image: "fixture", command: ["true"], manual: true, name: "New manual evaluation" },
+});
 const remotePending = Run.parse({
   ...conversationRun("remote-pending"),
   remote: true,
@@ -305,8 +317,10 @@ const nodes = [
       : null,
   }),
 );
+await using cache = await mkdtempDisposable(join(tmpdir(), "orbit-gpu-memory-vite-"));
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
+  cacheDir: cache.path,
   logLevel: "error",
   server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
 });
@@ -318,6 +332,7 @@ const browser = await chromium.launch({
   args: ["--no-sandbox"],
 });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+await page.addInitScript(installRunStream);
 await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 page.setDefaultTimeout(15000);
 page.on("pageerror", (error) => errors.push(error.message));
@@ -329,8 +344,11 @@ page.on("requestfailed", (request) =>
 );
 await page.route("**/api/v1/**", async (route) => {
   const path = new URL(route.request().url()).pathname;
-  if (path === "/api/v1/stream")
-    return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
+  if (path === `/api/v1/runs/${arrival.id}`) {
+    assert.equal(route.request().method(), "GET");
+    assignmentReads++;
+    return route.fulfill({ json: arrival });
+  }
   if (path.endsWith("/health")) return route.fulfill({ json: { ok: true } });
   if (path === "/api/v1/cluster/nodes") {
     assert.equal(route.request().method(), "POST");
@@ -348,16 +366,20 @@ await page.route("**/api/v1/**", async (route) => {
     }
     assert.equal(input.observeOnly, true);
     const base = nodes[0];
-    assert(base);
+    assert(base?.info);
     const observer = {
-      ...base,
+      ...structuredClone(base),
       name: "ssh-fixture",
       url: "ssh://ssh-fixture",
       mode: "observe" as const,
       observeOnly: true,
       error: "Docker unavailable",
     };
+    assert(observer.info);
+    observer.info.resources.disk.freeInodes = 0;
     nodes.push(observer);
+    failLedger = true;
+    ledgerGate = registrationGate.promise;
     return route.fulfill({ json: observer });
   }
   if (path === "/api/v1/ledger") {
@@ -412,6 +434,10 @@ await page.route("**/api/v1/**", async (route) => {
         json: { error: "Assignment changed during validation" },
       });
     assignments.push(target);
+    if (run.id === arrival.id) {
+      placementEntered.resolve();
+      await placementRelease.promise;
+    }
     run.placement = target;
     return route.fulfill({ json: run });
   }
@@ -424,11 +450,23 @@ await page.route("**/api/v1/**", async (route) => {
   if (path === "/api/v1/runs") {
     if (route.request().method() === "POST") writes++;
     else {
+      runPages++;
+      if (workerHistory && !new URL(route.request().url()).searchParams.has("before")) {
+        return route.fulfill({
+          json: {
+            runs: workerHistory.slice(0, 1000),
+            next: { id: remotePending.id, createdAt: remotePending.createdAt },
+          },
+        });
+      }
       if (runDetailsGate) await runDetailsGate;
       if (failRunDetails)
         return route.fulfill({ status: 503, json: { error: "Synthetic Run details unavailable" } });
       return route.fulfill({
-        json: { runs: [...runs, ...waiting, ...batch, remotePending], next: null },
+        json: {
+          runs: workerHistory?.slice(1000) ?? [...runs, ...waiting, ...batch, remotePending],
+          next: null,
+        },
       });
     }
   }
@@ -469,6 +507,40 @@ try {
   await page.locator(".gpu").getByText("shared", { exact: true }).waitFor();
   checks.push(
     "A selected worker disappearing from a report preserves its URL and shows missing-node feedback without local GPU/CPU data; failed refresh and later recovery keep the requested node",
+  );
+  const remoteGate = Promise.withResolvers<void>();
+  runDetailsGate = remoteGate.promise;
+  workerHistory = [
+    ...Array.from({ length: 999 }, (_, i) => conversationRun(`zz-${999 - i}`)),
+    remotePending,
+    ...Array.from({ length: 12 }, (_, i) => ({
+      ...remotePending,
+      id: `remote-${String(12 - i).padStart(2, "0")}`,
+    })),
+  ];
+  await page.goto(`http://127.0.0.1:${address.port}/resources?node=worker-shared&queue_page=2`);
+  const remoteQueue = page.getByRole("region", { name: "Queued resource requests" });
+  await remoteQueue.getByText("Loading run details for this queue").waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("queue_page"), "2");
+  assert.equal(await remoteQueue.locator(".queue-entry").count(), 0);
+  failRunDetails = true;
+  remoteGate.resolve();
+  runDetailsGate = null;
+  const retryRemote = page.getByRole("button", { name: "Retry run details", exact: true });
+  await retryRemote.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("queue_page"), "2");
+  failRunDetails = false;
+  await retryRemote.click();
+  await remoteQueue.getByText("Page 2 of 2").waitFor();
+  assert.equal(await remoteQueue.locator(".queue-entry").count(), 3);
+  await remoteQueue.locator('a[href="/runs/remote-01"]').waitFor();
+  workerHistory = undefined;
+  await sendRunEvent(page, "error");
+  await sendRunEvent(page, "open");
+  await remoteQueue.getByText("1 of 1 starting or queued runs · showing 1–1").waitFor();
+  await page.waitForFunction(() => !new URLSearchParams(location.search).has("queue_page"));
+  checks.push(
+    "A worker queue retains its requested page through partial Run history, failure and retry; reconnect clamps only after the shorter history loads",
   );
   const missingName = "removed-worker-with-a-long-name-for-mobile";
   await page.goto(
@@ -725,6 +797,32 @@ try {
     "Long queues are paged in original order; URL-backed name/group/reason search survives reload and live removals clamp pages without jumping back when jobs arrive",
   );
   const workers = page.getByRole("region", { name: "Servers", exact: true });
+  const expectActive = (name: string, count: number) =>
+    workers
+      .getByRole("article", { name, exact: true })
+      .locator("dl > div")
+      .filter({ hasText: "Runs from this daemon" })
+      .getByText(String(count), { exact: true })
+      .waitFor();
+  await expectActive("synthetic", 2);
+  await expectActive("worker-shared", 1);
+  const extra = { ...remotePending, id: "extra-worker-run", remote: false, node: "" };
+  await sendRunEvent(page, "run", extra);
+  await expectActive("synthetic", 3);
+  await sendRunEvent(page, "run", { ...extra, remote: true, node: "synthetic" });
+  await expectActive("synthetic", 2);
+  await sendRunEvent(page, "run", { ...extra, remote: true, node: "worker-shared" });
+  await expectActive("worker-shared", 2);
+  await sendRunEvent(page, "run", {
+    ...conversationRun(extra.id),
+    remote: true,
+    node: "worker-shared",
+  });
+  await expectActive("worker-shared", 1);
+  await sendRunEvent(page, "deleted", { ids: [extra.id] });
+  checks.push(
+    "Active counts follow starting and running updates. Local Runs need no node label, and remote records never contribute to the local total",
+  );
   await workers
     .getByRole("article", { name: "worker-shared", exact: true })
     .getByText("12.7 GiB available for sharing", { exact: true })
@@ -765,10 +863,51 @@ try {
   await host.fill(" ssh-fixture ");
   await workers.getByRole("checkbox", { name: /Observe only/ }).check();
   await workers.getByRole("button", { name: "Add server", exact: true }).click();
+  const register = workers.getByRole("button", { name: "Add SSH server" });
+  await workers.getByText("Refreshing server list…").waitFor();
+  await register.press("Enter");
+  await host.fill("ssh-fixture");
+  const addServer = workers.getByRole("button", { name: "Add server", exact: true });
+  assert(await addServer.isDisabled());
+  ledgerGate = null;
+  registrationGate.resolve();
+  const retryServers = page.getByRole("button", { name: "Retry resources", exact: true });
+  await retryServers.waitFor();
+  await workers.getByText("Refresh resources before changing servers.").waitFor();
+  assert(await addServer.isDisabled());
+  await host.press("Enter");
+  assert.equal(await host.inputValue(), "ssh-fixture");
+  const viewport = page.viewportSize();
+  assert(viewport);
+  await page.setViewportSize({ width: 320, height: 820 });
+  assert(await workers.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  await page.setViewportSize(viewport);
+  failLedger = false;
+  await retryServers.click();
   const observer = workers.getByRole("article", { name: "ssh-fixture" });
   await observer.getByText("Observe only").waitFor();
+  assert.equal(await host.inputValue(), "ssh-fixture");
+  assert(await addServer.isDisabled());
+  await workers.getByText(/Already registered/).waitFor();
+  const registered = nodes.find((node) => node.name === "ssh-fixture");
+  assert(registered);
+  const feedback = workers.locator(".server-actions [role=status]");
+  await feedback.filter({ hasText: "ssh-fixture · Observe only" }).waitFor();
+  registered.online = false;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await observer.getByText("Offline", { exact: true }).waitFor();
+  assert.match(await feedback.innerText(), /ssh-fixture · Offline/);
+  registered.online = true;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await feedback.filter({ hasText: "ssh-fixture · Observe only" }).waitFor();
+  await host.press("Escape");
+  assert.equal(registered.observeOnly, true);
+  checks.push(
+    "An added observer cannot be overwritten while the node list refreshes or fails, and registration feedback tracks outages and recovery",
+  );
   await observer.getByText("Docker unavailable").waitFor();
   await observer.getByText("Disk free").waitFor();
+  await observer.getByText(/no free inodes/i).waitFor();
   await observer.getByText("RAM free").waitFor();
   await observer.getByText("CPUs in use").waitFor();
   await observer.getByText(/2 processes/).waitFor();
@@ -782,11 +921,21 @@ try {
     0,
   );
   await page.getByText("Detected over SSH").waitFor();
+  await page
+    .locator("#capacity")
+    .getByText(/no free inodes/i)
+    .waitFor();
   const enable = page.getByRole("button", { name: "Enable execution" });
   await enable.click();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(nodes.at(-1)?.observeOnly, true);
   await enable.click();
+  failLedger = true;
+  await page.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await retryServers.waitFor();
+  assert(await page.getByRole("button", { name: "Confirm change" }).isDisabled());
+  failLedger = false;
+  await retryServers.click();
   await page.getByRole("button", { name: "Confirm change" }).click();
   await page.getByRole("button", { name: "Switch to observe only" }).click();
   await page.getByRole("button", { name: "Confirm change" }).click();
@@ -1183,6 +1332,46 @@ try {
   checks.push(
     "A run leaving the queue mid-drag keeps cancellation accessible and restores navigation.",
   );
+  const previousPages = runPages;
+  await sendRunEvent(page, "error");
+  const refreshDetails = page.getByRole("button", { name: "Refresh run details", exact: true });
+  await refreshDetails.waitFor();
+  waiting.push(arrival);
+  await search.fill(arrival.id);
+  await refreshButton.click();
+  await queue.getByText("Run details unavailable").first().waitFor();
+  await search.fill("New manual evaluation");
+  await queue.getByText("Search results may be incomplete").waitFor();
+  assert.equal(await queue.getByText("No waiting runs match this search.").count(), 0);
+  assert.equal(runPages, previousPages);
+  await refreshDetails.click();
+  const arrived = queue.getByRole("button", { name: `Assign ${arrival.id}` });
+  await arrived.waitFor();
+  assert.equal(runPages, previousPages + 1);
+  assert.equal(await search.inputValue(), "New manual evaluation");
+  checks.push(
+    "A disconnected queue can load new manual Runs without resetting search or reloading the list on every probe.",
+  );
+
+  const previousAssignments = assignments.length;
+  await arrived.click();
+  await panel.getByRole("button", { name: "Automatic", exact: true }).click();
+  await confirm.click();
+  await placementEntered.promise;
+  await sendRunEvent(page, "open");
+  await refreshDetails.waitFor({ state: "hidden" });
+  await queue.getByText(/1 of \d+ queued runs/).waitFor();
+  await sendRunEvent(page, "error");
+  await refreshDetails.waitFor();
+  placementRelease.resolve();
+  await queue.getByText("Automatic", { exact: true }).waitFor();
+  await panel.getByText(`${arrival.id} · Automatic`, { exact: true }).waitFor();
+  assert.equal(runPages, previousPages + 2);
+  assert.equal(assignments.length, previousAssignments + 1);
+  assert.equal(assignmentReads, 1);
+  checks.push(
+    "An overlapping reconnect snapshot cannot hide a confirmed change. Only the affected Run is read again.",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(
@@ -1213,6 +1402,7 @@ try {
   console.error(`GPU memory browser failed: ${output}`);
   throw error;
 } finally {
+  placementRelease.resolve();
   await browser.close();
   await server.close();
 }

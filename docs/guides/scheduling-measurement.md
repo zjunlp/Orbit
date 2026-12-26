@@ -22,7 +22,7 @@ orbit bench profile "$job" --by-candidate
 orbit bench profile --files "$out/$job.json" --json > "$out/profile.json"
 ```
 
-多轮可向 `profile` 传入多个 Job ID 或多个文件，每个 Job 保留一次快照。同一 Run 重复输入会报错。按 benchmark 内容摘要、任务集合、phase、后端和共享情况分组，默认跨候选，`--by-candidate` 按方法身份分开。缺少摘要时按 Job 隔离。共享解题按一次物理运行计量，不能将整次开销分摊后当作单题真值。每项分布返回有效观测数 n 和最近秩 p50、p95，单位见字段名，时间以秒计。失败尝试保留其资源成本。诊断时才用 `--allow-partial`，查看 `partialJobs` 和 `excluded`，尚未结束的慢任务会造成偏差。
+多轮可向 `profile` 传入多个 Job ID 或多个文件，每个 Job 保留一次快照。同一 Run 重复输入会报错。按 benchmark 内容摘要、任务集合、phase、后端和共享情况分组，默认跨候选，`--by-candidate` 按方法身份分开。文本表格的 `CANDIDATE` 列显示身份摘要前缀，未记录身份时显示方法名或 `-`。缺少摘要时按 Job 隔离。共享解题按一次物理运行计量，不能将整次开销分摊后当作单题真值。每项分布返回有效观测数 n 和最近秩 p50、p95，单位见字段名，时间以秒计。失败尝试保留其资源成本。诊断时才用 `--allow-partial`，查看 `partialJobs` 和 `excluded`，尚未结束的慢任务会造成偏差。
 
 ## 读懂时间线
 
@@ -33,7 +33,7 @@ orbit bench profile --files "$out/$job.json" --json > "$out/profile.json"
 | `analysis.executionSeconds` | 首个 Run 提交到最后一个租约释放。与回放使用同一窗口 |
 | `analysis.lastTrialSeconds` | 每个 Trial 的全部相关 Run 中最晚释放的时刻，最后两题相差的秒数。只有一题时为空 |
 | `analysis.peakLeases / meanLeases` | 按物理租约计算峰值和时间加权平均，并发相加不重复计入墙钟 |
-| `analysis.report / publicationSeconds` | 当前已发布修订和末次释放到报告创建的延迟。框架取到结果的时刻由 SDK 观测 |
+| `analysis.report / publicationSeconds` | 当前已发布修订和末次释放到报告创建的延迟。重评期间这两项为空。框架取到结果的时刻由 SDK 观测 |
 | `analysis.validExecuted / validPerHour` | 当前有效且已执行并释放的 Trial 数，每个计划位置最多一次。每小时产出分母从 Job 创建到可交付报告创建 |
 | `analysis.complete` | 本机租约时间窗口与 Trial 关联是否齐全。远端、导入、进行中、部分释放或缺少引用时不计算完整窗口。它不代表评分有效或每种采样都有值 |
 | `runs[].measurement.waits` | 按排队原因变化分段。首条等待事件前记 unattributed，多节点组合原因归 other，仍在等的最后一段时长为空。只表示当时首先报告的限制 |

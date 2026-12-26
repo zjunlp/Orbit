@@ -1,14 +1,111 @@
-import { describe, expect, it } from "vitest";
-import { detectAgent } from "../src/cli/agent.ts";
+import { join, resolve } from "node:path";
+import { Command } from "commander";
+import { describe, expect, it, vi } from "vitest";
+import { detectAgent, registerAgent } from "../src/cli/agent.ts";
+import { registerBenchInit } from "../src/cli/bench-init.ts";
+import { registerPull } from "../src/cli/datasets.ts";
+import { registerPreparation } from "../src/cli/preparation.ts";
 import { expandGrid, substitute } from "../src/cli/run.ts";
+import type { OrbitClient } from "../src/client/index.ts";
 import { RunSpec } from "../src/contracts/index.ts";
 import { envFileText, runArgs, shellJoin } from "../src/executor/docker.ts";
+
+it.each([
+  ["pull", "absent", "--plan", "--proxy", "invalid-input"],
+  ["pull", "absent", "--plan", "--hf-endpoint", "127.0.0.1"],
+  ["pull", "absent", "--token-env", "invalid-input"],
+  ["pull", "absent", "--sha256", "invalid-input"],
+  ["pull", " "],
+  ["prepare", "absent", "--plan", "--name", "invalid name"],
+  ["prepare", "absent", "--plan", "--integration", "invalid id"],
+  ["prepare", "absent", "--plan", "--proxy", "invalid-input"],
+  ["resources", "invalid id", "--guide"],
+  ["agent", "install", "codex@1.2.3", "--registry", "invalid-input"],
+  ["agent", "install", "codex@1.2.3", "--proxy", "invalid-input"],
+  ["agent", "install", "codex@1.2.3", "--proxy", "https://user:invalid-input@example.org"],
+  ["agent", "install", "INVALID@1.2.3"],
+])("rejects invalid setup arguments before connecting (%s %s %s %s)", async (...args) => {
+  const client = vi.fn();
+  const cli = new Command().exitOverride();
+  registerPull(cli, client, vi.fn());
+  registerPreparation(cli, client, vi.fn());
+  registerAgent(cli, client, vi.fn());
+  const result = cli.parseAsync(args, { from: "user" });
+  await expect(result).rejects.toThrow(/^(?:pull|bench prepare|bench resources|agent install)/);
+  await expect(result).rejects.not.toThrow(/invalid-input|\n/);
+  expect(client).not.toHaveBeenCalled();
+});
+
+it("expands only the home prefix of CLI paths before preparing or downloading data", async () => {
+  const pending = vi.fn(async () => ({ pending: [] }));
+  const prepare = vi.fn(async () => ({}));
+  const init = vi.fn(async () => ({}));
+  const client = async () =>
+    ({
+      datasetPullPlan: pending,
+      benchPreparePlan: prepare,
+      benchInit: init,
+    }) as unknown as OrbitClient;
+  const cli = new Command();
+  registerPull(cli, client, vi.fn());
+  registerPreparation(cli, client, vi.fn());
+  registerBenchInit(cli, client, vi.fn());
+  const home = "/fixture/user name";
+  vi.stubEnv("HOME", home);
+  try {
+    const parse = (...args: string[]) => cli.parseAsync(args, { from: "user" });
+    await parse("pull", "hf:org/demo", "--to", "~/datasets", "--plan");
+    expect(pending).toHaveBeenCalledWith(
+      "hf:org/demo",
+      expect.objectContaining({ directory: join(home, "datasets") }),
+    );
+    await parse(
+      "prepare",
+      "example",
+      "--directory",
+      "~/bench data",
+      "--reuse",
+      "assets=~/assets",
+      "--set",
+      "tag=~/tag",
+      "--set",
+      "registration=~/bench data/benchmark.json",
+      "--plan",
+    );
+    expect(prepare).toHaveBeenCalledWith(
+      "example",
+      expect.objectContaining({
+        directory: join(home, "bench data"),
+        reuse: { assets: join(home, "assets") },
+        values: { tag: "~/tag" },
+        registrationFile: join(home, "bench data/benchmark.json"),
+      }),
+    );
+    await expect(parse("prepare", "example", "--registration-file", "")).rejects.toThrow(
+      "--registration-file",
+    );
+    expect(prepare).toHaveBeenCalledOnce();
+    await parse("init", "tutorial", "./~/literal");
+    expect(init).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: resolve("./~/literal") }),
+    );
+    vi.stubEnv("HOME", "relative");
+    await expect(parse("init", "tutorial", "~/tutorial")).rejects.toThrow(/absolute HOME/);
+    expect(init).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 describe("sweep helpers", () => {
   it("expands the cartesian product and substitutes placeholders", () => {
     const grid = expandGrid(["seed=1,2", "lr=1e-3,1e-4"]);
     expect(grid).toHaveLength(4);
     expect(grid[1]).toEqual({ seed: "1", lr: "1e-4" });
+    expect(expandGrid(["seed=1,2", "lr=1e-3,1e-4", "seed=1"])).toEqual([
+      ...grid,
+      ...grid.slice(0, 2),
+    ]);
     expect(substitute(["train.py", "--seed={seed}", "{missing}"], { seed: "7" })).toEqual([
       "train.py",
       "--seed=7",

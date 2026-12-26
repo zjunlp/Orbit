@@ -6,7 +6,8 @@ import { expect, it, vi } from "vitest";
 import { scheduleTrace } from "../src/bench/schedule-trace.ts";
 import { registerBenchJobs } from "../src/cli/bench-jobs.ts";
 import { OrbitClient } from "../src/client/index.ts";
-import { BenchJob, Run, type RunEvent, type RunFilter, Trial } from "../src/contracts/index.ts";
+import { BenchJob, Run, type RunEvent, Trial } from "../src/contracts/index.ts";
+import { Store } from "../src/store/index.ts";
 
 const base = Date.parse("2026-01-01T00:00:00Z");
 const iso = (t: number) => new Date(base + t).toISOString();
@@ -41,6 +42,13 @@ function run(id: string, overrides: Partial<Run> = {}) {
 function source(groups: Record<string, Run[]>, markers: Record<string, [number, string][]>) {
   return {
     store: {
+      listRuns: ({ group }: { group?: string | string[] }) =>
+        [group].flat().flatMap((name) =>
+          (groups[name?.slice("bench-".length) ?? ""] ?? []).map((run) => ({
+            ...run,
+            spec: { ...run.spec, group: name },
+          })),
+        ),
       getJob: (id: string) =>
         !groups[id]
           ? null
@@ -72,7 +80,6 @@ function source(groups: Record<string, Run[]>, markers: Record<string, [number, 
     },
     runs: {
       dirs: (_id: string) => ({ agent: "unused" }),
-      storeList: ({ group }: RunFilter) => groups[group?.slice("bench-".length) ?? ""] ?? [],
       events: (runId: string): RunEvent[] =>
         (markers[runId] ?? []).map(([t, kind], seq) => ({
           runId,
@@ -224,14 +231,24 @@ it("clips active starts, bundled process execution and pending cleanup at one sn
   });
 });
 
-it("keeps every queued Run across pages even for identical submission times", async () => {
+it("keeps the owning Job and sort order across groups with identical submission times", async () => {
   const queued = run("q", { state: "queued", startedAt: null, endedAt: null });
-  const records = Array.from({ length: 1100 }, (_, i) => ({ ...queued, id: String(3000 - i) }));
-  const fixture = source({ j: records }, {});
-  fixture.runs.storeList = ({ before, limit }) =>
-    records.filter((r) => !before || r.id < before.id).slice(0, limit);
-  const trace = await scheduleTrace({ jobIds: ["j"] }, fixture, base + 20);
-  expect(trace.runs.map((r) => r.id)).toEqual(records.map((r) => r.id).sort());
+  const records = Array.from(
+    { length: 1100 },
+    (_, i) => [String(3000 - i), i % 2 ? "j" : "k"] as const,
+  );
+  const fixture = source({ j: [], k: [] }, {});
+  const store = new Store(":memory:");
+  try {
+    for (const id of ["j", "k"]) store.putJob(fixture.store.getJob(id) as BenchJob);
+    for (const [id, job] of records)
+      store.putRun({ ...queued, id, spec: { ...queued.spec, group: `bench-${job}` } });
+    store.putRun({ ...queued, spec: { ...queued.spec, group: "bench-other" } });
+    const trace = await scheduleTrace({ jobIds: ["j", "k"] }, { ...fixture, store }, base + 20);
+    expect(trace.runs.map((r) => [r.id, r.jobId])).toEqual(records.reverse());
+  } finally {
+    store.close();
+  }
 });
 
 it("rejects missing jobs and impossible lifecycle boundaries instead of fabricating times", async () => {

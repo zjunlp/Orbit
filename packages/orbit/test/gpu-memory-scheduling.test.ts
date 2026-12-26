@@ -71,6 +71,83 @@ const held = (runId: string, reservation?: number) =>
   });
 
 describe("shared GPU memory scheduling", () => {
+  it("checks only active GPU holders for both single requests and whole-role admission", () => {
+    const resources = node([card(0, 0)]);
+    const holder = held("previous", 4);
+    const exclusive = request({ gpuReservationGB: undefined });
+    expect(allocateRoles([{ ...exclusive, role: "main" }], resources, [holder]).ok).toBe(false);
+    holder.state = "released";
+    expect(allocate(exclusive, resources, [holder]).ok).toBe(true);
+    expect(allocateRoles([{ ...exclusive, role: "main" }], resources, [holder])).toMatchObject({
+      ok: true,
+      gpuIds: ["GPU-0"],
+    });
+  });
+
+  it("applies model constraints to direct requests as well as roles", () => {
+    const resources = node([card(0, 4), { ...card(1, 0, 48), name: "NVIDIA L40S" }]);
+    const selected = request({ gpuModels: ["L40S"] });
+    expect(allocate(selected, resources, [])).toEqual({ ok: true, gpuIds: ["GPU-1"] });
+    const absent = request({ gpuModels: ["L4"] });
+    expect(infeasible(absent, resources)).toContain("0 matching");
+    expect(allocate(absent, resources, [])).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("no matching cards"),
+    });
+  });
+
+  it("reads each process list once across role matching, sorting and waiting diagnostics", () => {
+    const resources = node([card(0), card(1), card(2, 0, 48)]);
+    let scans = 0;
+    for (const gpu of resources.gpus) {
+      const processes = gpu.processes;
+      Object.defineProperty(gpu, "processes", {
+        get: () => {
+          scans++;
+          return processes;
+        },
+      });
+    }
+    const roles = [
+      { ...request(), role: "main" },
+      { ...request({ gpuIds: ["0"] }), role: "policy" },
+    ];
+    const leases = [held("owner", 4)];
+    expect(allocateRoles(roles, resources, leases)).toMatchObject({
+      ok: true,
+      gpuIds: ["GPU-1", "GPU-0"],
+    });
+    expect(scans).toBe(3);
+    const card0 = resources.gpus[0];
+    if (!card0) throw new Error("missing fixture GPU");
+    card0.memUsedMiB = 20 * 1024;
+    expect(allocateRoles(roles, resources, leases)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("gpu0: 0.0 GiB schedulable"),
+    });
+    expect(scans).toBe(6);
+  });
+
+  it("credits a Run's observed memory only once while retaining every reservation", () => {
+    const gpu = card(0, 10);
+    gpu.processes = [1, 2].map((pid) => ({
+      pid,
+      memMiB: 2 * 1024,
+      runId: "owner",
+      user: null,
+      command: null,
+      startedAt: null,
+      container: null,
+    }));
+    const leases = [held("owner", 6), held("owner", 6)];
+    expect(gpuCapacity(gpu, leases)).toMatchObject({
+      externalMiB: 6 * 1024,
+      reservedMiB: 12 * 1024,
+      freeMiB: 6 * 1024 - gpuHeadroomMiB(gpu.memTotalMiB),
+    });
+    expect(allocate(request({ gpuReservationGB: 6 }), node([gpu]), leases).ok).toBe(false);
+  });
+
   it("uses remaining memory on an externally occupied card while ordinary requests stay exclusive", () => {
     const resources = node();
     expect(allocate(request(), resources, [])).toEqual({ ok: true, gpuIds: ["GPU-0"] });

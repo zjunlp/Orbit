@@ -33,7 +33,7 @@ it("targeted admission and submit share MCP, requires, auth-kind and harness rul
     scoreKind: "binary",
     rescore: "score",
   });
-  vi.spyOn(library, "infoOf").mockImplementation(async () => ({
+  vi.spyOn(library, "previewInfo").mockImplementation(async () => ({
     tasks: [{ id: "one", title: null, supported: true, reason: null, tags: {} }],
     metrics: [],
     capabilities: caps,
@@ -93,7 +93,7 @@ it("targeted admission and submit share MCP, requires, auth-kind and harness rul
     methodLimit: { methods: ["oracle", "empty"], reason: "controls only" },
   };
   const tasks = [restricted];
-  vi.mocked(library.infoOf).mockResolvedValue({ tasks, metrics: [], capabilities: caps });
+  vi.mocked(library.previewInfo).mockResolvedValue({ tasks, metrics: [], capabilities: caps });
   expect(await state()).toMatchObject({
     state: "blocked",
     reason: expect.stringContaining("controls only"),

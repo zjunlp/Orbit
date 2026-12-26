@@ -109,7 +109,9 @@ identify every possible secret or confidential benchmark passage.
 
 API: `POST /api/v1/trajectory/export`, using the shared `TrajectoryExportRequest` contract.
 The CLI and Web clients use the same operation.
-The existing `orbit export <folder> <destination>` continues to copy whole record directories.
+The [folder export](local-data.md) copies whole record directories after execution and cleanup
+finish. Its skipped list identifies incomplete Runs. It does not perform the trajectory-specific
+content checks described above.
 
 ### Explicit text omission
 

@@ -15,10 +15,22 @@ const maps = new Set<{ current: Record<string, Handler> }>();
 let prefix: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
+// Capture before local shortcuts. A composing Enter can also submit an input's form implicitly.
+function onCompositionKey(e: KeyboardEvent) {
+  if ((!e.isComposing && e.keyCode !== 229) || !isTyping(e.target)) return;
+  e.stopPropagation();
+  if (
+    e.key === "Escape" ||
+    (e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.form)
+  )
+    e.preventDefault();
+}
+
 function onKey(e: KeyboardEvent) {
   const mod = e.metaKey || e.ctrlKey;
   if (isTyping(e.target) && e.key !== "Escape" && !mod) return;
-  if (e.altKey) return;
+  // A pending action can disable the focused button and leave the key targeted at the body.
+  if (e.altKey || e.defaultPrevented || overlayOpen()) return;
   if (e.key === "Enter" && isControl(e.target)) return;
   let key = e.key;
   if (mod) key = `mod+${key.toLowerCase()}`;
@@ -51,11 +63,15 @@ export function useHotkeys(map: Record<string, Handler>) {
   const ref = useRef(map);
   ref.current = map;
   useEffect(() => {
-    if (maps.size === 0) window.addEventListener("keydown", onKey);
+    if (maps.size === 0) {
+      window.addEventListener("keydown", onCompositionKey, true);
+      window.addEventListener("keydown", onKey);
+    }
     maps.add(ref);
     return () => {
       maps.delete(ref);
       if (maps.size === 0) {
+        window.removeEventListener("keydown", onCompositionKey, true);
         window.removeEventListener("keydown", onKey);
         prefix = null;
         clearTimeout(timer);

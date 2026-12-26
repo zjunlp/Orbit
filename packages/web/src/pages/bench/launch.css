@@ -231,6 +231,16 @@
 }
 .bench-task-tools .bench-field {
   flex: 1 1 170px;
+  display: grid;
+  grid-template-columns: 1fr fit-content(55%);
+  align-items: center;
+}
+.bench-task-tools .input {
+  grid-column: 1 / -1;
+}
+.bench-task-tools .chip {
+  grid-area: 1 / 2;
+  white-space: normal;
 }
 .bench-task-counts {
   display: flex;
@@ -330,8 +340,17 @@
   padding: 12px 0;
   border-top: 1px solid var(--border);
 }
+.bench-launch:has(.bench-launch-actions > .callout) {
+  --launch-feedback: min(25dvh, 9rem);
+}
+.bench-launch-actions > .callout {
+  display: block;
+  width: 100%;
+  max-height: var(--launch-feedback);
+  overflow: auto;
+}
 .bench-launch :is(button, input, textarea, select, summary) {
-  scroll-margin-bottom: 82px;
+  scroll-margin-bottom: calc(82px + var(--launch-feedback, 0px));
 }
 @container launch (max-width: 810px) {
   .bench-launch-grid {

@@ -3,10 +3,12 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { CleanupNotices } from "./components/CleanupNotice.tsx";
 import {
   IconKeyboard,
   IconLogo,
@@ -24,7 +26,7 @@ import { authState } from "./lib/api.ts";
 import { isActive } from "./lib/format.ts";
 import { useHotkeys } from "./lib/hotkeys.ts";
 import { legacyHref, navigate, safeDecode, useLocation } from "./lib/router.ts";
-import { startRunsStore, useRuns, useRunsState } from "./lib/runs-store.ts";
+import { startRunsStore, useRunsState } from "./lib/runs-store.ts";
 import { usePreference } from "./lib/use.ts";
 import {
   matchRoute,
@@ -37,7 +39,7 @@ import {
 
 class PageLoadError extends Error {
   constructor(cause: unknown) {
-    super("The files for this page could not be downloaded.", { cause });
+    super("Some page files are unavailable.", { cause });
     this.name = "PageLoadError";
   }
 }
@@ -119,9 +121,7 @@ const VIEWS: Record<RouteName, (params: string[]) => React.ReactNode> = {
   schedule: () => <Schedule />,
   settings: () => <Settings />,
   run: ([id]) => <RunDetail key={id} id={id as string} />,
-  trial: ([job, trial]) => (
-    <TrialPage key={trial} jobId={job as string} trialId={trial as string} />
-  ),
+  trial: ([job, trial]) => <TrialPage key={job} jobId={job as string} trialId={trial as string} />,
   benchCompare: () => <BenchComparePage />,
   benchNew: () => <NewBenchJob />,
   benchJob: ([id]) => <BenchJobDetail key={id} id={id as string} />,
@@ -158,10 +158,41 @@ const jumpShortcut =
 
 export function App() {
   const loc = useLocation();
+  const redirect = legacyHref(loc.path, loc.query, loc.hash);
+  const route = matchRoute(loc.path);
+  const page = redirect ? (
+    <Redirect to={redirect} />
+  ) : route ? (
+    VIEWS[route.name](route.params.map(safeDecode))
+  ) : (
+    <NotFound path={loc.path} />
+  );
+  return (
+    <Shell path={loc.path}>
+      <PageBoundary key={route?.name === "trial" ? "trial" : loc.path} path={loc.path}>
+        <Suspense
+          fallback={
+            <div role="status" aria-live="polite">
+              <Loading what="Loading page" />
+            </div>
+          }
+        >
+          {page}
+        </Suspense>
+      </PageBoundary>
+    </Shell>
+  );
+}
+
+// A badge update should not re-render a large report. Pages subscribe to their own Run data.
+function Shell({ path, children }: { path: string; children: React.ReactNode }) {
   const unauthorized = useUnauthorized();
-  const { connected, loaded } = useRunsState();
-  const runs = useRuns();
-  const activeRunsCount = runs.filter((r) => isActive(r.state)).length;
+  const { connected, loaded, runs } = useRunsState();
+  const activeRunsCount = useMemo(() => {
+    let count = 0;
+    for (const run of runs.values()) if (isActive(run.state)) count++;
+    return count;
+  }, [runs]);
   const menu = useRef<HTMLDialogElement>(null);
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
@@ -202,26 +233,17 @@ export function App() {
     ...Object.fromEntries(PAGES.map((p) => [`g ${p.key}`, () => navigate(p.path)])),
   });
 
-  const redirect = legacyHref(loc.path, loc.query, loc.hash);
-  const route = matchRoute(loc.path);
-  const activePage = PAGES.find((p: PageDef) => p.rail && railActive(p, loc.path));
+  const activePage = PAGES.find((p: PageDef) => p.rail && railActive(p, path));
   useEffect(() => {
     document.title = activePage ? `${activePage.label} · Orbit` : "Orbit";
   }, [activePage]);
-  const page = redirect ? (
-    <Redirect to={redirect} />
-  ) : route ? (
-    VIEWS[route.name](route.params.map(safeDecode))
-  ) : (
-    <NotFound path={loc.path} />
-  );
 
   const nav = (p: PageDef) => (
     <Link
       key={p.name}
       href={p.path}
-      className={railActive(p, loc.path) ? "active" : ""}
-      aria-current={railActive(p, loc.path) ? "page" : undefined}
+      className={railActive(p, path) ? "active" : ""}
+      aria-current={railActive(p, path) ? "page" : undefined}
       aria-label={p.label}
     >
       <p.icon />
@@ -410,30 +432,25 @@ export function App() {
           {railTip.text}
         </span>
       )}
-      <main className="main">
-        <PageBoundary key={loc.path}>
-          <Suspense
-            fallback={
-              <div role="status" aria-live="polite">
-                <Loading what="Loading page" />
-              </div>
-            }
-          >
-            {page}
-          </Suspense>
-        </PageBoundary>
-      </main>
+      <main className="main">{children}</main>
       {palette && <Palette onClose={() => setPalette(false)} />}
       {help && <Help onClose={() => setHelp(false)} />}
       <SelectMenuHost />
+      <CleanupNotices />
       <Toaster />
     </div>
   );
 }
 
 /** Keeps a render error in one page from blanking the whole UI; navigating away resets it. */
-class PageBoundary extends Component<{ children: React.ReactNode }, { error: Error | null }> {
-  override state = { error: null as Error | null };
+class PageBoundary extends Component<
+  { children: React.ReactNode; path: string },
+  { error: Error | null; path: string }
+> {
+  override state = { error: null as Error | null, path: this.props.path };
+  static getDerivedStateFromProps({ path }: { path: string }, state: { path: string }) {
+    return path === state.path ? null : { error: null, path };
+  }
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
@@ -443,21 +460,20 @@ class PageBoundary extends Component<{ children: React.ReactNode }, { error: Err
     const loadingFailed = error instanceof PageLoadError;
     return (
       <Empty title={loadingFailed ? "This page could not be loaded" : "This page failed to render"}>
-        <p className="mono">{error.message}</p>
-        {loadingFailed && (
-          <p>Check your connection, then reload this page. Your Orbit runs keep running.</p>
-        )}
-        <p>
-          <button
-            type="button"
-            className="btn"
-            onClick={() =>
-              loadingFailed ? window.location.reload() : this.setState({ error: null })
-            }
-          >
-            {loadingFailed ? "Reload page" : "Retry"}
-          </button>
+        <p role="alert" className={loadingFailed ? undefined : "mono"}>
+          {error.message}
+          {loadingFailed &&
+            " Check your connection to Orbit, then reload. Reloading keeps the current address and does not restart your runs."}
         </p>
+        <button
+          type="button"
+          className="btn"
+          onClick={() =>
+            loadingFailed ? window.location.reload() : this.setState({ error: null })
+          }
+        >
+          {loadingFailed ? "Reload page" : "Retry"}
+        </button>
       </Empty>
     );
   }

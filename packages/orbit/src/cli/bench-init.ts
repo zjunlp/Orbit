@@ -1,15 +1,17 @@
 import { lstatSync, opendirSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, relative } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import { BenchInitRequest, BenchmarkInput, ProfileName } from "../contracts/index.ts";
+import { shellQuote } from "../contracts/naming.ts";
 import type { Print } from "./auth.ts";
+import { resolveCliPath } from "./options.ts";
 
 const ENTRY_LIMIT = 10_000;
 
 /** Read directory entries only. Even an adapter's task listing can run untrusted code. */
 export function inspectBenchmark(path: string, entryLimit = ENTRY_LIMIT) {
-  const directory = resolve(path);
+  const directory = resolveCliPath(path);
   if (!lstatSync(directory).isDirectory())
     throw new Error("Choose a local directory directly. Files and symbolic links are unsupported.");
   const matches: { kind: "manifest" | "adapter" | "harbor"; paths: string[]; count: number }[] = [];
@@ -95,19 +97,40 @@ export function registerBenchInit(
     .description(
       "Identify a local benchmark and preview a draft without executing or registering it",
     )
-    .option("--json", "print JSON")
+    .option("--json", "print the full inspection, draft and review checklist")
     .action((path: string, opts) => {
       const result = inspectBenchmark(path);
-      print(opts.json, result, () =>
-        [
-          `Static inspection (${result.status}), skipped links ${result.skippedLinks}`,
+      print(opts.json, result, () => {
+        const lines = [
+          `Static inspection (${result.status})${result.skippedLinks ? `, skipped links ${result.skippedLinks}` : ""}`,
           ...result.matches.map((m) => `${m.kind} (${m.count}) ${JSON.stringify(m.paths)}`),
-          result.draft
-            ? JSON.stringify(result.draft, null, 2)
-            : "No draft selected. Review the layout or inspect a narrower directory.",
-          ...result.checklist.map((item) => `- ${item}`),
-        ].join("\n"),
-      );
+        ];
+        if (result.draft) {
+          lines.push(JSON.stringify(result.draft, null, 2));
+          const { name, path, adapter, config } = result.draft;
+          const args = [name, path, "--adapter", adapter];
+          for (const [key, value] of Object.entries(config)) args.push("-c", `${key}=${value}`);
+          if (adapter === "harbor")
+            lines.push(
+              "Replace <absolute path to Harbor Python> with the interpreter path on the daemon host.",
+            );
+          lines.push(
+            "Registration can execute code. Review the source before running this command.",
+            shellQuote(["orbit", "bench", "add", ...args, "--create-only"]),
+            "For custom settings, save the edited draft and use orbit bench add-file reviewed-benchmark.json --create-only instead.",
+          );
+        } else if (result.status === "incomplete")
+          lines.push(`Stopped after ${ENTRY_LIMIT} entries. Inspect a smaller directory.`);
+        else if (result.status === "ambiguous")
+          lines.push(
+            "Multiple entry points found. Inspect one suite or choose the adapter in your definition.",
+          );
+        else
+          lines.push(
+            "Choose a directory containing orbit-bench.yaml, adapter.py or Harbor task.toml files.",
+          );
+        return lines.join("\n");
+      });
     });
   bench
     .command("init <name> <directory>")
@@ -115,9 +138,16 @@ export function registerBenchInit(
     .option("--template <template>", "adapter or manifest", "adapter")
     .option("--json", "print JSON")
     .action(async (name, directory, opts) => {
-      const result = await (await client()).benchInit(
-        BenchInitRequest.parse({ name, directory: resolve(directory), template: opts.template }),
-      );
+      const request = BenchInitRequest.safeParse({
+        name,
+        directory: resolveCliPath(directory),
+        template: opts.template,
+      });
+      if (!request.success)
+        throw new Error(
+          request.error.issues.map((i) => [...i.path, i.message].join(": ")).join("\n"),
+        );
+      const result = await (await client()).benchInit(request.data);
       print(
         opts.json,
         result,

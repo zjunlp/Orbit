@@ -4,6 +4,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -11,25 +12,32 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   type AgentDefinition,
-  type AgentDefinitionInput,
+  AgentDefinitionInput,
   type AgentInfo,
   RESERVED_METHOD_AGENTS,
   AgentDefinition as schema,
 } from "../contracts/index.ts";
 import { exec, which } from "../lib/exec.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
+import {
+  PrivateRegistry,
+  readRegistry,
+  registryVersion,
+  writePrivateJson,
+} from "../lib/private-json.ts";
+import { discardStaging, holdDirectory } from "../lib/safe-fs.ts";
 import { BUILTIN_SEEDS, definitionProblem, renderTemplate } from "./definitions.ts";
 import {
   HOST_PACKAGES,
   installedVersions,
   MANIFEST,
+  managedVersion,
   pinInstallScript,
   pinningOf,
   releaseOf,
-  versionDir,
 } from "./versions.ts";
 
 export class AgentError extends Error {}
@@ -59,6 +67,24 @@ function locate(cmd: string, env: NodeJS.ProcessEnv): string | null {
 }
 
 type CliLocation = Omit<HostCli, "version">;
+
+/** Codex creates helper links under CODEX_HOME even for --version. */
+export async function probeHostVersion(cli: CliLocation) {
+  // A stalled probe must not delay daemon shutdown past its deadline.
+  const options = { maxBuffer: 64 * 1024, killSignal: "SIGKILL" as const };
+  if (cli.name !== "codex") return exec(cli.hostBin, ["--version"], options);
+  using scope = new DisposableStack();
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "orbit-codex-version-"));
+  const check = holdDirectory(scope, home);
+  try {
+    return await exec(cli.hostBin, ["--version"], {
+      ...options,
+      env: { ...process.env, CODEX_HOME: home },
+    });
+  } finally {
+    await discardStaging(home, check);
+  }
+}
 
 /** Inspect a bounded file header; automatic discovery must never execute a shell wrapper. */
 function executableKind(file: string): "native" | "script" | "other" | null {
@@ -122,7 +148,7 @@ function codexVendor(root: string): CliLocation | null {
 }
 
 /** Find a usable npm vendor layout, including optional platform packages nested under node_modules. */
-function findCodexVendor(root: string, depth = 6): CliLocation | null {
+function findCodexVendor(root: string, depth = 6, boundary?: string): CliLocation | null {
   const vendor = codexVendor(root);
   if (vendor) return vendor;
   if (depth === 0) return null;
@@ -135,11 +161,12 @@ function findCodexVendor(root: string, depth = 6): CliLocation | null {
   for (const name of entries) {
     const path = join(root, name);
     try {
-      if (!statSync(path).isDirectory()) continue;
+      if (!statSync(path).isDirectory() || (boundary && !within(boundary, realpathSync(path))))
+        continue;
     } catch {
       continue;
     }
-    const hit = findCodexVendor(path, depth - 1);
+    const hit = findCodexVendor(path, depth - 1, boundary);
     if (hit) return hit;
   }
   return null;
@@ -150,7 +177,11 @@ export function hostNode(env: NodeJS.ProcessEnv = process.env): string | null {
   return realpathSync(process.execPath) ?? (locate("node", env) as string | null);
 }
 
-function discoverCodex(env: NodeJS.ProcessEnv): { cli: CliLocation | null; detail: string | null } {
+function discoverCodex(env: NodeJS.ProcessEnv): {
+  cli: CliLocation | null;
+  detail: string | null;
+  entry?: string;
+} {
   const override = env.ORBIT_CODEX_DIR;
   const starts =
     override !== undefined
@@ -171,6 +202,7 @@ function discoverCodex(env: NodeJS.ProcessEnv): { cli: CliLocation | null; detai
       const kind = stat.isFile() ? executableKind(resolved) : null;
       if (kind === "native" || (override !== undefined && kind && !resolved.endsWith(".js"))) {
         return {
+          entry: start,
           cli: {
             name: "codex",
             source: resolved,
@@ -187,7 +219,7 @@ function discoverCodex(env: NodeJS.ProcessEnv): { cli: CliLocation | null; detai
       if (stat.isDirectory() || (kind === "script" && resolved.endsWith(".js"))) {
         const pkg = stat.isDirectory() ? resolved : dirname(dirname(resolved));
         const vendor = findCodexVendor(pkg);
-        if (vendor) return { cli: vendor, detail: null };
+        if (vendor) return { cli: vendor, detail: null, entry: start };
       }
       if (kind === "script") wrapper ??= resolved;
     } catch {
@@ -258,34 +290,48 @@ export function locateHost(
 /** A release installed by `orbit agent install` (npm layout below `<dir>/node_modules`). */
 export function locateManaged(name: string, dir: string): CliLocation | null {
   if (!existsSync(join(dir, MANIFEST))) return null;
-  const modules = join(dir, "node_modules");
-  if (name === "codex") return discoverCodex({ ORBIT_CODEX_DIR: modules }).cli;
+  const root = realpathSync(dir);
+  const modules = join(root, "node_modules");
+  const inside = (path: string) => existsSync(path) && within(root, realpathSync(path));
+  if (!inside(modules)) return null;
+  if (name === "codex") return findCodexVendor(modules, 6, root);
   if (name === "claude-code") {
     const scope = join(modules, "@anthropic-ai");
+    if (!inside(scope)) return null;
     const candidates = [
-      ...(existsSync(scope) ? readdirSync(scope) : [])
+      ...readdirSync(scope)
         .filter((p) => p.startsWith("claude-code-"))
         .map((p) => join(scope, p, "claude")),
       join(scope, "claude-code", "bin", "claude.exe"),
     ];
-    const bin = candidates.find(
-      (c) => existsSync(c) && executableKind(realpathSync(c)) === "native",
-    );
+    const bin = candidates.find((c) => inside(c) && executableKind(realpathSync(c)) === "native");
     return bin ? locateClaude({ ORBIT_CLAUDE_BIN: realpathSync(bin) }) : null;
   }
   return null;
 }
 
-/** Built-ins carry their own origin/verified flags; the seeds are the same data without them. */
-function builtins(): AgentDefinition[] {
-  return BUILTIN_SEEDS.map(
-    (a) =>
-      schema.parse({
-        ...a,
-        origin: "builtin",
-        verified: a.name === "codex" || a.name === "claude-code",
-      }) as AgentDefinition,
-  );
+/** Track both the discovered binary and the PATH link or wrapper that selected it. */
+function binaryIdentity(path: string, entry: string | null) {
+  try {
+    // Managed binaries must remain at their canonical path within the installed release.
+    if (!entry && realpathSync(path) !== path) return;
+    const st = statSync(path, { bigint: true });
+    if (!st.isFile()) return;
+    const id = `${st.dev}:${st.ino}:${st.ctimeNs}`;
+    if (!entry || entry === path) return id;
+    const selected = statSync(entry, { bigint: true });
+    return `${id}:${selected.dev}:${selected.ino}:${selected.ctimeNs}`;
+  } catch {
+    // A removed or inaccessible executable invalidates its cached probe.
+  }
+}
+
+function definition(agent: AgentDefinitionInput): AgentDefinition {
+  return schema.parse({
+    ...agent,
+    origin: builtinNames.has(agent.name) ? "builtin" : "user",
+    verified: agent.name === "codex" || agent.name === "claude-code",
+  });
 }
 
 interface AgentsFile {
@@ -297,41 +343,29 @@ interface AgentsFile {
  * Agent definitions known on this node: the built-ins plus user definitions stored in
  * `<home>/agents.json` (0600). User definitions may not shadow a built-in name.
  */
-export class AgentRegistry {
-  private readonly file: string;
+export class AgentRegistry extends PrivateRegistry {
   private readonly env: NodeJS.ProcessEnv;
+  private readonly pendingCodex = new Set<Promise<HostCli | null>>();
+  private stopped = false;
   /** `<data>/agent-versions`: releases installed by `orbit agent install`. */
   readonly versionsRoot: string | undefined;
-  private cached: { mtimeMs: number; user: AgentDefinitionInput[] } | null = null;
+  private cached: { version: string; user: AgentDefinitionInput[] } | null = null;
 
   constructor(file: string, env: NodeJS.ProcessEnv = process.env, versionsRoot?: string) {
-    this.file = file;
+    super(file);
     this.env = env;
     this.versionsRoot = versionsRoot;
   }
 
   private user(): AgentDefinitionInput[] {
-    let mtimeMs = 0;
-    try {
-      mtimeMs = statSync(this.file).mtimeMs;
-    } catch {
+    const version = registryVersion(this.file);
+    if (!version) {
+      this.cached = null;
       return [];
     }
-    if (this.cached?.mtimeMs === mtimeMs) return this.cached.user;
-    let agents: AgentDefinitionInput[] = [];
-    try {
-      const raw = JSON.parse(readFileSync(this.file, "utf8")) as AgentsFile;
-      agents = (raw.agents ?? []).map(
-        (a) =>
-          schema
-            .omit({ origin: true, verified: true, version: true })
-            .strip()
-            .parse(a) as AgentDefinitionInput,
-      );
-    } catch {
-      agents = [];
-    }
-    this.cached = { mtimeMs, user: agents };
+    if (this.cached?.version === version) return this.cached.user;
+    const agents = readRegistry(this.file, "agents", AgentDefinitionInput.parse);
+    this.cached = { version, user: agents };
     return agents;
   }
 
@@ -341,10 +375,8 @@ export class AgentRegistry {
   }
 
   list(): AgentDefinition[] {
-    const user = this.user()
-      .filter((a) => !builtinNames.has(a.name))
-      .map((a) => schema.parse({ ...a, origin: "user", verified: false }) as AgentDefinition);
-    return [...builtins(), ...user].sort((a, b) => a.name.localeCompare(b.name));
+    const user = this.user().filter((a) => !builtinNames.has(a.name));
+    return [...BUILTIN_SEEDS, ...user].map(definition).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /**
@@ -352,8 +384,11 @@ export class AgentRegistry {
    * release in the run; host Agents use its installed copy (`host()` decides availability).
    */
   get(name: string, version?: string): AgentDefinition | null {
-    const def = this.list().find((a) => a.name === name) ?? null;
-    if (!def || !version) return def;
+    const user = this.user();
+    const input = BUILTIN_SEEDS.find((a) => a.name === name) ?? user.find((a) => a.name === name);
+    if (!input) return null;
+    const def = definition(input);
+    if (!version) return def;
     const pinning = pinningOf(def);
     if (pinning === "none")
       throw new AgentError(
@@ -373,9 +408,7 @@ export class AgentRegistry {
 
   /** Built-ins cannot be replaced; a user definition with the same name is rejected. */
   put(input: AgentDefinitionInput): AgentDefinition {
-    const parsed = schema
-      .omit({ origin: true, verified: true, version: true })
-      .parse(input) as AgentDefinitionInput;
+    const parsed = AgentDefinitionInput.parse(input);
     if (builtinNames.has(parsed.name))
       throw new AgentError(`${parsed.name} is built in and cannot be replaced`);
     if ((RESERVED_METHOD_AGENTS as readonly string[]).includes(parsed.name))
@@ -408,60 +441,82 @@ export class AgentRegistry {
 
   /** Cache one probe per Agent and only reuse it for the same installation. */
   host(def: AgentDefinition): Promise<HostCli | null> {
-    if (def.install.kind !== "host") return Promise.resolve(null);
+    if (this.stopped || def.install.kind !== "host") return Promise.resolve(null);
     const key = def.version ? `${def.name}@${def.version}` : def.name;
-    const install = JSON.stringify(def.install);
+    const release = def.version
+      ? managedVersion(this.versionsRoot, def.name, def.version)
+      : undefined;
+    const override = def.install.pathEnv ? this.env[def.install.pathEnv] : undefined;
+    const install = JSON.stringify([def.install, release?.identity, override, this.env.PATH]);
     const cached = this.cache.get(key);
-    if (cached?.install === install) return cached.probe;
-    const p: Promise<HostCli | null> = (async () => {
-      const probe = async (loc: CliLocation) => {
-        const r = await exec(loc.hostBin, ["--version"]);
-        return {
-          ok: r.code === 0,
-          cli: {
-            ...loc,
-            version: r.code === 0 ? (r.stdout.trim().split("\n")[0] ?? "unknown") : "unknown",
-          },
-          code: r.code,
-        };
-      };
-      if (def.version) {
-        // An installed release first; the default CLI only when it already is that release.
-        const managed = this.versionsRoot
-          ? locateManaged(def.name, versionDir(this.versionsRoot, def.name, def.version))
-          : null;
-        const fallback = managed ? null : await this.host({ ...def, version: undefined });
-        const found = managed ? (await probe(managed)).cli : fallback;
-        if (found && releaseOf(found.version) === def.version) {
-          this.hostDetails.delete(key);
-          return found;
-        }
+    if (cached?.install === install && cached.valid()) return cached.probe;
+    this.cache.delete(key);
+    const managed = release ? locateManaged(def.name, release.dir) : null;
+    const matchRelease = (cli: HostCli | null) => {
+      if (cli && releaseOf(cli.version) === def.version) {
+        this.hostDetails.delete(key);
+        return cli;
+      }
+      this.hostDetails.set(
+        key,
+        `${def.name} ${def.version} is not installed on this node${!managed && cli ? ` (default CLI: ${cli.version})` : ""}; run: orbit agent install ${def.name}@${def.version}`,
+      );
+      return null;
+    };
+    // A pin falling back to the default shares its probe and must not outlive it.
+    if (def.version && !managed)
+      return this.host({ ...def, version: undefined }).then(matchRelease);
+
+    const codex = !managed && def.name === "codex" ? discoverCodex(this.env) : null;
+    const loc = managed ?? (codex ? codex.cli : locateHost(def, this.env));
+    if (codex?.detail) this.hostDetails.set(key, codex.detail);
+    else this.hostDetails.delete(key);
+    if (!loc) return Promise.resolve(null);
+    const entry = managed
+      ? null
+      : (codex?.entry ?? override ?? which(def.install.binary, this.env));
+    const binary = binaryIdentity(loc.hostBin, entry);
+    if (!binary) return Promise.resolve(null);
+    const valid = () => binaryIdentity(loc.hostBin, entry) === binary;
+    const probe = probeHostVersion(loc).catch(() => null);
+    const p = probe.then((r) => {
+      if (!valid()) return null;
+      if (!r) {
         this.hostDetails.set(
           key,
-          `${def.name} ${def.version} is not installed on this node${fallback ? ` (default CLI: ${fallback.version})` : ""}; run: orbit agent install ${def.name}@${def.version}`,
+          `Check access to the temporary directory for ${def.name} --version.`,
         );
         return null;
       }
-      const codex = def.name === "codex" ? discoverCodex(this.env) : null;
-      const loc = codex ? codex.cli : locateHost(def, this.env);
-      if (codex?.detail) this.hostDetails.set(key, codex.detail);
-      else this.hostDetails.delete(key);
-      if (!loc) return null;
-      const r = await probe(loc);
-      if (def.name === "codex" && !r.ok) {
+      const firstLine = r.stdout.trim().split("\n", 1)[0];
+      if ((r.code !== 0 || !firstLine) && (def.name === "codex" || def.name === "claude-code")) {
+        if (managed) return matchRelease(null);
+        const name = def.name === "codex" ? "Codex" : "Claude Code";
+        const variable = def.name === "codex" ? "ORBIT_CODEX_DIR" : "ORBIT_CLAUDE_BIN";
+        const issue = r.code === 0 ? "empty output" : `exit ${r.code}`;
         this.hostDetails.set(
           key,
-          `Codex executable ${loc.hostBin} failed --version (exit ${r.code}); check its platform and dependencies, or set ORBIT_CODEX_DIR to a working native binary.`,
+          `${name} executable ${loc.hostBin} failed --version (${issue}). Check its platform and dependencies, or set ${variable} to a working native binary.`,
         );
         return null;
       }
-      return r.cli;
-    })();
-    this.cache.set(key, { install, probe: p });
+      const version = r.code === 0 && firstLine ? firstLine : "unknown";
+      const cli = { ...loc, version };
+      return def.version ? matchRelease(cli) : cli;
+    });
+    this.cache.set(key, { install, probe: p, valid });
+    if (loc.name === "codex") this.pendingCodex.add(p);
     void p.then((v) => {
+      this.pendingCodex.delete(p);
       if (!v && this.cache.get(key)?.probe === p) this.cache.delete(key);
     });
     return p;
+  }
+
+  /** A probe can outlive its cache entry and the HTTP request that started it. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    await Promise.allSettled(this.pendingCodex);
   }
 
   /** Forget cached probes of `name` after its installed releases changed. */
@@ -516,7 +571,10 @@ export class AgentRegistry {
     };
   }
 
-  private cache = new Map<string, { install: string; probe: Promise<HostCli | null> }>();
+  private cache = new Map<
+    string,
+    { install: string; probe: Promise<HostCli | null>; valid: () => boolean }
+  >();
   private hostDetails = new Map<string, string>();
 }
 

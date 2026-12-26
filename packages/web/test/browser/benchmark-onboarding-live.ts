@@ -72,17 +72,12 @@ try {
     const commands = await created.locator("code").allTextContents();
     assert.ok(
       commands.some(
-        (text) => text.startsWith("orbit bench add-file ") && text.endsWith("--check --json"),
-      ),
-    );
-    assert.ok(
-      commands.some(
         (text) => text.startsWith("orbit bench add-file ") && text.endsWith("--create-only"),
       ),
     );
     assert.ok(commands.some((text) => text.startsWith("orbit bench coverage ")));
     assert.ok(commands.some((text) => text.startsWith("orbit bench calibrate ")));
-    assert.equal(await created.getByRole("button", { name: /^Copy step [1-4]$/ }).count(), 4);
+    assert.equal(await created.getByRole("button", { name: /^Copy step / }).count(), 3);
     for (const width of [320, 1200]) {
       await page.setViewportSize({ width, height: 900 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

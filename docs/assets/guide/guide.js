@@ -20,6 +20,38 @@ const title = (article) => $("h1", article).textContent;
 const navName = (article) =>
   english && article.dataset.short ? article.dataset.short : title(article);
 
+function atBottom() {
+  return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+}
+
+function atFragment() {
+  const fragment = byId(location.hash.slice(1));
+  if (!fragment) return false;
+  const margin = Number.parseFloat(getComputedStyle(fragment).scrollMarginTop);
+  const top = fragment.getBoundingClientRect().top;
+  return Math.abs(top - margin) < 2 || (atBottom() && top >= margin - 1);
+}
+
+// A slow script can arrive after the reader has reached another chapter of the static guide.
+function staticReading() {
+  if (!window.scrollY || atFragment()) return;
+  const center = (innerHeight + $("header").offsetHeight) / 2;
+  const block = all("article > *").find(
+    (item) => item.offsetHeight && item.getBoundingClientRect().bottom >= center,
+  );
+  if (!block) return;
+  const top = block.getBoundingClientRect().top;
+  if (top >= innerHeight) return;
+  const page = block.closest("article");
+  const heading = all("h2", page).findLast((h) => h.getBoundingClientRect().top <= top);
+  const hash = `#${(heading ?? page).id}`;
+  history.replaceState(history.state, "", hash);
+  const next = block.nextElementSibling;
+  const target = english && block.lang === "zh-CN" && next?.lang === "en" ? next : block;
+  return { target, top, hash };
+}
+const reading = staticReading();
+
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   const use = document.createElementNS(svg.namespaceURI, "use");
@@ -51,7 +83,9 @@ for (const type of ["click", "focusin"]) {
     if (!chapters.contains(e.target) && !e.composedPath().includes(menu)) setMenu(false);
   });
 }
-window.matchMedia("(max-width: 820px)").addEventListener("change", () => setMenu(false));
+new ResizeObserver(() => {
+  if (!menu.offsetWidth) setMenu(false);
+}).observe(menu);
 
 function buildNavigation() {
   chapters.replaceChildren();
@@ -74,13 +108,14 @@ const toc = $("#toc");
 const turn = $("#turn");
 let headings = [];
 function highlight() {
-  const bottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
-  const current = bottom
+  if (!headings.length) return;
+  // Fragment scrolling can round the CSS scroll margin by up to a pixel.
+  const anchorTop = Number.parseFloat(getComputedStyle(headings[0]).scrollMarginTop);
+  const current = atBottom()
     ? (headings.find(
-        (h) => h.id === location.hash.slice(1) && h.getBoundingClientRect().top > 70,
+        (h) => h.id === location.hash.slice(1) && h.getBoundingClientRect().top >= anchorTop - 1,
       ) ?? headings.at(-1))
-    : (headings.findLast((h) => h.getBoundingClientRect().top <= 120) ?? headings[0]);
-  if (!current) return;
+    : (headings.findLast((h) => h.getBoundingClientRect().top <= anchorTop + 1) ?? headings[0]);
   if ($("[aria-current]", toc)?.hash === `#${current.id}`) return;
   for (const links of [toc, $(".subnav", chapters)]) {
     $("[aria-current]", links)?.removeAttribute("aria-current");
@@ -91,6 +126,7 @@ window.addEventListener("scroll", highlight, { passive: true });
 window.addEventListener("resize", highlight);
 
 function showPage(focus = true) {
+  clearCopy();
   setMenu(false);
   const target = byId(location.hash.slice(1));
   const page = target?.closest("article") ?? articles[0];
@@ -149,8 +185,26 @@ document.addEventListener("click", (e) => {
   if (!a || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
   if (dialog.open) dialog.close();
   if (a.hash === "#start-install" && matches.contains(a)) {
-    const selected = choices.find((b) => query.value.toLowerCase().includes(b.textContent));
+    const text = query.value.trim().toLowerCase().replace(/\s+/g, " ");
+    const selected = choices.find((b) => text.includes(b.textContent));
     if (selected) chooseInstaller(selected);
+    else if (/\b(?:venv|python3?)\b|virtual environment|虚拟环境/.test(text))
+      chooseInstaller($('.choices [aria-controls="pip"]'));
+    else if (/\bnode\b/.test(text)) chooseInstaller($('.choices [aria-controls="npm"]'));
+    else {
+      const field = /^\d/.test(text) ? "small" : "pre code";
+      const matching = choices.filter((button) =>
+        $(field, byId(button.getAttribute("aria-controls")))
+          .textContent.toLowerCase()
+          .includes(text),
+      );
+      // pip and uv share a package name. Keep the reader's choice when it already matches.
+      if (
+        matching.length &&
+        !matching.some((button) => button.getAttribute("aria-pressed") === "true")
+      )
+        chooseInstaller(matching[0]);
+    }
   }
   if (a.hash === location.hash) {
     e.preventDefault();
@@ -167,6 +221,7 @@ function updateHomeLinks() {
   for (const a of all("[data-home]")) a.href = url.href;
 }
 function chooseInstaller(button, save = true) {
+  clearCopy();
   for (const item of choices) {
     item.setAttribute("aria-pressed", String(item === button));
     byId(item.getAttribute("aria-controls")).hidden = item !== button;
@@ -186,15 +241,15 @@ function restoreInstaller() {
   );
 }
 for (const button of choices) button.addEventListener("click", () => chooseInstaller(button));
-restoreInstaller();
 
-function announce(text) {
-  const notice = $("#notice");
-  notice.textContent = text;
-  clearTimeout(announce.timer);
-  announce.timer = setTimeout(() => {
-    notice.textContent = "";
-  }, 2200);
+const notice = $("#notice");
+let activeCopy;
+function clearCopy() {
+  if (!activeCopy) return;
+  clearTimeout(activeCopy.timer);
+  activeCopy.button.replaceChildren(icon("clipboard"));
+  notice.textContent = "";
+  activeCopy = null;
 }
 for (const code of all("pre > code[class]")) {
   const pre = code.parentElement;
@@ -206,64 +261,116 @@ for (const code of all("pre > code[class]")) {
   button.className = "copy icon";
   button.append(icon("clipboard"));
   button.addEventListener("click", async () => {
+    clearCopy();
+    const request = { button };
+    activeCopy = request;
+    notice.classList.toggle("above", code.getBoundingClientRect().top > innerHeight / 2);
     try {
       await navigator.clipboard.writeText(code.textContent);
+      if (activeCopy !== request) return;
       button.replaceChildren(icon("check"));
-      announce(label("已复制", "Copied"));
-      setTimeout(() => button.replaceChildren(icon("clipboard")), 1600);
+      notice.textContent = label("已复制", "Copied");
     } catch {
+      if (activeCopy !== request) return;
       const range = document.createRange();
       range.selectNodeContents(code);
       const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
-      announce(label("已选中，请手动复制", "Text selected. Copy manually."));
+      notice.textContent = label("已选中，请手动复制", "Text selected. Copy manually.");
     }
+    request.timer = setTimeout(clearCopy, 2200);
   });
   pre.tabIndex = 0;
   row.append(pre, button);
 }
 
 const find = $("#find");
-function renderSearch() {
-  const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const results = [];
-  for (const article of articles) {
-    const chapter = title(article);
-    if (terms.length === 0) {
-      const a = link(article.id, chapter);
-      a.prepend(icon(article.id));
-      results.push(a);
-      continue;
+const errorPrefixes = all("code[data-error]").map((code) => code.textContent.toLowerCase());
+let searchSections = [];
+function indexSection(heading) {
+  const chapter = $("h1", heading.closest("article"));
+  const names = `${heading.dataset.zh} ${heading.dataset.en}`.toLowerCase();
+  let text = `${chapter.dataset.zh} ${chapter.dataset.en} ${names}`;
+  const commands = [];
+  for (let p = heading.nextElementSibling; p && p.tagName !== "H2"; p = p.nextElementSibling) {
+    if (p.lang && p.lang !== document.documentElement.lang) continue;
+    text += ` ${p.textContent}`;
+    for (const code of all("code.language-bash", p)) {
+      commands.push(...code.textContent.toLowerCase().split("\n"));
     }
-    for (const h of all("h2", article)) {
-      let text = `${chapter} ${h.textContent}`;
-      for (let p = h.nextElementSibling; p && p.tagName !== "H2"; p = p.nextElementSibling) {
-        if (p.lang && p.lang !== document.documentElement.lang) continue;
-        text += ` ${p.textContent}`;
-      }
-      if (!terms.every((term) => text.toLowerCase().includes(term))) continue;
-      const a = link(h.id, h.textContent);
+  }
+  return {
+    heading,
+    chapter: chapter.textContent,
+    commands,
+    names,
+    body: text.toLowerCase().replace(/\s+/g, " "),
+  };
+}
+
+function renderSearch() {
+  const text = query.value.trim().toLowerCase().replace(/\s+/g, " ");
+  // Pasted CLI errors can include a local path or a benchmark name after the message.
+  const message = text.replace(/^orbit: /, "");
+  const phrase = errorPrefixes.find((prefix) => message.startsWith(prefix)) ?? text;
+  const terms = phrase.split(" ").filter(Boolean);
+  const command = phrase.match(/^orbit [\w-]+(?: [a-z][\w-]*)?/)?.[0];
+  const results = [];
+  if (terms.length === 0) {
+    for (const article of articles) {
+      const a = link(article.id, title(article));
+      a.prepend(icon(article.id));
+      results.push({ a, score: 0 });
+    }
+  } else {
+    const known = command && searchSections.some(({ body }) => body.includes(command));
+    const installer = choices.some((button) => button.textContent === phrase);
+    for (const { heading, chapter, commands, names, body } of searchSections) {
+      if (known && !body.includes(command)) continue;
+      if (!terms.every((term) => body.includes(term))) continue;
+      const examples = known
+        ? commands.filter((line) => line.startsWith(command)).length
+        : Number(installer && heading.id === "start-install");
+      const a = link(heading.id, heading.textContent);
       const prefix = document.createElement("small");
       prefix.textContent = chapter;
       a.prepend(prefix);
-      results.push(a);
+      const headingText = heading.textContent.toLowerCase();
+      // Match "install SDK" in either title without promoting a single word like "environment".
+      const headingScore =
+        names.includes(phrase) || terms.filter((term) => names.includes(term)).length > 1
+          ? 2
+          : Number(terms.some((term) => headingText.startsWith(term)));
+      results.push({
+        a,
+        score:
+          examples * 4 +
+          headingScore +
+          Number(body.includes(phrase) || body.includes(terms.join("-"))),
+      });
     }
   }
   $("#count").textContent = !terms.length
     ? label("所有章节", "All chapters")
     : results.length
-      ? label(`匹配 ${results.length} 节`, `${results.length} results`)
+      ? label(
+          `匹配 ${results.length} 节`,
+          `${results.length} result${results.length === 1 ? "" : "s"}`,
+        )
       : label(
           "未找到匹配内容，试试其他命令或关键词。",
           "No results. Try a different command or keyword.",
         );
-  matches.replaceChildren(...results);
+  results.sort((left, right) => right.score - left.score);
+  matches.replaceChildren(...results.map((result) => result.a));
   matches.scrollTop = 0;
 }
 function openSearch() {
+  clearCopy();
   setMenu(false);
   query.value = "";
+  searchSections = all("article h2").map(indexSection);
   renderSearch();
   dialog.showModal();
   query.focus();
@@ -287,6 +394,11 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.isComposing) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    dialog.close();
+    return;
+  }
   const current = document.activeElement;
   if (e.key === "Enter" && current === query) $("a", matches)?.click();
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -300,9 +412,11 @@ document.addEventListener("keydown", (e) => {
 function localize() {
   document.documentElement.lang = label("zh-CN", "en");
   for (const el of all("[data-en]")) {
-    el.dataset.zh ??= el.textContent;
-    el.textContent = label(el.dataset.zh, el.dataset.en);
+    const key = el instanceof HTMLMetaElement ? "content" : "textContent";
+    el.dataset.zh ??= el[key];
+    el[key] = label(el.dataset.zh, el.dataset.en);
   }
+  $('link[rel="canonical"]').href = $(`link[hreflang="${document.documentElement.lang}"]`).href;
   updateHomeLinks();
   for (const heading of all("article h2")) {
     heading.tabIndex = -1;
@@ -320,6 +434,7 @@ function localize() {
   query.placeholder = label("搜索章节、命令或参数…", "Search topics, commands or flags…");
   $("button", dialog).ariaLabel = label("关闭", "Close");
   $("#language").ariaLabel = label("Switch to English", "切换到中文");
+  $("#language").lang = label("en", "zh-CN");
   $(".choices").ariaLabel = label("安装方式", "Installer");
   menu.ariaLabel = label("章节目录", "Chapters");
   toc.ariaLabel = label("本页目录", "On this page");
@@ -336,6 +451,8 @@ $("#language").addEventListener("click", () => {
   const url = new URL(location.href);
   if (english) url.searchParams.set("lang", "en");
   else url.searchParams.delete("lang");
+  const current = $("[aria-current]", toc)?.hash;
+  if (current && window.scrollY > 180) url.hash = current;
   if (location.protocol === "file:") {
     url.searchParams.set(
       "installer",
@@ -344,9 +461,28 @@ $("#language").addEventListener("click", () => {
     location.href = url.href;
     return;
   }
-  const current = $("[aria-current]", toc)?.hash;
-  if (current && window.scrollY > 180) url.hash = current;
+  const command =
+    window.scrollY && !atFragment()
+      ? document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("article .code-block")
+      : null;
+  const top = command?.getBoundingClientRect().top;
   history.replaceState(null, "", url);
   localize();
+  if (command) {
+    window.scrollBy({ top: command.getBoundingClientRect().top - top, behavior: "instant" });
+    highlight();
+  }
 });
+document.documentElement.classList.add("enhanced");
+restoreInstaller();
 localize();
+if (reading) {
+  // The browser applies a pending fragment after deferred scripts, before the next paint.
+  requestAnimationFrame(() => {
+    if (location.hash !== reading.hash) return;
+    window.scrollBy({
+      top: reading.target.getBoundingClientRect().top - reading.top,
+      behavior: "instant",
+    });
+  });
+}

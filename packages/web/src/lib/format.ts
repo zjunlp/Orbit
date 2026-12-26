@@ -1,7 +1,9 @@
 import type { AdaptiveWindow, RunTokens, TokenUsage } from "@zjunlp/orbit/contracts";
 import { resourceReadings } from "@zjunlp/orbit/metrics";
-import { runDisplayName } from "@zjunlp/orbit/naming";
-import type { Run, RunState } from "./api.ts";
+import { runDisplayName, shellQuote } from "@zjunlp/orbit/naming";
+import type { NodeResources, Run, RunState } from "./api.ts";
+
+export { shellQuote };
 
 export const STATE_LABEL: Record<RunState, string> = {
   queued: "Queued",
@@ -30,6 +32,13 @@ export const trialPath = (jobId: string, trialId: string) =>
   `${jobPath(jobId)}/trials/${encodeURIComponent(trialId)}`;
 
 export const isActive = (s: RunState) => s === "queued" || s === "starting" || s === "running";
+
+export function diskReading(disk: NodeResources["disk"] | null | undefined) {
+  return {
+    capacity: disk && disk.totalGB > 0 && disk.freeGB >= 0 ? disk : null,
+    warning: disk?.freeInodes === 0 ? "No free inodes. Cannot create new files." : undefined,
+  };
+}
 
 /** 3.2s, 4m 05s, 2h 13m, 3d 4h */
 export function duration(ms: number | null | undefined): string {
@@ -134,13 +143,6 @@ export function runTitle(r: Run): string {
 
 export function shortId(id: string): string {
   return id.length > 20 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id;
-}
-
-/** Shell-quote argv for copyable commands. */
-export function shellQuote(args: string[]): string {
-  return args
-    .map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`))
-    .join(" ");
 }
 
 /** The complete saved request, without the Run's identity, receipt or execution state. */

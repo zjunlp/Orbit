@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AuthKind, EnvName } from "./common.ts";
+import { AuthKind, DownloadProxy, EnvName } from "./common.ts";
 
 const TranscriptFormat = z
   .object({
@@ -225,16 +225,10 @@ export type AgentVersions = z.infer<typeof AgentVersions>;
 
 export const AgentVersionInstall = z.strictObject({
   version: AgentVersion,
-  proxy: z
-    .url()
-    .refine((value) => {
-      const url = new URL(value);
-      return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
-    }, "use an HTTP proxy without embedded credentials")
-    .optional(),
+  proxy: DownloadProxy.optional(),
   /** npm registry or mirror, e.g. https://registry.npmmirror.com */
   registry: z
-    .url()
+    .url({ abort: true })
     .refine((value) => {
       const url = new URL(value);
       return url.protocol === "https:" && !url.username && !url.password;

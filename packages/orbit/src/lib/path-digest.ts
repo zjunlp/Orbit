@@ -22,16 +22,21 @@ export interface PathDigest {
 export const PATH_DIGEST_MAX_FILES = 200_000;
 export const PATH_DIGEST_MAX_BYTES = 8 * 1024 ** 3;
 
-/** Per-process cache of file hashes keyed by what changes when the bytes change. */
+// Equal-size rewrites can share a timestamp. Allow 20 ms for coarse local Linux ticks
+// before caching. Second-resolution or clock-skewed mounts can exceed this window.
+export const fileHashCutoff = () => Date.now() - 20;
+
 const fileHashes = new Map<string, string>();
 
-function fileHash(path: string, st: Stats): string {
+function fileHash(path: string, st: Stats, cutoff: number): string {
   const key = `${path}\0${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
   let hash = fileHashes.get(key);
   if (!hash) {
     hash = createHash("sha256").update(readFileSync(path)).digest("hex");
-    if (fileHashes.size > 100_000) fileHashes.clear();
-    fileHashes.set(key, hash);
+    if (st.ctimeMs < cutoff) {
+      if (fileHashes.size > 100_000) fileHashes.clear();
+      fileHashes.set(key, hash);
+    }
   }
   return hash;
 }
@@ -40,6 +45,7 @@ export function pathDigest(
   path: string,
   limits: { maxFiles?: number; maxBytes?: number } = {},
 ): PathDigest {
+  const cutoff = fileHashCutoff();
   const maxFiles = limits.maxFiles ?? PATH_DIGEST_MAX_FILES;
   const maxBytes = limits.maxBytes ?? PATH_DIGEST_MAX_BYTES;
   const entries: [string, Stats, string][] = [];
@@ -68,7 +74,7 @@ export function pathDigest(
       kind === "f"
         ? over
           ? `${st.size}:${st.mtimeMs}`
-          : fileHash(abs, st)
+          : fileHash(abs, st, cutoff)
         : kind === "l"
           ? readlinkSync(abs)
           : "";

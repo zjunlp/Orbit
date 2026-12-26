@@ -36,7 +36,7 @@ const runs = ["a043ec", "a1f4c2"].map(
 
 vi.mock("../src/lib/runs-store.ts", () => ({
   useRuns: () => runs,
-  useRunsState: () => ({ loaded: true, error: null }),
+  useRunsState: () => ({ loaded: true, error: null, receivedAt: runs[0]?.createdAt }),
 }));
 
 afterEach(() => vi.unstubAllGlobals());
@@ -46,6 +46,7 @@ it("expands matching groups when a state filter is active", async () => {
   const { Runs } = await import("../src/pages/Runs.tsx");
   const html = renderToStaticMarkup(<Runs />);
   // The group row alone is not an answer to "show me the failed runs".
+  expect(html).toContain("Select group qa/demo");
   expect(html).toContain('href="/runs/a043ec"');
   expect(html).toContain('href="/runs/a1f4c2"');
 });

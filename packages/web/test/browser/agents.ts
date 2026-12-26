@@ -230,7 +230,7 @@ try {
   await page.getByRole("button", { name: `Expand ${custom.definition.name}`, exact: true }).focus();
   await page.keyboard.press("Enter");
   await page.getByText("No supported credential kinds", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("link", { name: "Add credentials" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Add credentials" }).count(), 0);
   assert.equal(await page.getByTitle("Copy profile command").count(), 0);
   assert.doesNotMatch(await page.locator(".agent-card.is-open").innerText(), /--kind undefined/);
   await page.getByText("Harness definition", { exact: true }).click();
@@ -264,10 +264,12 @@ try {
   await page.locator(".agent-catalog").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(output, "cards-desktop.png") });
   const claude = page.getByRole("article", { name: "claude-code", exact: true });
-  await claude.getByRole("link", { name: "Add credentials" }).waitFor();
-  await claude.getByRole("button", { name: "Expand claude-code" }).click();
-  await claude.getByTitle("Copy profile command").waitFor();
-  assert.match(await claude.locator(".agent-add-profile code").innerText(), /--kind \S+$/);
+  await claude.getByRole("button", { name: "Add credentials" }).click();
+  await claude.locator("button:focus[title='Copy profile command']").waitFor();
+  assert.equal(
+    await claude.locator(".agent-add-profile code").innerText(),
+    "orbit auth add NAME --harness claude-code --kind login --key-stdin",
+  );
   checks.push("Only Agents declaring a credential kind offer profile setup and a copyable command");
   checks.push(
     "Long Agent descriptions, full install commands and capability details fit 320/390/1280px in both themes",

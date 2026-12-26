@@ -13,11 +13,41 @@ export async function readRunFile(
   signal?: AbortSignal,
 ): Promise<string> {
   const response = await fetch(fileUrl(runId, path), { signal });
-  if (!response.ok) throw new Error(`Could not read ${what} (${response.status}).`);
-  const text = await response.text();
-  // The file may have grown since it was listed.
-  if (text.length > maxBytes) throw new Error(`${capital(what)} exceeds the preview limit.`);
-  return text;
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`Could not read ${what} (${response.status}).`);
+  }
+  if (!Number.isFinite(maxBytes) || !response.body) return response.text();
+
+  // The file can grow after listing. Content-Length describes encoded bytes on compressed responses.
+  const header = response.headers.get("content-length");
+  const expected =
+    !response.headers.has("content-encoding") && header !== null ? Number(header) : null;
+  const tooLarge = () => new Error(`${capital(what)} exceeds the preview limit.`);
+  if (expected !== null && expected > maxBytes) {
+    void response.body.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    if (expected !== null && bytes < expected) throw new Error(`Incomplete transfer of ${what}.`);
+    return text + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -33,6 +63,7 @@ export interface RunFile<T> {
   data: T | undefined;
   /** Why the listing, the file or its parsing failed. */
   error: string | null;
+  failedRead: Async<unknown> | null;
   reload: () => void;
 }
 
@@ -71,6 +102,7 @@ export function useRunFile<T>(
     listing.reload();
     source.reload();
   }, [listing.reload, source.reload]);
+  const failedRead = listing.error ? listing : read && source.error ? source : null;
   return {
     listing,
     reload,
@@ -78,6 +110,7 @@ export function useRunFile<T>(
     missing: !!listing.data && !entry,
     tooLarge,
     data: read ? source.data : undefined,
-    error: listing.error ?? (read ? source.error : null),
+    error: failedRead?.error ?? null,
+    failedRead,
   };
 }

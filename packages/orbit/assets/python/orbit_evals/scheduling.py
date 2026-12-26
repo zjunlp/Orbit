@@ -1,4 +1,5 @@
 """Measured chain progress and causal forecasts from a comparable workload bucket."""
+from bisect import insort
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -277,19 +278,34 @@ def prediction_errors(history, *, statistic="median"):
     actual successor and an available forecast.
     """
     estimate = _estimator(statistic)
-    rows = list(history)
+    rows = sorted((r for r in history if r.continued is not None), key=lambda r: r.issued_ms)
+    closed = sorted(rows, key=lambda r: r.known_ms)
+    past = expanded = total_gap = total_work = 0
+    delays, work = [], []
     brier, gaps, errors, actual = [], [], [], []
     for row in rows:
-        if row.continued is None:
+        while past < len(closed) and closed[past].known_ms < row.issued_ms:
+            old = closed[past]
+            past += 1
+            if old.continued:
+                expanded += 1
+                if statistic == "mean":
+                    total_gap += old.gap_ms
+                    total_work += old.work_ms
+                else:
+                    insort(delays, old.gap_ms)
+                    insort(work, old.work_ms)
+        if not past:
             continue
-        past = [old for old in rows if old.known_ms < row.issued_ms]
-        probability, forecast = _successor(past, estimate)
-        if probability is None:
-            continue
-        brier.append((probability - row.continued) ** 2)
-        if row.continued and forecast:
-            gaps.append(abs(forecast["gapMs"] - row.gap_ms))
-            errors.append(abs(forecast["workMs"] - row.work_ms))
+        brier.append((expanded / past - row.continued) ** 2)
+        if row.continued and expanded:
+            if statistic == "mean":
+                gap_ms, work_ms = round(total_gap / expanded), round(total_work / expanded)
+            else:
+                middle = slice((expanded - 1) // 2, expanded // 2 + 1)
+                gap_ms, work_ms = estimate(delays[middle]), estimate(work[middle])
+            gaps.append(abs(gap_ms - row.gap_ms))
+            errors.append(abs(work_ms - row.work_ms))
             actual.append(row.work_ms)
     return {"edges": len(brier), "successors": len(actual),
             "brier": mean(brier) if brier else None, "gapMaeMs": mean(gaps) if gaps else None,

@@ -2,21 +2,30 @@
 // an image, how to list tasks, the run of each calibration/external method and where the result is —
 // instead of an adapter program. It compiles to adapter protocol 1 like any other adapter.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  type Stats,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { dataDirectories } from "../../config/paths.ts";
 import {
   type AdapterRequest,
+  AdapterTasksResponse,
   BenchCapabilities,
   BenchIdentity,
   BenchTask,
@@ -27,6 +36,7 @@ import {
   MetricSpec,
   OfficialRule,
 } from "../../contracts/index.ts";
+import { directoryIdentity } from "../../lib/safe-fs.ts";
 import type { AdapterHandlers, RunDescription, ScoreReply, TrialRequest } from "./handlers.ts";
 
 export const MANIFEST_FILE = "orbit-bench.yaml";
@@ -177,8 +187,9 @@ export function select(value: unknown, path: string): unknown[] {
         if (v && typeof v === "object" && !Array.isArray(v) && key in v)
           next.push((v as Record<string, unknown>)[key]);
       } else if (Array.isArray(v)) {
-        if (index === "*") next.push(...v);
-        else if (Number(index) < v.length) next.push(v[Number(index)]);
+        if (index === "*") {
+          for (const item of v) next.push(item);
+        } else if (Number(index) < v.length) next.push(v[Number(index)]);
       }
     }
     cur = next;
@@ -200,7 +211,8 @@ export function reduce(values: unknown[], how: z.infer<typeof Reduce>): number |
     const s = xs.reduce((a, b) => a + b, 0);
     return how === "sum" ? s : s / xs.length;
   }
-  return how === "min" ? Math.min(...xs) : Math.max(...xs);
+  const extreme = how === "min" ? Math.min : Math.max;
+  return xs.reduce((a, b) => extreme(a, b));
 }
 
 /**
@@ -256,10 +268,146 @@ const inside = (dir: string, rel: string) => {
   return p;
 };
 
-/** A path this user owns that is not a link (the listing cache lives in the shared temp dir). */
-function owned(path: string) {
-  const st = lstatSync(path, { throwIfNoEntry: false });
-  return st && !st.isSymbolicLink() && st.uid === process.getuid?.() ? st : null;
+const LISTING_LIMIT = 64 * 1024 * 1024;
+
+function privateListing(st: Stats) {
+  return (
+    st.isFile() && st.uid === process.getuid?.() && (st.mode & 0o777) === 0o600 && st.nlink === 1
+  );
+}
+
+interface CacheTarget {
+  parents: string;
+  version?: string;
+  size?: number;
+}
+
+/** Check the daemon's original disk and both cache directories again after Docker returns. */
+function cacheTarget(file: string, create = false): CacheTarget | undefined {
+  const { ORBIT_MANIFEST_DATA: data, ORBIT_MANIFEST_DATA_ID: id } = process.env;
+  if (!data || !id || directoryIdentity(data, true) !== id) return;
+  const uid = process.getuid?.();
+  let parents = "";
+  for (const path of [dirname(dirname(file)), dirname(file)]) {
+    let dir = lstatSync(path, { throwIfNoEntry: false });
+    if (!dir) {
+      if (!create) return { parents };
+      try {
+        mkdirSync(path, { mode: 0o700 });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      }
+      dir = lstatSync(path);
+    }
+    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o777) !== 0o700) return;
+    parents += `${dir.dev}:${dir.ino}/`;
+  }
+  const st = lstatSync(file, { throwIfNoEntry: false });
+  if (st && !privateListing(st)) return;
+  return st
+    ? { parents, size: st.size, version: `${st.dev}:${st.ino}:${st.ctimeMs}` }
+    : { parents };
+}
+
+function cachedListing(image: string, spec: Manifest["tasks"]) {
+  try {
+    const data = process.env.ORBIT_MANIFEST_DATA;
+    if (!data || !isAbsolute(data)) return;
+    const key = createHash("sha256")
+      .update(JSON.stringify([image, spec]))
+      .digest("hex")
+      .slice(0, 16);
+    const file = join(dataDirectories(data).manifestTasks, `${key}.json`);
+    const target = cacheTarget(file);
+    if (!target) return;
+    let tasks: BenchTask[] | undefined;
+    if (target.size && target.size <= LISTING_LIMIT) {
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const st = fstatSync(fd);
+        if (!privateListing(st) || st.size > LISTING_LIMIT) return;
+        tasks = AdapterTasksResponse.shape.tasks.parse(JSON.parse(readFileSync(fd, "utf8")));
+      } catch {
+        // A fresh listing can repair invalid data.
+      } finally {
+        closeSync(fd);
+      }
+    }
+    return { file, target, tasks };
+  } catch {
+    // Leave inaccessible directories and unreadable files alone.
+    return;
+  }
+}
+
+function matchesTarget(before: CacheTarget, after?: CacheTarget): after is CacheTarget {
+  // A different key can create the missing parents. Existing directories must still match.
+  return !!after && after.parents.startsWith(before.parents) && before.version === after.version;
+}
+
+function publishTasks(file: string, original: CacheTarget, tasks: BenchTask[]) {
+  if (!matchesTarget(original, cacheTarget(file))) return;
+  const contents = JSON.stringify(tasks);
+  if (Buffer.byteLength(contents) > LISTING_LIMIT) return;
+  const target = cacheTarget(file, true);
+  if (!matchesTarget(original, target)) return;
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  let created: Stats | undefined;
+  function ourTempFile() {
+    if (!created) return false;
+    const st = lstatSync(tmp, { throwIfNoEntry: false });
+    return st?.dev === created.dev && st.ino === created.ino;
+  }
+  try {
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      created = fstatSync(fd);
+      writeFileSync(fd, contents);
+    } finally {
+      closeSync(fd);
+    }
+    if (!matchesTarget(target, cacheTarget(file)) || !ourTempFile()) return;
+    if (!target.version) linkSync(tmp, file);
+    else {
+      renameSync(tmp, file);
+      created = undefined;
+    }
+  } finally {
+    if (ourTempFile()) unlinkSync(tmp);
+  }
+}
+
+/** Resolve a mutable tag before using the cache and run the listing against that same image. */
+function listingImage(reference: string): string | undefined {
+  if (/(?:^|@)sha256:[a-f0-9]{64}$/.test(reference)) return reference;
+  const inspect = spawnSync(
+    "docker",
+    ["image", "inspect", "--format", "{{.Id}}", "--", reference],
+    {
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
+  const id = inspect.status === 0 ? inspect.stdout.trim() : "";
+  return /^sha256:[a-f0-9]{64}$/.test(id) ? id : undefined;
+}
+
+/** --rm normally handles exit. An interrupted client can leave its container running. */
+function removeInterruptedListing(name: string) {
+  const inspect = spawnSync(
+    "docker",
+    [
+      "container",
+      "inspect",
+      "--format",
+      '{{.Id}} {{index .Config.Labels "orbit.manifest-tasks"}}',
+      name,
+    ],
+    { encoding: "utf8", timeout: 3_000 },
+  );
+  if (inspect.status !== 0) return;
+  const id = /^([a-f0-9]{64}) 1$/.exec(inspect.stdout.trim())?.[1];
+  if (id) spawnSync("docker", ["rm", "-f", "--volumes", id], { timeout: 5_000 });
 }
 
 function listTasks(m: Manifest): BenchTask[] {
@@ -267,18 +415,11 @@ function listTasks(m: Manifest): BenchTask[] {
     return m.tasks.list.map((t) =>
       BenchTask.parse({ title: null, supported: true, reason: null, ...t }),
     );
-  // Listed once per manifest and image (the adapter answers within Orbit's 120 s budget); the
-  // listing container is labelled, limited and removed even when it overruns.
-  const key = createHash("sha256")
-    .update(JSON.stringify([m.image, m.tasks]))
-    .digest("hex")
-    .slice(0, 16);
-  const cache = join(tmpdir(), `orbit-manifest-tasks-${process.getuid?.() ?? "u"}`, `${key}.json`);
-  const cached = lstatSync(cache, { throwIfNoEntry: false })?.isFile()
-    ? readFileSync(cache, "utf8")
-    : null;
-  if (cached) return (JSON.parse(cached) as unknown[]).map((t) => BenchTask.parse(t));
-  const name = `orbit-manifest-tasks-${key}-${process.pid}`;
+  const image = listingImage(m.image);
+  const cache = image ? cachedListing(image, m.tasks) : undefined;
+  if (cache?.tasks) return cache.tasks;
+  // Reserve part of the adapter's 120 s budget for inspection and cleanup.
+  const name = `orbit-manifest-tasks-${randomUUID()}`;
   const args = [
     "run",
     "--rm",
@@ -291,16 +432,24 @@ function listTasks(m: Manifest): BenchTask[] {
   ];
   args.push("--cpus", "2", "--memory", "4g");
   if (m.tasks.entrypoint) args.push("--entrypoint", m.tasks.entrypoint);
-  const r = spawnSync("docker", [...args, m.image, ...m.tasks.command], {
+  const r = spawnSync("docker", [...args, "--", image ?? m.image, ...m.tasks.command], {
     encoding: "utf8",
     timeout: 100_000,
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer: LISTING_LIMIT,
   });
   if (r.status !== 0) {
-    spawnSync("docker", ["rm", "-f", name], { timeout: 20_000 });
-    throw new Error(
-      `listing tasks failed${r.error ? " (timed out; pull the image first)" : ""}: ${(r.stderr || r.error?.message || "").trim().split("\n").pop()}`,
-    );
+    const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+    if ((r.error || r.signal) && code !== "ENOENT") removeInterruptedListing(name);
+    const reason =
+      code === "ETIMEDOUT"
+        ? "timed out. Check the local image and listing command"
+        : code === "ENOBUFS"
+          ? "output exceeds 64 MiB"
+          : (r.stderr || r.error?.message || r.signal || `exit ${r.status}`)
+              .trim()
+              .split("\n")
+              .pop();
+    throw new Error(`listing tasks failed: ${reason}`);
   }
   const line = r.stdout
     .trim()
@@ -309,22 +458,23 @@ function listTasks(m: Manifest): BenchTask[] {
     .find((l) => l.startsWith("["));
   if (!line) throw new Error("the task listing printed no JSON array");
   const idTemplate = m.tasks.id;
-  const tasks = (JSON.parse(line) as Record<string, unknown>[]).map((row) =>
-    BenchTask.parse({
-      id: render(idTemplate, row),
-      title: typeof row.title === "string" && row.title ? row.title : null,
-      supported: true,
-      reason: null,
-      tags: Object.fromEntries(
-        Object.entries(row.tags ?? row).filter(
-          (e): e is [string, string] => typeof e[1] === "string",
-        ),
+  const listed = (JSON.parse(line) as Record<string, unknown>[]).map((row) => ({
+    id: render(idTemplate, row),
+    title: typeof row.title === "string" && row.title ? row.title : null,
+    supported: true,
+    reason: null,
+    tags: Object.fromEntries(
+      Object.entries(row.tags ?? row).filter(
+        (e): e is [string, string] => typeof e[1] === "string",
       ),
-    }),
-  );
-  mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
-  if (owned(dirname(cache))?.isDirectory() && !lstatSync(cache, { throwIfNoEntry: false }))
-    writeFileSync(cache, JSON.stringify(tasks), { mode: 0o600, flag: "wx" });
+    ),
+  }));
+  const tasks = AdapterTasksResponse.shape.tasks.parse(listed);
+  try {
+    if (cache) publishTasks(cache.file, cache.target, tasks);
+  } catch {
+    // Caching is optional. A successful listing is still usable.
+  }
   return tasks;
 }
 
@@ -463,18 +613,30 @@ export function readResult(
 
 /** What `result.expect` templates see: the trial's task, seed, episode and options. */
 function resultContext(m: Manifest, trial: TrialRequest["trial"]): Record<string, unknown> {
+  let task: BenchTask | undefined;
   return {
-    task: listTasks(m).find((t) => t.id === trial.task),
+    get task() {
+      task ??= listTasks(m).find((t) => t.id === trial.task);
+      return task;
+    },
     seed: legacySeed(trial),
     episode: episodeOf(m, legacySeed(trial)),
     option: trial.options,
   };
 }
 
+// A listing and its metadata must describe the same manifest, even if the file changes meanwhile.
+const listed = new WeakMap<BenchTask[], Manifest>();
+
 export const manifestAdapter: AdapterHandlers = {
-  tasks: (req) => listTasks(loadManifest(req.benchmark).m),
-  info: (req, _tasks) => {
+  tasks: (req) => {
     const { m } = loadManifest(req.benchmark);
+    const tasks = listTasks(m);
+    listed.set(tasks, m);
+    return tasks;
+  },
+  info: (req, tasks) => {
+    const m = listed.get(tasks) ?? loadManifest(req.benchmark).m;
     return {
       metrics: m.metrics,
       capabilities: capabilities(m),

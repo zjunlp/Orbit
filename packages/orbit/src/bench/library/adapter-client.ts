@@ -4,6 +4,7 @@
 
 import { spawn } from "node:child_process";
 import type { z } from "zod";
+import type { OrbitPaths } from "../../config/paths.ts";
 import {
   ADAPTER_PROTOCOL,
   type AdapterOp,
@@ -25,6 +26,7 @@ export class AdapterError extends Error {}
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
 /** Variables an adapter process sees; secrets in the daemon environment are not passed on. */
 const ADAPTER_ENV = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR"];
+type AdapterStorage = Pick<OrbitPaths, "data" | "openedData">;
 
 export const isBuiltin = (adapter: string) =>
   (BUILTIN_ADAPTERS as readonly string[]).includes(adapter);
@@ -44,9 +46,17 @@ export function callAdapter(
   cwd: string,
   req: AdapterRequest,
   timeoutMs: number,
+  cache?: AdapterStorage,
 ): Promise<unknown> {
-  const env: NodeJS.ProcessEnv = { ORBIT_ADAPTER_PROTOCOL: String(ADAPTER_PROTOCOL) };
+  const env: NodeJS.ProcessEnv = {
+    ORBIT_ADAPTER_PROTOCOL: String(ADAPTER_PROTOCOL),
+    PYTHONDONTWRITEBYTECODE: "1",
+  };
   for (const k of ADAPTER_ENV) if (process.env[k] !== undefined) env[k] = process.env[k];
+  if (cache?.openedData) {
+    env.ORBIT_MANIFEST_DATA = cache.data;
+    env.ORBIT_MANIFEST_DATA_ID = cache.openedData.data;
+  }
   return new Promise((resolve, reject) => {
     const fail = (msg: string) => reject(new AdapterError(`adapter ${req.op}: ${msg}`));
     const child = spawn(argv[0] as string, [...argv.slice(1), req.op], {
@@ -133,11 +143,18 @@ export class AdapterClient {
   private readonly argv: string[];
   private readonly b: Benchmark;
   private readonly timeoutMs: number;
+  private readonly cache?: AdapterStorage;
 
-  constructor(b: Benchmark, self: string[] | undefined, timeoutMs = 120_000) {
+  constructor(
+    b: Benchmark,
+    self: string[] | undefined,
+    timeoutMs = 120_000,
+    paths?: AdapterStorage,
+  ) {
     this.argv = adapterArgv(b, self);
     this.b = b;
     this.timeoutMs = timeoutMs;
+    if (b.adapter === "manifest") this.cache = paths;
   }
 
   private call(op: AdapterOp, rest: Partial<AdapterRequest> = {}): Promise<unknown> {
@@ -147,6 +164,7 @@ export class AdapterClient {
       path,
       { protocol: ADAPTER_PROTOCOL, op, benchmark: { name, path, config }, ...rest },
       this.timeoutMs,
+      this.cache,
     );
   }
 

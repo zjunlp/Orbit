@@ -2,6 +2,7 @@
 // `RemotePlacement` (heartbeats, code transfer, mirroring) and is injected at startup, so `runs`
 // does not depend on `cluster`.
 import {
+  type AdmissionRun,
   type Lease,
   leaseRequest,
   type NodeProfile,
@@ -140,7 +141,7 @@ export function remoteBlocker(spec: RunSpec, node: RemoteNode): string | null {
 export { holdsDocker } from "./reservation.ts";
 
 // Only a local verifier certified at submission can release the inference requirement.
-export const holdsInference = (run: Run): boolean =>
+export const holdsInference = (run: AdmissionRun): boolean =>
   holdsDocker(run.spec) &&
   !(run.inferenceFree === true && run.spec.backend === "docker" && !run.remote && !run.origin);
 
@@ -208,34 +209,33 @@ export function startBlocker(resources: NodeResources, spec: RunSpec, run?: Run)
   );
 }
 
-/** Temporary worker startup limits, including dispatches not in its last lease report. */
-export function remoteStartBlocker(node: RemoteNode, mirrors: Run[]): string | null {
+type Mirror = Pick<Run, "id" | "node" | "state" | "lease">;
+
+/** Check worker startup limits and include leases not yet in the heartbeat when allocating. */
+export function remoteAdmission(
+  node: RemoteNode,
+  mirrors: Mirror[],
+): string | { resources: NodeResources; leases: Lease[] } {
   if (!node.online) return "offline";
   const resources = node.resources;
   if (!resources) return "not reachable yet";
-  const reported = new Set(node.leases.map((lease) => lease.runId));
-  const pending = mirrors.filter(
-    (run) => run.node === node.name && run.lease?.state === "active" && !reported.has(run.id),
-  );
-  const starting = pending.filter((run) => run.state === "starting").length;
+  const extra: Lease[] = [];
+  let starting = 0;
+  if (mirrors.length) {
+    const reported = new Set(node.leases.map((lease) => lease.runId));
+    for (const run of mirrors) {
+      if (run.node !== node.name || run.lease?.state !== "active" || reported.has(run.id)) continue;
+      extra.push(run.lease);
+      if (run.state === "starting") starting++;
+    }
+  }
   // Only Docker Runs can be placed remotely. Startup ends before the Docker slot is released.
-  return (
+  const reason =
     hostProtection(resources, (resources.admission?.starting ?? 0) + starting) ??
-    dockerBlocker(resources, pending.length) ??
-    inferenceBlocker(resources, pending.length)
-  );
-}
-
-/**
- * Leases on `node` for allocation: what it reports, plus the predicted leases of runs placed there
- * that it has not reported yet (just dispatched, or queued on the worker).
- */
-export function nodeLeases(node: RemoteNode, mirrors: Run[]): Lease[] {
-  const seen = new Set(node.leases.map((l) => l.runId));
-  const extra = mirrors
-    .filter((r) => r.node === node.name && r.lease?.state === "active" && !seen.has(r.id))
-    .map((r) => r.lease as Lease);
-  return [...node.leases, ...extra];
+    resources.admission?.reason ??
+    dockerBlocker(resources, extra.length) ??
+    inferenceBlocker(resources, extra.length);
+  return reason || { resources, leases: extra.length ? [...node.leases, ...extra] : node.leases };
 }
 
 /** A request that fits now must also fit around a higher-ranked run's protected capacity. */

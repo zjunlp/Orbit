@@ -1,7 +1,7 @@
 import type { RunSpec } from "../contracts/index.ts";
 
 /** Docker and compose-backed process Runs share one local concurrency limit. */
-export const holdsDocker = (spec: RunSpec) =>
+export const holdsDocker = (spec: Pick<RunSpec, "backend" | "composeProjects">) =>
   spec.backend === "docker" || spec.composeProjects !== undefined;
 
 /** Local admission only. Keep the submitted spec intact for execution and validation. */

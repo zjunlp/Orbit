@@ -1,24 +1,25 @@
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { join } from "node:path";
 import type { RunDirs } from "../../config/paths.ts";
 import type { Run } from "../../contracts/index.ts";
 import { nowIso } from "../../lib/ids.ts";
 import { verifyInputs } from "../../lib/input-pins.ts";
 import { pathDigest } from "../../lib/path-digest.ts";
 import {
+  appendRunLog,
   type Control,
   containerName,
-  envFile,
-  GENERIC_DIRS,
   mainGpus,
   passEnv,
+  safeReason,
+  saveContainerStart,
+  trackCreation,
   usesRunNetworks,
 } from "../control.ts";
 import * as docker from "../docker.ts";
 import type { ExecutionHost } from "../host.ts";
-import { containerPath, LABEL_HOME, LABEL_RUN } from "../layout.ts";
+import { containerPath, LABEL_ATTEMPT, LABEL_HOME, LABEL_PARENT, LABEL_RUN } from "../layout.ts";
 import {
   AGENT_SETUP_BUDGET,
   AGENT_SETUP_DONE,
@@ -27,9 +28,12 @@ import {
   agentSetupBudgetSec,
   withAgentSetup,
 } from "./agent-setup.ts";
+import { ensureImage } from "./images.ts";
 import {
+  checkPreparing,
   checkWatching,
   keepsContainer,
+  PreparationCancelled,
   runCommand,
   stopMain,
   WatchStopped,
@@ -47,10 +51,9 @@ export function recordContainerTimes(
   status: docker.ContainerStatus,
   recovered: boolean,
 ): void {
-  const previous = recovered ? new Set(ctx.store.events(id).map((e) => e.kind)) : undefined;
   const record = (kind: string, message: string, value: string | undefined) => {
     const ms = Date.parse(value ?? "");
-    if (ms > 0 && !previous?.has(kind))
+    if (ms > 0 && (!recovered || !ctx.store.eventsPage(id, { kind, limit: 1 }).length))
       ctx.store.addEvent(id, kind, message, new Date(ms).toISOString());
   };
   record("container_created", "Docker container created", status.createdAt);
@@ -79,41 +82,39 @@ export function changedMounts(run: Run): string[] {
   return inspectMounts(run).changed;
 }
 
-export async function launch(ctx: Context, id: string): Promise<void> {
-  const ctl: Control = {};
-  ctx.active.set(id, ctl);
-  let run = ctx.mustGet(id);
-  const dirs = ctx.dirs(id);
-  const secrets = envFile(ctx, id);
+export async function launch(ctx: Context, initial: Run, ctl: Control): Promise<void> {
+  const { id } = initial;
+  let run = initial;
   try {
-    const image = await ensureImage(ctx, run, dirs);
-    const imageId = await docker.imageId(image);
+    checkPreparing(ctx, ctl);
+    const dirs = ctx.dirs(id);
+    const { image, imageId } = await ensureImage(ctx, run, dirs, ctl).finally(() =>
+      checkPreparing(ctx, ctl),
+    );
     ctx.store.addEvent(id, "image_ready", "execution image prepared");
     run = ctx.mustGet(id);
     await verifyInputs(run.spec.inputPins);
-    if (ctl.cancel)
-      return void (await ctx.finalize(run, "cancelled", null, "cancelled before start"));
-    const spec = containerSpec(ctx, run, dirs, image);
+    checkPreparing(ctx, ctl);
+    const spec = containerSpec(ctx, run, dirs, imageId);
     ctx.store.addEvent(id, "mounts_ready", "inputs checked and main mount specifications prepared");
     if (run.spec.checkpoint) {
-      const volumes = (await docker.imageVolumes(image)).filter(
+      const volumes = (await docker.imageVolumes(imageId)).filter(
         (p) => !spec.mounts.some((m) => m.target === p),
       );
+      checkPreparing(ctx, ctl);
       if (volumes.length)
         throw new Error(`checkpoints do not support image volumes: ${volumes.join(", ")}`);
     }
     if (keepsContainer(run.spec)) writePhaseScript(join(dirs.orbit, "phases"));
     if (usesRunNetworks(run.spec)) {
       // Before the run's container: a failure here is the environment's, not the method's.
-      ctx.store.addEvent(id, "network_start", "preparing networks, volumes and services");
-      await startServices(ctx, id, dirs, ctl);
-      if (ctl.cancel)
-        return void (await ctx.finalize(
-          ctx.mustGet(id),
-          "cancelled",
-          null,
-          "cancelled before start",
-        ));
+      const attempt = ctx.store.addEvent(
+        id,
+        "network_start",
+        "preparing networks, volumes and services",
+      );
+      await startServices(ctx, id, dirs, ctl, attempt.seq);
+      checkPreparing(ctx, ctl);
       run = ctx.mustGet(id);
       spec.networks = networkNames(ctx, run)
         .filter((n) => run.spec.runNetworks.includes(n.short))
@@ -124,8 +125,10 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     if (run.spec.auth) {
       ctx.store.addEvent(id, "agent_prepare", "preparing Agent on host");
       const h = await ctx.prepareAgent(run, dirs);
+      checkPreparing(ctx, ctl);
       if (h.pathDirs.length) {
-        const imagePath = h.env.PATH ?? run.spec.env.PATH ?? (await docker.imagePath(image));
+        const imagePath = h.env.PATH ?? run.spec.env.PATH ?? (await docker.imagePath(imageId));
+        checkPreparing(ctx, ctl);
         h.env.PATH = containerPath(h.pathDirs, imagePath);
       }
       if (h.setup) {
@@ -144,14 +147,27 @@ export async function launch(ctx: Context, id: string): Promise<void> {
       Object.assign(secretEnv, h.secretEnv);
       ctx.store.addEvent(id, "agent_ready", "host Agent preparation complete");
     }
-    if (Object.keys(secretEnv).length > 0) {
-      docker.writeEnvFile(secrets, secretEnv);
-      spec.envFile = secrets;
-    }
-    ctx.store.addEvent(id, "container_start", "creating and starting the Docker container");
-    const containerId = await docker
-      .startContainer(spec)
-      .finally(() => rmSync(secrets, { force: true }));
+    checkPreparing(ctx, ctl);
+    const attempt = ctx.store.addEvent(
+      id,
+      "container_start",
+      "creating and starting the Docker container",
+    );
+    spec.labels[LABEL_ATTEMPT] = String(attempt.seq);
+    const containerId = await trackCreation(
+      ctl,
+      docker.withContainerEnv(ctx.paths, id, "main", secretEnv, (file) =>
+        docker.startContainer(file ? { ...spec, envFile: file } : spec, (created) => {
+          checkWatching(ctx);
+          const current = ctx.mustGet(id);
+          current.image = image;
+          current.imageId = imageId;
+          current.containerId = created;
+          ctx.save(current);
+          checkPreparing(ctx, ctl);
+        }),
+      ),
+    );
     checkWatching(ctx);
     run = ctx.mustGet(id);
     run.image = image;
@@ -159,7 +175,14 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     run.containerId = containerId;
     run.state = "running";
     run.startedAt = nowIso();
-    ctx.save(run, "started", `container ${containerId.slice(0, 12)}`);
+    await saveContainerStart(
+      ctx,
+      run,
+      containerId,
+      "started",
+      `container ${containerId.slice(0, 12)}`,
+    );
+    checkWatching(ctx);
     if (ctl.cancel)
       void (keepsContainer(run.spec)
         ? stopMain(ctx, containerId)
@@ -173,89 +196,23 @@ export async function launch(ctx: Context, id: string): Promise<void> {
     if (want !== got) {
       // Stop it, then collect logs and outputs as for any failure before the container goes.
       ctl.fail = `GPU mapping mismatch: leased [${want}] but container has [${got}]`;
-      appendFileSync(dirs.log, `[orbit] ${ctl.fail}\n`);
+      appendRunLog(ctx, id, `[orbit] ${ctl.fail}\n`);
       void docker.stopContainer(containerId);
     } else ctx.armTimeout(run);
     await watch(ctx, id, containerId, false);
   } catch (e) {
-    if (e instanceof WatchStopped) return;
+    if (ctx.stopped || e instanceof WatchStopped) return;
+    const current = ctx.mustGet(id);
+    if (e instanceof PreparationCancelled)
+      return void (await ctx.finalize(current, "cancelled", null, e.message));
     const msg = (e as Error).message;
-    appendFileSync(dirs.log, `\n[orbit] ${ctx.redactor(run).apply(msg)}\n`);
-    await ctx.finalize(ctx.mustGet(id), "failed", null, msg);
+    appendRunLog(ctx, id, `\n[orbit] ${safeReason(ctx, run, msg)}\n`);
+    if (current.state === "starting" && current.stopRequested === "cancel")
+      await ctx.finalize(current, "cancelled", null, "cancelled during startup");
+    else await ctx.finalize(current, "failed", null, msg);
   } finally {
     ctx.active.delete(id);
   }
-}
-
-export async function ensureImage(ctx: Context, run: Run, dirs: RunDirs): Promise<string> {
-  const image = run.spec.image;
-  if (image) {
-    // Pulled here, without the time limit of `docker run`, with progress in the run log.
-    if (await docker.imageExists(image)) return image;
-    ctx.save(run, "pull", `pulling ${image}`);
-    const code = await docker.pullImage(image, dirs.log, docker.imageDeadlineMs());
-    if (code === docker.IMAGE_TIMEOUT)
-      throw new Error(
-        `docker pull ${image} made no progress within ${docker.imageDeadlineMs() / 60_000} min and was stopped (ORBIT_IMAGE_DEADLINE_MIN)`,
-      );
-    if (code !== 0) throw new Error(`docker pull ${image} failed with exit code ${code}`);
-    return image;
-  }
-  const df = buildFile(ctx, run, dirs);
-  if (df !== run.spec.dockerfile)
-    ctx.store.addEvent(
-      run.id,
-      "image",
-      `building from the code snapshot (${relative(dirs.workspace, df)})`,
-    );
-  const dir = basename(dirname(df));
-  const name = run.spec.project
-    ? basename(run.spec.project)
-    : GENERIC_DIRS.has(dir)
-      ? `${basename(dirname(dirname(df)))}-${dir}`
-      : dir;
-  const tag = bundleTag(ctx, df, name) ?? docker.dockerfileTag(df, dirname(df), name);
-  if (await docker.imageExists(tag)) {
-    ctx.store.addEvent(run.id, "image", `reusing ${tag}`);
-    return tag;
-  }
-  ctx.save(run, "build", `building ${tag}`);
-  appendFileSync(dirs.log, `[orbit] docker build -f ${df} -t ${tag}\n`);
-  const code = await docker.buildImage(df, dirname(df), tag, dirs.log, {
-    hostNetwork: run.spec.hostNetwork,
-    timeoutMs: docker.imageDeadlineMs(),
-  });
-  if (code === docker.IMAGE_TIMEOUT)
-    throw new Error(
-      `docker build made no progress within ${docker.imageDeadlineMs() / 60_000} min and was stopped (ORBIT_IMAGE_DEADLINE_MIN)`,
-    );
-  if (code !== 0) throw new Error(`docker build failed with exit code ${code}`);
-  appendFileSync(dirs.log, "[orbit] build done\n");
-  return tag;
-}
-
-export function buildFile(_ctx: Context, run: Run, dirs: RunDirs): string {
-  const df = run.spec.dockerfile as string;
-  if (!run.code) return df;
-  // The repository root is a real path; the Dockerfile may have been given through a symlink.
-  const rel = relative(run.code.repo, realOr(df));
-  if (rel.startsWith("..") || isAbsolute(rel)) return df;
-  const inSnapshot = join(dirs.workspace, rel);
-  return existsSync(inSnapshot) ? inSnapshot : df;
-}
-
-export function bundleTag(ctx: Context, df: string, name: string): string | null {
-  const rel = df.startsWith(`${ctx.paths.bundles}/`)
-    ? df.slice(ctx.paths.bundles.length + 1)
-    : null;
-  if (!rel) return null;
-  const hash = createHash("sha256").update(rel).digest("hex").slice(0, 12);
-  const repo =
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^[^a-z0-9]+/, "") || "run";
-  return `orbit-local/${repo}:b${hash}`;
 }
 
 export function containerSpec(
@@ -311,7 +268,7 @@ export function containerSpec(
     image,
     command: runCommand(s),
     ...(s.entrypoint ? { entrypoint: s.entrypoint } : {}),
-    labels: { [LABEL_RUN]: run.id, [LABEL_HOME]: ctx.homeLabel },
+    labels: { [LABEL_RUN]: run.id, [LABEL_HOME]: ctx.homeLabel, [LABEL_PARENT]: "" },
     gpuIds: mainGpus(run),
     devices: run.lease?.roles.find((r) => r.role === "main")?.devices.flatMap((d) => d.paths) ?? [],
     gpuMode: ctx.gpuMode,
@@ -327,11 +284,3 @@ export function containerSpec(
     ...(s.shmGB ? { shmGB: s.shmGB } : {}),
   };
 }
-
-export const realOr = (p: string) => {
-  try {
-    return realpathSync(p);
-  } catch {
-    return p;
-  }
-};

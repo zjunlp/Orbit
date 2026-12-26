@@ -21,7 +21,15 @@ const bin = join(home, "bin");
 mkdirSync(bin);
 writeFileSync(
   join(bin, "docker"),
-  `#!/bin/sh\ncase "$1" in ps|rm) exit 0;; inspect) echo "Error: No such object: $3" >&2; exit 1;; esac\necho "fake docker: refused $1" >&2\nexit 1\n`,
+  `#!/bin/sh
+case "$1:$2" in
+  ps:*|rm:*) exit 0 ;;
+  image:inspect) echo "Error: No such image: $5" >&2; exit 1 ;;
+  inspect:*) echo "Error: No such object: $3" >&2; exit 1 ;;
+esac
+echo "fake docker: refused $1" >&2
+exit 1
+`,
 );
 chmodSync(join(bin, "docker"), 0o755);
 process.env.PATH = `${bin}:${process.env.PATH}`;
@@ -127,7 +135,7 @@ describe("multi-node", () => {
       if (!address || typeof address === "string") throw new Error("fixture listener unavailable");
       legacyUrl = `http://127.0.0.1:${address.port}`;
       await expect(client.nodeAdd("legacy")).rejects.toThrow(
-        /cluster protocol 2, this node 3; upgrade Orbit on both/,
+        `cluster protocol ${protocol}, this node ${CLUSTER_PROTOCOL}; upgrade Orbit on both`,
       );
       expect((await client.ledger()).nodes).toHaveLength(0);
       protocol = CLUSTER_PROTOCOL;

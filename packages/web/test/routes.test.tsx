@@ -112,6 +112,7 @@ describe("review file views", () => {
         review={{ files, items: [], details: {} } as never}
         indexes={[0, 1]}
         selected={1}
+        missingRun={(phase) => `Loading ${phase} run`}
         solve={undefined}
         verify={undefined}
       />,
@@ -119,6 +120,6 @@ describe("review file views", () => {
     expect(html).toContain('href="?tab=evidence&amp;file=0"');
     expect(html).toMatch(/class="on"[^>]*>Scorer log/);
     expect(html).toContain("verify · text");
-    expect(html).toContain("No verify run");
+    expect(html).toContain("Loading verify run");
   });
 });

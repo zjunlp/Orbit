@@ -7,6 +7,7 @@ import { readDaemonInfo } from "../src/config/daemon-info.ts";
 import { ensureHome, orbitPaths, privateStateCheck } from "../src/config/paths.ts";
 import { LogChunk, Run } from "../src/contracts/index.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
+import { httpErrorReporter } from "../src/lib/errors.ts";
 import { Store } from "../src/store/index.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orbit-test-"));
@@ -57,6 +58,58 @@ afterAll(async () => {
 });
 
 describe("daemon", () => {
+  it("returns every polling failure but logs the repeated stack only once", async () => {
+    const fail = vi.spyOn(daemon.runs, "recordDirs").mockImplementation(() => {
+      throw new Error("fixture metrics unavailable");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const metrics = () =>
+      fetch(`${daemon.url}/api/v1/runs/fixture/metrics`, {
+        headers: { authorization: `Bearer ${daemon.token}` },
+      });
+    try {
+      for (let i = 0; i < 5; i++) {
+        const res = await metrics();
+        expect(res.status).toBe(500);
+        expect(await res.json()).toEqual({ error: "fixture metrics unavailable" });
+      }
+      expect(
+        log.mock.calls.filter(([label]) => String(label).startsWith("orbit HTTP")),
+      ).toHaveLength(1);
+    } finally {
+      fail.mockRestore();
+      log.mockRestore();
+    }
+    expect((await metrics()).status).toBe(200);
+  });
+
+  it("bounds distinct diagnostics per server and reports the omitted count", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const report = httpErrorReporter("fixture");
+      const independent = httpErrorReporter("worker");
+      for (let i = 0; i < 70; i++) report(new Error(`read ${i}`));
+      expect(log).toHaveBeenCalledTimes(64);
+      independent(new Error("read 0"));
+      expect(log).toHaveBeenCalledTimes(65);
+      clock.mockReturnValue(61_000);
+      const failure = new Error("read 0");
+      report(failure);
+      expect(log).toHaveBeenLastCalledWith("fixture (6 earlier errors omitted):", failure);
+      report(new Error("read 0"));
+      expect(log).toHaveBeenCalledTimes(66);
+      report(new Error("different failure"));
+      expect(log).toHaveBeenLastCalledWith(
+        "fixture (1 earlier errors omitted):",
+        expect.any(Error),
+      );
+    } finally {
+      log.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("publishes its endpoint with a private token file", () => {
     expect(readDaemonInfo(paths)?.url).toBe(daemon.url);
     expect(statSync(paths.daemonFile).mode & 0o777).toBe(0o600);
@@ -98,6 +151,104 @@ describe("daemon", () => {
     expect(client).not.toBeNull();
     expect(await (await client?.file("fixture", "a b.txt"))?.text()).toBe("fixture output");
     await expect(client?.file("fixture", "missing")).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("pages a Run by position, follows its sparse cursor and keeps older snapshots readable", async () => {
+    const client = await tryConnect(paths);
+    if (!client) throw new Error("Expected a local daemon");
+    const store = new Store(paths.db);
+    try {
+      const id = "fixture";
+      const after = (await client.events(id)).at(-1)?.seq ?? 0;
+      const events = store.tx(() =>
+        ["queued", "resource_sample", "note", "running", "resource_sample", "succeeded"].map(
+          (kind, index) => {
+            store.addEvent("other", "note", "another Run");
+            return store.addEvent(id, kind, JSON.stringify({ index }));
+          },
+        ),
+      );
+      const through = events.at(-1)?.seq;
+      expect(await client.events(id, after)).toEqual(events);
+      const first = await client.eventPage(id, { after, limit: 2, view: "review" });
+      expect(first).toEqual({
+        events: events.slice(0, 2),
+        next: events[1]?.seq,
+        through,
+        review: { total: 6, samples: 2, stepCount: 3, steps: [events[3], events[5]] },
+      });
+      const added = store.addEvent(id, "resource_sample", "{}");
+      expect(await client.eventPage(id, { after, offset: 4, through, limit: 3 })).toEqual({
+        events: events.slice(4),
+        next: null,
+        through,
+      });
+      expect(await client.eventPage(id, { after, through, limit: 2, view: "samples" })).toEqual({
+        events: [events[1], events[4]],
+        next: null,
+        through,
+      });
+      expect(await client.eventPage(id, { after: through, limit: 50, view: "review" })).toEqual({
+        events: [added],
+        next: null,
+        through: added.seq,
+        review: { total: 1, samples: 1, stepCount: 0, steps: [] },
+      });
+      expect(await client.eventPage(id, { after: added.seq, limit: 50, view: "review" })).toEqual({
+        events: [],
+        next: null,
+        through: added.seq,
+        review: { total: 0, samples: 0, stepCount: 0, steps: [] },
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("rejects malformed event pages without silently loading the whole history", async () => {
+    for (const query of [
+      "limit=",
+      "limit=0",
+      "limit=1001",
+      "limit=1&offset=-1",
+      "limit=1&after=9&through=8",
+      "offset=4",
+      "view=review",
+      "limit=1&view=unknown",
+    ]) {
+      const res = await fetch(`${daemon.url}/api/v1/runs/fixture/events?${query}`, {
+        headers: { authorization: `Bearer ${daemon.token}` },
+      });
+      expect(res.status, query).toBe(400);
+      await res.body?.cancel();
+    }
+  });
+
+  it("sends attachment metadata only for successful log and artifact downloads", async () => {
+    const download = (path: string, method = "GET") =>
+      fetch(`${daemon.url}/api/v1/runs/fixture/${path}?download=1`, {
+        method,
+        headers: { authorization: `Bearer ${daemon.token}` },
+      });
+    const log = "one\n来自评测的日志\n";
+    writeFileSync(daemon.runs.dirs("fixture").log, log);
+    for (const [path, text] of [
+      ["files/a%20b.txt", "fixture output"],
+      ["log.txt", log],
+    ] as const) {
+      for (const method of ["HEAD", "GET"]) {
+        const response = await download(path, method);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-disposition")).toMatch(/^attachment/);
+        expect(response.headers.get("content-length")).toBe(String(Buffer.byteLength(text)));
+        expect(await response.text()).toBe(method === "HEAD" ? "" : text);
+      }
+    }
+    const missing = await download("files/missing.txt");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.has("content-disposition")).toBe(false);
+    expect(missing.headers.get("content-type")).toContain("application/json");
+    expect(await missing.json()).toMatchObject({ error: "not found" });
   });
 
   it.each(["-1", "1.5", "1e21", "9007199254740992", "NaN", "Infinity", "abc"])(

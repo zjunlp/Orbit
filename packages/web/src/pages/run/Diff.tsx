@@ -1,10 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
-import { IconChevron, IconChevronDown, IconFile, IconGit } from "../../components/icons.tsx";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { IconGit } from "../../components/icons.tsx";
 import { CopyButton, Empty, Loading } from "../../components/ui.tsx";
 import { api, type Run } from "../../lib/api.ts";
-import { type DiffFile, type DiffLine, parseDiff, splitRows } from "../../lib/diff.ts";
+import {
+  type DiffFile,
+  type DiffLine,
+  diffLineLimit,
+  diffPage,
+  diffPageSize,
+  parseDiff,
+} from "../../lib/diff.ts";
 import { safeDecode, setHash, useLocation } from "../../lib/router.ts";
 import { useAsync, usePreference } from "../../lib/use.ts";
+import "./diff.css";
 
 const pathOf = (f: DiffFile) => (f.status === "deleted" ? f.oldPath : f.newPath);
 const STATUS: Record<DiffFile["status"], [string, string]> = {
@@ -13,233 +21,392 @@ const STATUS: Record<DiffFile["status"], [string, string]> = {
   modified: ["M", "var(--st-cancelled)"],
   renamed: ["R", "var(--st-starting)"],
 };
+const filePageSize = 50;
 
 export function DiffTab({ run }: { run: Run }) {
-  const diff = useAsync(() => api.diff(run.id), [run.id]);
-  const files = useMemo(() => parseDiff(diff.data?.patch ?? ""), [diff.data]);
-  const [mode, setMode] = usePreference("orbit.diff", "unified", ["unified", "split"]);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const loc = useLocation();
-  const target = safeDecode(loc.hash);
   const c = run.code;
-
-  useEffect(() => {
-    if (!target || !files.length) return;
-    document.getElementById(`diff-${target}`)?.scrollIntoView({ block: "start" });
-  }, [target, files.length]);
+  const diff = useAsync(
+    async (signal) => {
+      const data = await api.diff(run.id, signal);
+      if (typeof data?.patch !== "string") throw new Error("The daemon returned an invalid diff.");
+      return data;
+    },
+    [run.id],
+    {
+      enabled: !!c,
+      resetKey: run.id,
+    },
+  );
+  const patch = diff.data?.patch ?? "";
+  const { files, marker } = useMemo(
+    () => ({ files: parseDiff(patch), marker: /(?:^|\n)# orbit: diff incomplete:/.test(patch) }),
+    [patch],
+  );
+  const [mode, setMode] = usePreference("orbit.diff", "unified", ["unified", "split"]);
 
   if (!c)
     return (
       <Empty title="No code snapshot" icon={<IconGit size={30} />}>
-        This run was submitted without a project (<code>--no-project</code> or not in a git
-        repository).
+        {run.spec.project ? (
+          <>
+            The Run used <code>{run.spec.project}</code> without saving a project snapshot.
+          </>
+        ) : (
+          "This Run was submitted without a project."
+        )}
       </Empty>
     );
   if (diff.loading && !diff.data) return <Loading what="Loading diff" />;
 
+  const incomplete = diff.data?.truncated || marker || files.some((f) => f.incomplete);
+  const longLines = files.some((f) => f.longLines);
+  const clean = !diff.error && !incomplete && !patch && !c.dirty && !c.changedFiles.length;
   const adds = files.reduce((a, f) => a + f.additions, 0);
   const dels = files.reduce((a, f) => a + f.deletions, 0);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+    <section className="code-diff" aria-label="Code snapshot">
       <div className="toolbar">
         <IconGit size={14} />
         <span className="mono">
           {c.branch ?? "detached"} @ {c.commit?.slice(0, 12) ?? "no commits"}
         </span>
         {c.commit && <CopyButton text={c.commit} title="Copy commit" />}
-        <span className="faint">
-          {files.length ? (
-            <>
-              + uncommitted: {files.length} files <span className="adds">+{adds}</span>{" "}
-              <span className="dels">−{dels}</span>
-            </>
-          ) : (
-            "working tree was clean"
-          )}
-        </span>
-        <div className="spacer" />
-        {diff.data?.truncated && <span className="chip warn">diff truncated</span>}
-        <div className="seg">
-          {(["unified", "split"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={mode === m ? "on" : ""}
-              onClick={() => setMode(m)}
-            >
-              {m === "unified" ? "Unified" : "Split"}
-            </button>
-          ))}
-        </div>
+        {files.length > 0 ? (
+          <span className="faint">
+            {incomplete ? "In preview" : "Uncommitted"}: {files.length}{" "}
+            {files.length === 1 ? "file" : "files"} <Counts additions={adds} deletions={dels} />
+          </span>
+        ) : (
+          clean && <span className="faint">working tree was clean</span>
+        )}
+        {files.length > 0 && (
+          <>
+            <div className="spacer" />
+            <div className="seg">
+              {(["unified", "split"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={mode === m}
+                  className={mode === m ? "on" : ""}
+                  onClick={() => setMode(m)}
+                >
+                  {m === "unified" ? "Unified" : "Split"}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
       {Boolean(c.skippedSubmodules?.length) && (
         <div className="warnbox">
           Submodule contents are not snapshotted: {c.skippedSubmodules.join(", ")}
         </div>
       )}
-      {!files.length ? (
-        <Empty title="No uncommitted changes">
-          {c.skippedSubmodules?.length
-            ? "The snapshot is based on commit "
-            : "The container ran exactly commit "}
-          <code>{c.commit?.slice(0, 12)}</code> of <code>{c.repo}</code>.
-        </Empty>
-      ) : (
-        <div className="split-pane">
-          <div className="sidetree">
-            {files.map((f) => {
-              const p = pathOf(f);
-              const [s, col] = STATUS[f.status];
-              return (
-                <div
-                  key={p}
-                  className={`f${p === target ? " on" : ""}`}
-                  onClick={() => setHash(encodeURIComponent(p))}
-                  title={p}
-                >
-                  <span className="mono" style={{ color: col, fontWeight: 600, width: 12 }}>
-                    {s}
-                  </span>
-                  <span className="grow ellipsis" style={{ direction: "rtl", textAlign: "left" }}>
-                    {p}
-                  </span>
-                  <span className="mono" style={{ fontSize: 11 }}>
-                    <span className="adds">+{f.additions}</span>{" "}
-                    <span className="dels">−{f.deletions}</span>
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-          <div className="scroll" style={{ padding: 14 }}>
-            {files.map((f) => {
-              const p = pathOf(f);
-              const closed = collapsed.has(p);
-              return (
-                <div key={p} id={`diff-${p}`} className="diff-file" style={{ scrollMarginTop: 8 }}>
-                  <header
-                    onClick={() =>
-                      setCollapsed((s) => {
-                        const n = new Set(s);
-                        if (n.has(p)) n.delete(p);
-                        else n.add(p);
-                        return n;
-                      })
-                    }
-                  >
-                    {closed ? <IconChevron size={14} /> : <IconChevronDown size={14} />}
-                    <IconFile size={13} />
-                    <span className="mono">
-                      {f.status === "renamed" ? `${f.oldPath} → ${f.newPath}` : p}
-                    </span>
-                    <span className="chip" style={{ height: 18, color: STATUS[f.status][1] }}>
-                      {f.status}
-                    </span>
-                    <div className="spacer" />
-                    <span className="mono" style={{ fontSize: 12 }}>
-                      <span className="adds">+{f.additions}</span>{" "}
-                      <span className="dels">−{f.deletions}</span>
-                    </span>
-                  </header>
-                  {!closed &&
-                    (f.binary ? (
-                      <div className="card-b faint">Binary file</div>
-                    ) : f.hunks.length === 0 ? (
-                      <div className="card-b faint">No textual changes (mode or empty file)</div>
-                    ) : (
-                      <table className="diff-table">
-                        {mode === "split" ? (
-                          <colgroup>
-                            <col style={{ width: 52 }} />
-                            <col />
-                            <col style={{ width: 52 }} />
-                            <col />
-                          </colgroup>
-                        ) : (
-                          <colgroup>
-                            <col style={{ width: 52 }} />
-                            <col style={{ width: 52 }} />
-                            <col style={{ width: 22 }} />
-                            <col />
-                          </colgroup>
-                        )}
-                        <tbody>
-                          {f.hunks.map((h, hi) => (
-                            <HunkRows
-                              key={String(hi)}
-                              header={h.header}
-                              lines={h.lines}
-                              mode={mode}
-                            />
-                          ))}
-                        </tbody>
-                      </table>
-                    ))}
-                </div>
-              );
-            })}
-          </div>
+      {(incomplete || longLines) && (
+        <div className="warnbox" role="alert">
+          {incomplete && "Incomplete diff. Files or lines may be missing. "}
+          {longLines && `Long lines are limited to ${diffLineLimit} characters. `}
+          Check <code>runs/{run.id}/code.diff</code> in the daemon’s data directory.
         </div>
       )}
-    </div>
+      {clean ? (
+        <Empty title="No uncommitted changes">
+          <span>
+            Snapshot of <code>{c.repo}</code>
+            {c.commit && (
+              <>
+                {" "}
+                at <code>{c.commit.slice(0, 12)}</code>
+              </>
+            )}
+            .
+          </span>
+        </Empty>
+      ) : !files.length ? (
+        <Empty title={diff.error ? "Could not load diff" : "No diff available"}>
+          <span role="alert">
+            {diff.error ??
+              (incomplete
+                ? "No files could be previewed."
+                : patch
+                  ? "The saved patch could not be read."
+                  : "The snapshot records changes, but no patch was returned.")}
+          </span>
+          <button type="button" className="btn sm" disabled={diff.loading} onClick={diff.reload}>
+            Retry diff
+          </button>
+        </Empty>
+      ) : (
+        <Patch key={run.id} files={files} patch={patch} split={mode === "split"} />
+      )}
+    </section>
   );
 }
 
-function HunkRows({
-  header,
-  lines,
-  mode,
+function Counts({ additions, deletions }: Pick<DiffFile, "additions" | "deletions">) {
+  return (
+    <span className="mono">
+      <span className="adds">+{additions}</span> <span className="dels">−{deletions}</span>
+    </span>
+  );
+}
+
+function reveal(path: string) {
+  const el = document.getElementById(`diff-${path}`);
+  if (el instanceof HTMLDetailsElement) {
+    el.open = true;
+    el.scrollIntoView({ block: "start" });
+  }
+}
+
+const Patch = memo(function Patch({
+  files,
+  patch,
+  split,
 }: {
-  header: string;
-  lines: DiffLine[];
-  mode: "unified" | "split";
+  files: DiffFile[];
+  patch: string;
+  split: boolean;
 }) {
-  if (mode === "unified")
-    return (
-      <>
-        <tr className="hunk">
-          <td colSpan={4}>{header}</td>
-        </tr>
-        {lines.map((l, i) => (
-          <tr key={String(i)} className={l.type === "ctx" ? "" : l.type}>
-            <td className="n">{l.old ?? ""}</td>
-            <td className="n">{l.new ?? ""}</td>
-            <td className="s">{l.type === "add" ? "+" : l.type === "del" ? "−" : ""}</td>
-            <td>{l.text || " "}</td>
-          </tr>
-        ))}
-      </>
-    );
+  const target = safeDecode(useLocation().hash);
+  const active = target ? files.find((f) => pathOf(f) === target) : files[0];
+  const together = files.length <= 20 && files.reduce((sum, f) => sum + f.lines, 0) <= diffPageSize;
+  const visible = together ? files : active ? [active] : [];
+  useEffect(() => {
+    if (target) reveal(target);
+  }, [target]);
+
+  return (
+    <div className="split-pane">
+      <FileList files={files} selected={active} />
+      <div className="scroll diff-preview">
+        {!active && (
+          <div className="callout" role="alert">
+            This file is not in the diff preview: <code>{target}</code>
+          </div>
+        )}
+        {visible.map((file) => {
+          const path = pathOf(file);
+          return (
+            <details key={path} id={`diff-${path}`} className="diff-file" open>
+              <summary>
+                <span className="mono">
+                  {file.status === "renamed" ? `${file.oldPath} → ${path}` : path}
+                </span>
+                <span className="chip" style={{ color: STATUS[file.status][1] }}>
+                  {file.status}
+                </span>
+                <Counts {...file} />
+              </summary>
+              {file.binary ? (
+                <div className="card-b faint">Binary file</div>
+              ) : file.lines ? (
+                <FileBody file={file} patch={patch} split={split} />
+              ) : (
+                <div className="card-b faint">No text lines in this preview</div>
+              )}
+            </details>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+function FileList({ files, selected }: { files: DiffFile[]; selected?: DiffFile }) {
+  const [search, setSearch] = useState("");
+  const [requested, setPage] = useState<number | null>(null);
+  const needle = search.toLowerCase();
+  const matches = needle ? files.filter((f) => pathOf(f).toLowerCase().includes(needle)) : files;
+  const page =
+    requested ?? (selected && !needle ? Math.floor(files.indexOf(selected) / filePageSize) + 1 : 1);
+  const start = (page - 1) * filePageSize;
+  const tree = useRef<HTMLElement>(null);
+  return (
+    <nav className="sidetree" aria-label="Changed files" ref={tree}>
+      {files.length > filePageSize && (
+        <input
+          className="input"
+          type="search"
+          aria-label="Find changed file"
+          placeholder="Find changed file"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(null);
+          }}
+        />
+      )}
+      <Pages
+        page={page}
+        count={matches.length}
+        size={filePageSize}
+        label="File"
+        jump={(n) => {
+          setPage(n);
+          tree.current?.scrollTo(0, 0);
+        }}
+      />
+      {!matches.length && <p role="status">No matching files.</p>}
+      {matches.slice(start, start + filePageSize).map((f) => {
+        const p = pathOf(f);
+        const [s, col] = STATUS[f.status];
+        return (
+          <button
+            key={p}
+            type="button"
+            className={`f${f === selected ? " on" : ""}`}
+            aria-current={f === selected ? "true" : undefined}
+            onClick={() => {
+              if (!needle) setPage(null);
+              setHash(encodeURIComponent(p));
+              reveal(p);
+            }}
+            title={p}
+          >
+            <span className="mono" style={{ color: col, fontWeight: 600, width: 12 }}>
+              {s}
+            </span>
+            <span className="grow ellipsis" dir="auto">
+              {p}
+            </span>
+            <Counts {...f} />
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+function Pages({
+  page,
+  count,
+  size,
+  label,
+  jump,
+}: {
+  page: number;
+  count: number;
+  size: number;
+  label: "File" | "Diff";
+  jump: (n: number) => void;
+}) {
+  const pages = Math.ceil(count / size);
+  if (pages <= 1) return null;
+  return (
+    <form
+      className="diff-pages"
+      aria-label={`${label} pages`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        jump(Number(new FormData(event.currentTarget).get("page")));
+      }}
+    >
+      <button
+        type="button"
+        className="btn sm"
+        aria-label={`Previous ${label.toLowerCase()} page`}
+        disabled={page === 1}
+        onClick={() => jump(page - 1)}
+      >
+        ‹
+      </button>
+      <input
+        key={page}
+        name="page"
+        className="input"
+        aria-label={`${label} page`}
+        type="number"
+        required
+        min={1}
+        max={pages}
+        defaultValue={page}
+      />
+      <span> / {pages}</span>
+      <button type="submit" className="btn sm">
+        Go
+      </button>
+      <button
+        type="button"
+        className="btn sm"
+        aria-label={`Next ${label.toLowerCase()} page`}
+        disabled={page === pages}
+        onClick={() => jump(page + 1)}
+      >
+        ›
+      </button>
+    </form>
+  );
+}
+
+function FileBody({ file, patch, split }: { file: DiffFile; patch: string; split: boolean }) {
+  const [requested, setPage] = useState(1);
+  const { hunks, count, page } = useMemo(() => {
+    const result = diffPage(patch, file, split, requested);
+    // Pairing replacements can shorten the file when switching to split view.
+    const page = Math.min(requested, Math.ceil(result.count / diffPageSize));
+    return { page, ...(page === requested ? result : diffPage(patch, file, split, page)) };
+  }, [patch, file, split, requested]);
   return (
     <>
-      <tr className="hunk">
-        <td colSpan={4}>{header}</td>
-      </tr>
-      {splitRows(lines).map((r, i) => (
-        <tr key={String(i)}>
-          <td
-            className={`n ${r.left && r.left.type !== "ctx" ? r.left.type : ""} ${r.left ? "" : "blank"}`}
-          >
-            {r.left?.old ?? ""}
-          </td>
-          <td
-            className={`${r.left && r.left.type !== "ctx" ? r.left.type : ""} ${r.left ? "" : "blank"}`}
-          >
-            {r.left ? r.left.text || " " : ""}
-          </td>
-          <td
-            className={`n ${r.right && r.right.type !== "ctx" ? r.right.type : ""} ${r.right ? "" : "blank"}`}
-          >
-            {r.right?.new ?? ""}
-          </td>
-          <td
-            className={`${r.right && r.right.type !== "ctx" ? r.right.type : ""} ${r.right ? "" : "blank"}`}
-          >
-            {r.right ? r.right.text || " " : ""}
-          </td>
-        </tr>
-      ))}
+      <Pages
+        page={page}
+        count={count}
+        size={diffPageSize}
+        label="Diff"
+        jump={(n) => {
+          setPage(n);
+          reveal(pathOf(file));
+        }}
+      />
+      <table className="diff-table">
+        <colgroup>
+          <col style={{ width: 52 }} />
+          <col style={{ width: split ? undefined : 52 }} />
+          <col style={{ width: split ? 52 : 22 }} />
+          <col />
+        </colgroup>
+        {hunks.map((h, hi) => (
+          <tbody key={String(hi)}>
+            <tr className="hunk">
+              <td colSpan={4}>{h.header}</td>
+            </tr>
+            {h.rows.map(({ left, right }, i) =>
+              split ? (
+                <tr key={String(i)}>
+                  <Side line={left} number={left?.old} />
+                  <Side line={right} number={right?.new} />
+                </tr>
+              ) : (
+                <Unified key={String(i)} line={(left ?? right) as DiffLine} />
+              ),
+            )}
+          </tbody>
+        ))}
+      </table>
+    </>
+  );
+}
+
+function Unified({ line }: { line: DiffLine }) {
+  return (
+    <tr className={line.type === "ctx" ? "" : line.type}>
+      <td className="n">{line.old ?? ""}</td>
+      <td className="n">{line.new ?? ""}</td>
+      <td className="s">{line.type === "add" ? "+" : line.type === "del" ? "−" : ""}</td>
+      <td>{line.text || " "}</td>
+    </tr>
+  );
+}
+
+function Side({ line, number }: { line: DiffLine | null; number?: number | null }) {
+  const style = !line ? "blank" : line.type !== "ctx" ? line.type : "";
+  return (
+    <>
+      <td className={`n ${style}`}>{number ?? ""}</td>
+      <td className={style}>{line ? line.text || " " : ""}</td>
     </>
   );
 }

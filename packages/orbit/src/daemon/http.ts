@@ -20,7 +20,11 @@ export function must<T>(v: T | null): T {
   return v;
 }
 
-export function errorResponse(c: Context, err: Error): Response {
+export function errorResponse(
+  c: Context,
+  err: Error,
+  report: (error: Error) => void = console.error,
+): Response {
   if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
   if (err instanceof BadGateway) return c.json({ error: err.message }, 502);
   if (err instanceof UserError || err instanceof AuthError || err instanceof NotifyError)
@@ -28,7 +32,7 @@ export function errorResponse(c: Context, err: Error): Response {
   if (err instanceof z.ZodError) return c.json({ error: z.prettifyError(err) }, 400);
   if (err instanceof SyntaxError) return c.json({ error: `invalid JSON: ${err.message}` }, 400);
   if (err instanceof URIError) return c.json({ error: `invalid path: ${err.message}` }, 400);
-  console.error(err);
+  report(err);
   return c.json({ error: err.message }, 500);
 }
 

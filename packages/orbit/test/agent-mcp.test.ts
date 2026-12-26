@@ -76,7 +76,7 @@ const spec = (name: string, staging?: string, bundle?: string) =>
     benchmark,
     "solve",
     () => requireAgent(name),
-    staging,
+    { staging },
   );
 
 async function prepare(name: string, dir: string) {

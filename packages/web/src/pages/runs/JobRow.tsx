@@ -1,4 +1,5 @@
 import { fmtMetric, primaryMetric, resolveMetrics } from "@zjunlp/orbit/metrics";
+import { useMemo } from "react";
 import { IconChevron, IconChevronDown, IconFlask } from "../../components/icons.tsx";
 import { Link } from "../../components/ui.tsx";
 import type { Run } from "../../lib/api.ts";
@@ -7,18 +8,20 @@ import { onLinkClick } from "../../lib/router.ts";
 
 import type { Job } from "./filters.tsx";
 import { JobTrials } from "./JobTrials.tsx";
-import { AgentCell } from "./RunRow.tsx";
+import { AgentCell, rowCursor } from "./RunRow.tsx";
 /** A bench job in the run list: progress and method means; expands to its trials. */
 export function JobRow(props: {
   job: Job;
+  trialRefresh: string;
   runs: Run[];
   expanded: boolean;
+  filtered: boolean;
   cursor: boolean;
   selected: boolean;
   partial: boolean;
   onToggle: () => void;
   onSelect: () => void;
-  onHover: () => void;
+  onCursor: () => void;
   now: number;
 }) {
   const { job, runs } = props;
@@ -26,22 +29,24 @@ export function JobRow(props: {
   const trials = job.summary.reduce((a, s) => a + s.trials, 0);
   const pending = job.summary.reduce((a, s) => a + s.pending, 0);
   const done = trials - pending;
-  const starts = runs
-    .map((r) => r.startedAt)
-    .filter(Boolean)
-    .map((t) => Date.parse(t as string));
+  const start = useMemo(() => {
+    let first = Infinity;
+    for (const r of runs) if (r.startedAt) first = Math.min(first, Date.parse(r.startedAt));
+    return first;
+  }, [runs]);
   const end = job.endedAt ? Date.parse(job.endedAt) : props.now;
   const cls = ["click", "group-row", "job-row", props.cursor && "cursor", props.selected && "sel"]
     .filter(Boolean)
     .join(" ");
   return (
     <>
-      <tr className={cls} onClick={props.onToggle} onMouseMove={props.onHover}>
+      <tr className={cls} onClick={props.onToggle} {...rowCursor(props.onCursor)}>
         <td onClick={(e) => e.stopPropagation()}>
           <input
             type="checkbox"
             className="check"
             aria-label={`Select evaluation ${job.spec.name ?? job.id}`}
+            title={`Select all ${runs.length} matching runs in this evaluation`}
             ref={(input) => {
               if (input) input.indeterminate = props.partial && !props.selected;
             }}
@@ -113,11 +118,16 @@ export function JobRow(props: {
         <td className="muted" title={dateTime(job.createdAt)}>
           {ago(job.createdAt, props.now)}
         </td>
-        <td className="r num muted">
-          {duration(starts.length ? end - Math.min(...starts) : null)}
-        </td>
+        <td className="r num muted">{duration(end - start)}</td>
       </tr>
-      {props.expanded && <JobTrials job={job} runs={runs} now={props.now} />}
+      {props.expanded && (
+        <JobTrials
+          job={job}
+          refresh={props.trialRefresh}
+          matches={props.filtered ? runs.length : null}
+          now={props.now}
+        />
+      )}
     </>
   );
 }

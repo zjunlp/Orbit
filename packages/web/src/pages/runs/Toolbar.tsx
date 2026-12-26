@@ -1,15 +1,19 @@
+import { FolderFilter } from "../../components/Folders.tsx";
 import { IconFlask, IconFolder, IconSearch } from "../../components/icons.tsx";
 import { PageHeader } from "../../components/PageHeader.tsx";
+import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Kbd, stateColor } from "../../components/ui.tsx";
-import type { FolderStat, RunState } from "../../lib/api.ts";
-import { folderTree, inFolder } from "../../lib/folders.ts";
+import type { RunState } from "../../lib/api.ts";
+import type { FolderNode } from "../../lib/folders.ts";
 import { STATE_LABEL, STATES } from "../../lib/format.ts";
 import { setQuery } from "../../lib/router.ts";
+import type { Async } from "../../lib/use.ts";
 
 import { KIND_LABEL, KINDS, type Kind } from "./filters.tsx";
 export function RunsToolbar({
   q,
   search,
+  onSearch,
   stateFilter,
   counts,
   setStates,
@@ -19,9 +23,11 @@ export function RunsToolbar({
   onToggleFolders,
   folder,
   folders,
+  status,
 }: {
   q: string;
   search: React.RefObject<HTMLInputElement | null>;
+  onSearch: (query: string) => void;
   stateFilter: RunState[];
   counts: Partial<Record<RunState, number>>;
   setStates: (states: RunState[]) => void;
@@ -30,7 +36,8 @@ export function RunsToolbar({
   foldersOpen?: boolean;
   onToggleFolders?: () => void;
   folder?: string;
-  folders: FolderStat[];
+  folders: FolderNode[];
+  status: Async<{ receivedAt: string }>;
 }) {
   return (
     <>
@@ -43,7 +50,7 @@ export function RunsToolbar({
                 key={k}
                 aria-pressed={kind === k}
                 className={kind === k ? "on" : ""}
-                onClick={() => setQuery({ kind: k === "all" ? null : k })}
+                onClick={() => setQuery({ kind: k === "all" ? null : k, page: null })}
               >
                 {k === "bench" && <IconFlask size={12} />} {KIND_LABEL[k]}
               </button>
@@ -54,7 +61,7 @@ export function RunsToolbar({
               type="button"
               aria-pressed={!flat}
               className={flat ? "" : "on"}
-              onClick={() => setQuery({ flat: null })}
+              onClick={() => setQuery({ flat: null, page: null })}
             >
               Grouped
             </button>
@@ -62,7 +69,7 @@ export function RunsToolbar({
               type="button"
               aria-pressed={flat}
               className={flat ? "on" : ""}
-              onClick={() => setQuery({ flat: "1" })}
+              onClick={() => setQuery({ flat: "1", page: null })}
             >
               Flat
             </button>
@@ -77,7 +84,7 @@ export function RunsToolbar({
               type="search"
               placeholder="Search runs, groups or tags"
               value={q}
-              onChange={(e) => setQuery({ q: e.target.value })}
+              onChange={(e) => onSearch(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") e.stopPropagation();
                 if (e.key === "Escape" || e.key === "Enter") e.currentTarget.blur();
@@ -101,24 +108,7 @@ export function RunsToolbar({
             {!foldersOpen && folder && <span className="faint">· {folder}</span>}
           </button>
         )}
-        {onToggleFolders && (
-          <select
-            className="input runs-folders"
-            aria-label="Filter by folder"
-            value={folder ?? ""}
-            onChange={(e) => setQuery({ folder: e.target.value || null })}
-          >
-            <option value="">All folders</option>
-            {folder && !folders.some((f) => inFolder(f.path, folder)) && (
-              <option value={folder}>{folder}</option>
-            )}
-            {folderTree(folders).map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.path} ({f.runs})
-              </option>
-            ))}
-          </select>
-        )}
+        {onToggleFolders && <FolderFilter tree={folders} value={folder ?? ""} />}
         <div className="filters">
           <button
             type="button"
@@ -159,11 +149,12 @@ export function RunsToolbar({
           <button
             type="button"
             className="btn sm ghost"
-            onClick={() => setQuery({ q: null, state: null, folder: null, kind: null })}
+            onClick={() => setQuery({ q: null, state: null, folder: null, kind: null, page: null })}
           >
             Reset filters
           </button>
         )}
+        <ReadStatus state={status} label="runs" compact />
       </div>
     </>
   );

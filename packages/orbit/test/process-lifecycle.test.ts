@@ -23,7 +23,7 @@ vi.mock("../src/executor/container/services.ts", async (original) => ({
 vi.mock("../src/executor/docker.ts", async (original) => ({
   ...(await original<typeof docker>()),
   containersWithLabel: vi.fn(async () => []),
-  imagesWithLabel: vi.fn(async () => []),
+  snapshotImages: vi.fn(async (parents: string[]) => new Map(parents.map((id) => [id, []]))),
 }));
 
 const owned: { home: string; proc: { pid: number; start: string } }[] = [];

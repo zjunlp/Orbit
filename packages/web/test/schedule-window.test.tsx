@@ -3,7 +3,7 @@ import { validateScheduleTrace } from "@zjunlp/orbit/schedule-trace";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { buildScheduleIndex, firstVisible, runStages } from "../src/lib/schedule-index.ts";
-import { WindowAnalysis } from "../src/pages/schedule/Analysis.tsx";
+import { FilterBar, WindowAnalysis } from "../src/pages/schedule/Analysis.tsx";
 import {
   callWindow,
   filterOptions,
@@ -11,6 +11,36 @@ import {
   summarizeWindow,
 } from "../src/pages/schedule/analysis.ts";
 import { Inspector } from "../src/pages/schedule/Inspector.tsx";
+
+it("keeps short schedule filters native and long dimensions out of the initial DOM", () => {
+  const runs = Array.from(
+    { length: 5000 },
+    (_, i): ScheduleRun => ({
+      id: `run-${i}`,
+      phase: "solve",
+      submittedMs: 0,
+      spans: [],
+      batch: `批次-${i}`,
+      method: "one",
+    }),
+  );
+  const trace: ScheduleTrace = {
+    format: "orbit.schedule",
+    version: 3,
+    title: "batches",
+    startMs: 0,
+    endMs: 1,
+    runs,
+  };
+  const html = renderToStaticMarkup(
+    <FilterBar trace={trace} filters={{ batch: "批次-4999" }} change={() => {}} />,
+  );
+  expect(html).toContain('role="combobox"');
+  expect(html).toContain('value="批次-4999"');
+  expect(html).not.toContain("批次-1234");
+  expect(html.match(/<option /g)).toHaveLength(2);
+  expect(matchingRuns(runs, { batch: "批次-4999" })).toEqual([runs.at(-1)]);
+});
 
 const a: ScheduleRun = {
   id: "a",

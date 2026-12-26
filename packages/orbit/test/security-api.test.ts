@@ -19,6 +19,7 @@ import { createWorkerApp } from "../src/cluster/worker.ts";
 import { orbitPaths, runDirs } from "../src/config/paths.ts";
 import { LogChunk, LoginCode, Run } from "../src/contracts/index.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
+import { RegistryError } from "../src/lib/private-json.ts";
 import { Redactor } from "../src/lib/redact.ts";
 import type { RunService } from "../src/runs/service.ts";
 import type { DatasetRegistry } from "../src/workspace/datasets.ts";
@@ -49,7 +50,7 @@ const dirs = runDirs(paths, run.id);
 mkdirSync(dirs.output, { recursive: true });
 const runs = Object.assign(new EventEmitter(), {
   get: (id: string) => (id === run.id ? run : null),
-  dirs: () => dirs,
+  recordDirs: () => dirs,
   redactor: () => new Redactor([secret]),
   logGeneration: () => 0,
 }) as unknown as RunService;
@@ -253,6 +254,36 @@ it("redacts running process logs across API pages and withholds incomplete secre
   expect(partial.text + rest.text).toBe(`${prefix}[redacted]\n`);
 });
 
+it.each(["pending", "failed"] as const)(
+  "protects process logs during %s cleanup",
+  async (cleanup) => {
+    const ended = Run.parse({ ...run, state: "failed", cleanup });
+    vi.spyOn(runs, "get").mockReturnValue(ended);
+    writeFileSync(dirs.log, secret + "\n".repeat(secret.length));
+    const routes = ["logs", "log.txt?download=1"];
+    for (const route of routes) {
+      const result = await app.request(`/api/v1/runs/fixture/${route}`, { headers });
+      expect(result.status).toBe(200);
+      const text = await result.text();
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(secret);
+    }
+    const raw = await worker.request("/cluster/v1/runs/fixture/raw/log?offset=0&limit=1024", {
+      headers,
+    });
+    expect(raw.status).toBe(409);
+    expect(await raw.text()).not.toContain(secret);
+    vi.spyOn(runs, "redactor").mockImplementation(() => {
+      throw new RegistryError("auth.json", "unavailable");
+    });
+    for (const route of routes) {
+      const result = await app.request(`/api/v1/runs/fixture/${route}`, { headers });
+      expect(result.status).toBe(400);
+      expect(await result.json()).toEqual({ error: "auth.json: unavailable" });
+    }
+  },
+);
+
 it("serves the log tail from a negative offset and rejects a fractional one", async () => {
   const done = Run.parse({ ...run, id: "done", state: "succeeded", cleanup: "done" });
   const doneDirs = runDirs(paths, done.id);
@@ -262,7 +293,7 @@ it("serves the log tail from a negative offset and rejects a fractional one", as
     token,
     runs: Object.assign(new EventEmitter(), {
       get: (id: string) => (id === done.id ? done : null),
-      dirs: () => doneDirs,
+      recordDirs: () => doneDirs,
       redactor: () => new Redactor([secret]),
       logGeneration: () => 0,
     }) as unknown as RunService,

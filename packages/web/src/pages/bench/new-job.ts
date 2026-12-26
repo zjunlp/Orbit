@@ -4,6 +4,7 @@ import type {
   BenchCapabilities,
   BenchCompatibility,
   BenchJob,
+  BenchJobMethodsList,
   BenchJobSubmissionInput,
   Benchmark,
   BenchTask,
@@ -36,6 +37,31 @@ export const METHOD_TYPES: Method["agent"][] = [
 /** Method types for a registry: the special kinds around every registered Agent name. */
 export function methodTypes(agents: string[]): Method["agent"][] {
   return ["empty", "external", ...agents.filter((a) => !RESERVED.includes(a)), "oracle"];
+}
+
+/** Older daemons can return complete Jobs. Keep just the copyable fields in the form. */
+export function methodHistory(
+  previous: BenchJobMethodsList | null | undefined,
+  page: BenchJobMethodsList,
+): BenchJobMethodsList {
+  const before = previous?.next;
+  const { next } = page;
+  if (
+    before &&
+    (next === undefined ||
+      (next &&
+        (next.createdAt > before.createdAt ||
+          (next.createdAt === before.createdAt && next.id >= before.id))))
+  )
+    throw new Error("Could not advance through older evaluations. Update or restart Orbit.");
+  const jobs = before ? previous.jobs.slice() : [];
+  const seen = new Set(jobs.map((job) => job.id));
+  for (const { id, spec } of page.jobs) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    jobs.push({ id, spec: { name: spec.name, benchmark: spec.benchmark, methods: spec.methods } });
+  }
+  return { jobs, next };
 }
 
 /** Whether a method runs an Agent CLI (any name that is not a reserved kind). */
@@ -229,8 +255,14 @@ export function configurationBlocker(
   const definition = definitions?.find((entry) => entry.name === draft.agent);
   if (definitions && !definition) return `Agent ${draft.agent} is not registered.`;
   if (cell?.state === "blocked")
-    return cell.reason ?? "This Agent is blocked for the selected environment.";
-  if (!draft.auth) return "Select an auth profile.";
+    return cell.reason || "This Agent is blocked for the selected environment.";
+  if (!draft.auth) {
+    if (definition && !definition.auth.kinds.length)
+      return `${draft.agent} declares no supported credential kinds.`;
+    if (definition && profiles && !profiles.some((p) => profileAllowed(p, draft.agent, definition)))
+      return `No compatible profile for ${draft.agent}. See Agent details, add a profile with the CLI, then refresh configuration checks.`;
+    return "Select an auth profile.";
+  }
   const profile = profiles?.find((entry) => entry.name === draft.auth);
   if (profiles && !profile) return `Auth profile ${draft.auth} is not available.`;
   if (profile && profile.harness !== draft.agent)
@@ -288,9 +320,7 @@ export function buildMethods(
     if (cli) {
       const blocker = configurationBlocker(d, profiles, definitions, cells?.[d.agent]);
       if (blocker) throw new Error(`${name}: ${blocker}`);
-      if (!d.auth || !profileName.test(d.auth)) throw new Error(`${name}: select an auth profile.`);
-      if (profiles && !profiles.some((p) => p.name === d.auth && p.harness === d.agent))
-        throw new Error(`${name}: select an auth profile for ${d.agent}.`);
+      if (!profileName.test(d.auth)) throw new Error(`${name}: select an auth profile.`);
       m.auth = d.auth;
       if (d.bundle.trim()) m.bundle = d.bundle.trim();
     }
@@ -464,19 +494,20 @@ export function evaluationTasks(
   }
   if (samplePlan && fields.tasksFile)
     throw new Error("Choose a sample plan or a task file, not both.");
-  const selected = samplePlan
-    ? samplePlanTasks(samplePlan)
-    : fields.tasksFile
-      ? taskFileTasks(fields.tasksFile.content)
-      : [...new Set(fields.tasks)];
-  const selectedSet = new Set(selected);
-  if (
-    fields.tasksFile &&
-    (fields.tasks.length !== selected.length ||
-      new Set(fields.tasks).size !== selected.length ||
-      fields.tasks.some((task) => !selectedSet.has(task)))
-  )
-    throw new Error("Task-file selections are fixed. Remove the task file before changing tasks.");
+  let selected: string[];
+  if (samplePlan) selected = samplePlanTasks(samplePlan);
+  else if (fields.tasksFile) {
+    selected = taskFileTasks(fields.tasksFile.content);
+    const requested = new Set(fields.tasks);
+    if (
+      fields.tasks.length !== selected.length ||
+      requested.size !== selected.length ||
+      selected.some((task) => !requested.has(task))
+    )
+      throw new Error(
+        "Task-file selections are fixed. Remove the task file before changing tasks.",
+      );
+  } else selected = [...new Set(fields.tasks)];
   if (!selected.length) throw new Error("Select at least one supported task.");
   const supported = new Set(tasks.filter((t) => t.supported).map((t) => t.id));
   const unsupported = selected.find((id) => !supported.has(id));
@@ -534,7 +565,7 @@ export function evaluationSpec(
   if (!methods.length) throw new Error("Add at least one configuration.");
   const selection = new Set(selected);
   const taskBlocker = taskMethodBlocker(
-    tasks.filter((task) => selection.has(task.id)),
+    tasks.filter((task) => task.methodLimit && selection.has(task.id)),
     methods,
   );
   if (taskBlocker) throw new Error(taskBlocker);
@@ -590,9 +621,29 @@ export function evaluationSpec(
   return { ...spec, seeds };
 }
 
-export function taskSubset(query: URLSearchParams): string[] | undefined {
+export function taskSubsetHref(from: string, tasks: ReadonlySet<string>) {
+  const base = `/bench/new?${new URLSearchParams({ from })}`;
+  const ids = new URLSearchParams();
+  for (const task of tasks) ids.append("task", task);
+  const href = `${base}&${ids}`;
+  if (href.length <= 8192) return href;
+  // Keep large selections out of the HTTP request. A missing or clipped fragment must never
+  // silently expand a subset into the entire source evaluation.
+  ids.set("source", from);
+  return `${base}&taskSubset=${tasks.size}#${ids}`;
+}
+
+export function taskSubset(query: URLSearchParams, hash = ""): string[] | undefined {
   if (query.has("task")) return query.getAll("task").filter(Boolean);
-  return query.has("tasks") ? (query.get("tasks") ?? "").split(",").filter(Boolean) : undefined;
+  if (query.has("tasks")) return (query.get("tasks") ?? "").split(",").filter(Boolean);
+  if (!query.has("taskSubset")) return;
+  const fragment = new URLSearchParams(hash);
+  const tasks = fragment.getAll("task").filter(Boolean);
+  return query.has("from") &&
+    fragment.get("source") === query.get("from") &&
+    String(tasks.length) === query.get("taskSubset")
+    ? tasks
+    : [];
 }
 
 export function registrationChanged(source: BenchJob, registered: Benchmark): boolean | null {
@@ -710,31 +761,29 @@ export function withLineage(
     .split(/[\s,]+/)
     .map((x) => x.trim())
     .filter(Boolean);
-  if (parent && !/^[0-9a-f]{12}$/.test(parent))
-    throw new Error("Source version must be 12 lowercase hex digits.");
   if (!parent && !note && !informedBy.length) return spec;
   const methods = spec.methods.filter((m) => m.agent !== "oracle" && m.agent !== "empty");
-  if (l.method && !methods.some((m) => m.name === l.method))
-    throw new Error("Select the configuration these notes apply to.");
+  if (!methods.length && !l.method) return spec;
+  if (parent && !/^[0-9a-f]{12}$/.test(parent))
+    throw new Error("Source version must be 12 lowercase hex digits.");
+  const method = l.method ? methods.find((m) => m.name === l.method) : methods[0];
+  if (!method) throw new Error("Select the configuration these notes apply to.");
   if (methods.length > 1 && !l.method) throw new Error("Select one configuration for these notes.");
   const record = sourceMethod ? source?.revisions[sourceMethod] : undefined;
   const parentRef =
     source && sourceMethod && record?.identity?.exact && record.revision === parent
       ? { job: source.id, method: sourceMethod, identity: record.identity.digest }
       : undefined;
-  const lineage = Object.fromEntries(
-    methods
-      .filter((m) => !l.method || m.name === l.method)
-      .map((m) => [
-        m.name,
-        {
-          ...(parentRef ? { parentRef } : parent ? { parent } : {}),
-          ...(note ? { note } : {}),
-          informedBy,
-        },
-      ]),
-  );
-  return Object.keys(lineage).length ? { ...spec, lineage } : spec;
+  return {
+    ...spec,
+    lineage: {
+      [method.name]: {
+        ...(parentRef ? { parentRef } : parent ? { parent } : {}),
+        ...(note ? { note } : {}),
+        informedBy,
+      },
+    },
+  };
 }
 
 /** Deriving a trial copies only its method; an ordinary copy retains the whole evaluation. */

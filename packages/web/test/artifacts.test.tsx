@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
-import { ArtifactsTab, artifactDirectoryHref } from "../src/pages/run/Artifacts.tsx";
+import { ArtifactsTab, artifactDirectoryHref, Csv } from "../src/pages/run/Artifacts.tsx";
 import { conversationRun } from "./fixtures/conversation.ts";
 
 const location = vi.hoisted(() => ({ query: new URLSearchParams(), hash: "" }));
@@ -16,6 +16,17 @@ beforeEach(() => {
 });
 const run = conversationRun("artifacts-fixture");
 const file = (path: string) => ({ path, bytes: 12, mtime: run.createdAt });
+
+it("bounds padded cells for ragged tables and identifies capped previews", () => {
+  const text = `${"field,".repeat(2500)}last\n${"short\n".repeat(1000)}end`;
+  const wide = renderToStaticMarkup(<Csv text={text} sep="," />);
+  expect(wide).toContain("Showing the file as plain text");
+  expect(wide).toContain("short\nend");
+  expect(wide).not.toContain("<table");
+  const long = renderToStaticMarkup(<Csv text={`field\n${"row\n".repeat(1000)}end`} sep="," />);
+  expect(long).toContain("limited to the first 1,000 rows");
+  expect(long).not.toContain(">end<");
+});
 
 it("keeps the exact file hash while navigating to ancestors and keeps root-relative downloads", () => {
   location.query = new URLSearchParams({ tab: "artifacts", path: "warm/0002/output" });
@@ -80,6 +91,30 @@ it("shows directory failures and an unavailable hash without silently selecting 
   );
   expect(missing).toContain("File not in this listing");
   expect(missing).not.toContain("?download=1");
+});
+
+it("recovers a truncated link without probing unlisted paths or losing the report", () => {
+  const render = (path: string) => {
+    location.hash = encodeURIComponent(path);
+    return renderToStaticMarkup(
+      <ArtifactsTab run={run} artifacts={{ files: [], truncated: true }} />,
+    );
+  };
+  location.query = new URLSearchParams({ tab: "artifacts", report: "2" });
+  expect(render("step/子目录/result.txt")).toContain(
+    "report=2&amp;path=step%2F%E5%AD%90%E7%9B%AE%E5%BD%95#step%2F%E5%AD%90%E7%9B%AE%E5%BD%95%2Fresult.txt",
+  );
+  for (const path of [
+    "../result.txt",
+    "/other/file",
+    "C:/other/file",
+    "nested/../file",
+    "a\\b/file",
+  ]) {
+    expect(render(path)).not.toContain("Open containing directory");
+  }
+  location.query.set("path", "step");
+  expect(render("step/result.txt")).not.toContain("Open containing directory");
 });
 
 it("preserves other Run view parameters and encodes directory names without changing them", () => {

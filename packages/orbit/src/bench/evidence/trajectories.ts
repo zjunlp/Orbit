@@ -108,12 +108,11 @@ export function exportReports(
   const reports: { report: BenchReport; trials?: string[] }[] = [...new Set(request.jobs)].map(
     (id) => ({ report: current(id) }),
   );
-  const byJob = new Map<string, string[]>();
-  for (const id of new Set(request.trials)) {
+  const byJob = Map.groupBy(new Set(request.trials), (id) => {
     const trial = store.getTrial(id);
     if (!trial) throw new NotFoundError(`Trial ${id} not found`);
-    byJob.set(trial.jobId, [...(byJob.get(trial.jobId) ?? []), id]);
-  }
+    return trial.jobId;
+  });
   for (const [jobId, trials] of byJob) reports.push({ report: current(jobId), trials });
   return reports;
 }
@@ -122,6 +121,7 @@ export function exportReports(
 export function selectTrajectories(
   store: Store,
   request: TrajectoryExportRequest,
+  reports = exportReports(store, request),
 ): ExportSelection[] {
   const selected = new Map<string, ExportSelection>();
   const add = (id: string, contexts: ExportTrialContext[], trajectory?: string | null) => {
@@ -208,9 +208,9 @@ export function selectTrajectories(
     validOnly: request.validOnly,
     outcome: request.outcome,
   };
-  for (const { report, trials } of exportReports(store, request))
+  for (const { report, trials } of reports)
     for (const { entry } of selectSamples(report, { ...filter, trials }).samples) {
-      const trial = store.getTrial(entry.trial);
+      const trial = store.getTrial(entry.trial, entry.batch ? "scoring" : undefined);
       if (!trial)
         throw new NotFoundError(`Trial ${entry.trial} of report ${report.revision} not found`);
       if (!entry.solveRunId) throw new UserError(`Trial ${trial.id} has no solve Run`);
@@ -225,8 +225,8 @@ export function selectTrajectories(
 
   if (!selected.size) throw new UserError("no trajectories match the selection");
   for (const entry of selected.values()) {
-    const owners = store.trialsByRun(entry.run.id);
-    if (owners.some((trial) => !entry.contexts.some((ctx) => ctx.trial === trial.id)))
+    const owners = store.trialIdsByRun(entry.run.id);
+    if (owners.some((trial) => !entry.contexts.some((ctx) => ctx.trial === trial)))
       throw new UserError(
         `Run ${entry.run.id} is shared with excluded trials; export the whole batch or use separate Runs`,
       );

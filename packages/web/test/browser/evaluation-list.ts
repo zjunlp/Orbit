@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BenchJobList, BenchmarkList } from "@zjunlp/orbit/contracts";
+import { BenchJobList, BenchJobSummaryList, BenchmarkList } from "@zjunlp/orbit/contracts";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { conversationRun } from "../fixtures/conversation.ts";
@@ -13,6 +13,7 @@ const output = await mkdtemp(join(tmpdir(), "orbit-evaluation-list-"));
 const checks: string[] = [],
   errors: string[] = [],
   unexpected: string[] = [];
+const searches: string[] = [];
 const jobs = BenchJobList.parse({
   jobs: ["ready", "running", "verifying"].map((name) => ({
     id: `fixture-${name}`,
@@ -53,6 +54,7 @@ let failJobs = true,
   failRegistrations = true,
   holdJobs = false,
   emptyJobs = false;
+let registrationReads = 0;
 let history: BenchJobList["jobs"] | null = null;
 let queued = false;
 let legacy = false,
@@ -90,9 +92,11 @@ await page.route("**/api/v1/**", async (route) => {
     return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
   if (path === "/api/v1/runs") {
     const runs = queued
-      ? [1, 2].map((i) => ({
+      ? [1, 2, 3].map((i) => ({
           ...conversationRun(`synthetic-queue-${i}`),
           state: "queued",
+          placement: i === 1 ? { mode: "manual" } : undefined,
+          stopRequested: i === 3 ? "cancel" : null,
           cleanup: "pending",
           exitCode: null,
           startedAt: null,
@@ -102,6 +106,9 @@ await page.route("**/api/v1/**", async (route) => {
     return route.fulfill({ json: { runs, next: null } });
   }
   if (path === "/api/v1/bench/jobs") {
+    assert.equal(url.searchParams.get("view"), "summary");
+    const typed = url.searchParams.get("search");
+    if (typed) searches.push(typed);
     let reply: BenchJobList = emptyJobs
       ? { jobs: [], next: null }
       : { ...jobs, ...(legacy ? {} : { next: null }) };
@@ -132,7 +139,7 @@ await page.route("**/api/v1/**", async (route) => {
       if (holdHistory && before) {
         historyHeld.resolve();
         await historyRelease.promise;
-        await route.fulfill({ json: reply }).catch(() => {});
+        await route.fulfill({ json: BenchJobSummaryList.parse(reply) }).catch(() => {});
         historyServed.resolve();
         return;
       }
@@ -143,12 +150,14 @@ await page.route("**/api/v1/**", async (route) => {
     }
     return failJobs
       ? route.fulfill({ status: 503, json: { error: "Explicit evaluation read failure" } })
-      : route.fulfill({ json: reply });
+      : route.fulfill({ json: legacy ? reply : BenchJobSummaryList.parse(reply) });
   }
-  if (path === "/api/v1/benchmarks")
+  if (path === "/api/v1/benchmarks") {
+    registrationReads++;
     return failRegistrations
       ? route.fulfill({ status: 503, json: { error: "Explicit registration read failure" } })
       : route.fulfill({ json: registrations });
+  }
   unexpected.push(path);
   return route.fulfill({ status: 404, json: { error: "Unexpected fixture request" } });
 });
@@ -289,10 +298,29 @@ try {
     animations: "disabled",
   });
   registrations.benchmarks.push(...saved);
-  await page.getByRole("button", { name: "Refresh registrations" }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await welcome.getByRole("link", { name: "New evaluation" }).waitFor();
   checks.push("First evaluation actions distinguish healthy, failed and empty registrations");
+  registrations.benchmarks.splice(0);
+  await page.getByRole("button", { name: "Refresh registrations" }).click();
+  await welcome.getByRole("link", { name: "Add a benchmark" }).waitFor();
+  const beforeFirst = registrationReads;
+  registrations.benchmarks.push(...saved);
   emptyJobs = false;
+  const refreshJobs = page.getByRole("button", { name: "Refresh evaluations", exact: true });
+  await refreshJobs.click();
+  await page.getByRole("link", { name: "Benchmarks (1 registered)", exact: true }).waitFor();
+  assert.equal(registrationReads, beforeFirst + 1);
+  const currentListTime = await evaluationStatus.locator("time").getAttribute("datetime");
+  await refreshJobs.click();
+  await page.waitForFunction((previous) => {
+    const time = document.querySelector('[aria-label="evaluations read status"] time');
+    return time && time.getAttribute("datetime") !== previous;
+  }, currentListTime);
+  assert.equal(registrationReads, beforeFirst + 1);
+  checks.push(
+    "Returning to an empty workspace or receiving the first external evaluation refreshes registrations without polling them with every list update",
+  );
   history = Array.from({ length: 205 }, (_, i) => {
     const original = jobs.jobs[0];
     assert(original);
@@ -305,6 +333,17 @@ try {
       },
     };
   }).reverse();
+  const oldest = history.at(-1);
+  assert(oldest?.summary[0]);
+  oldest.metrics = [
+    { name: "duration", label: "Duration", unit: "s", higherIsBetter: false, primary: true },
+  ];
+  oldest.summary = [
+    {
+      ...oldest.summary[0],
+      metrics: { duration: { mean: 12, ci: [9, 15], se: null, tasks: 1, trials: 1 } },
+    },
+  ];
   await page.setViewportSize({ width: 1366, height: 920 });
   await page.goto(`${base}/bench?sel=archive-000`);
   await page.getByRole("link", { name: "Archive evaluation 204", exact: true }).waitFor();
@@ -329,9 +368,41 @@ try {
   await page.getByRole("searchbox", { name: "Search evaluations" }).fill("Older évaluation");
   await page.getByRole("link", { name: "Older Évaluation 50%_", exact: true }).waitFor();
   assert.equal(await page.locator("tbody tr").count(), 1);
+  await page.getByText("12 s", { exact: true }).waitFor();
+  await page.getByText("±3", { exact: true }).waitFor();
+  await page.getByText("Duration", { exact: true }).waitFor();
   assert(await page.getByRole("button", { name: "Older evaluations", exact: true }).isDisabled());
   await page.getByRole("searchbox", { name: "Search evaluations" }).fill("");
   await page.getByRole("link", { name: "Archive evaluation 204", exact: true }).waitFor();
+  const older = page.getByRole("button", { name: "Older evaluations", exact: true });
+  const list = page.locator(".page[data-scroll-key]");
+  await older.scrollIntoViewIfNeeded();
+  const latestOffset = await list.evaluate((el) => el.scrollTop);
+  assert(latestOffset > 1000);
+  await older.click();
+  await page.getByRole("link", { name: "Archive evaluation 154", exact: true }).waitFor();
+  assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+  await list.evaluate((el) => {
+    el.scrollTop = 730;
+  });
+  await page.goBack();
+  await page.getByRole("link", { name: "Archive evaluation 204", exact: true }).waitFor();
+  const atOffset = (offset: number) =>
+    document.querySelector(".page[data-scroll-key]")?.scrollTop === offset;
+  await page.waitForFunction(atOffset, latestOffset);
+  failJobs = true;
+  await page.goForward();
+  await page.getByRole("heading", { name: "Could not load evaluations", exact: true }).waitFor();
+  failJobs = false;
+  await page.goBack();
+  await page.waitForFunction(atOffset, latestOffset);
+  await page.goForward();
+  await page.getByRole("link", { name: "Archive evaluation 154", exact: true }).waitFor();
+  await page.waitForFunction(atOffset, 730);
+  await page.goBack();
+  await page.getByRole("link", { name: "Archive evaluation 204", exact: true }).waitFor();
+  await page.waitForFunction(atOffset, latestOffset);
+  checks.push("Back and Forward restore each evaluation page's position even after a failed read");
   history = history.filter((job) => job.id !== "archive-155");
   const template = history[0];
   assert(template);
@@ -382,8 +453,16 @@ try {
   );
   assert.equal(await page.locator("tbody tr").count(), 1);
   assert(!new URL(page.url()).searchParams.has("before"));
+  const filteredUrl = page.url();
+  await page.goBack();
+  await page.getByRole("link", { name: "Newly arrived evaluation", exact: true }).waitFor();
+  assert.equal(await page.getByRole("searchbox", { name: "Search evaluations" }).inputValue(), "");
+  await page.goForward();
+  await page.getByRole("link", { name: "Older Évaluation 50%_", exact: true }).waitFor();
+  assert.equal(page.url(), filteredUrl);
+  await page.getByRole("button", { name: "Compare (2)", exact: true }).waitFor();
   checks.push(
-    "Changing search resets the page and aborts the older-page read; its late reply cannot replace the new search results",
+    "Changing search discards the late page. Back and Forward restore the query and comparison selection.",
   );
   for (const cursor of ["broken", "null"]) {
     await page.goto(`${base}/bench?before=${cursor}&sel=archive-000`);
@@ -411,6 +490,7 @@ try {
     .filter({ hasText: "This server cannot browse older evaluations" })
     .waitFor();
   await page.getByRole("button", { name: "Latest evaluations", exact: true }).click();
+  await ready.waitFor();
   await page
     .getByText(
       "This server returns recent evaluations only. Update Orbit to browse full history.",
@@ -467,7 +547,9 @@ try {
   const signal = page.getByRole("link", { name: "3 invalid trials in Patch validation" });
   assert.equal(await signal.getAttribute("href"), "/bench/synthetic-job-1?result=invalid");
   assert.equal(
-    await page.getByRole("link", { name: /2 runs waiting for resources/ }).getAttribute("href"),
+    await page
+      .getByRole("link", { name: /1 run needs manual assignment · 1 run waiting for resources/ })
+      .getAttribute("href"),
     "/resources",
   );
   assert.equal(await page.locator(".ev-signals a").count(), 2);
@@ -502,9 +584,13 @@ try {
   await search.waitFor();
   assert(await search.evaluate((el) => document.activeElement === el));
   await search.fill("synthetic-queue");
-  await page.keyboard.press("ArrowDown");
   const option = jump.getByRole("option", { selected: true });
+  // A stopping Run is still searchable. Equal creation times break ties by descending ID.
+  assert.match(await option.innerText(), /synthetic-queue-3/);
+  await page.keyboard.press("ArrowDown");
   assert.match(await option.innerText(), /synthetic-queue-2/);
+  await page.keyboard.press("ArrowDown");
+  assert.match(await option.innerText(), /synthetic-queue-1/);
   assert.equal(await search.getAttribute("aria-activedescendant"), await option.getAttribute("id"));
   await search.fill("unmatched fixture");
   await jump.getByText("No matches").waitFor();
@@ -555,12 +641,27 @@ try {
   checks.push(
     "Quick jump and help isolate keyboard input, restore focus and fit a short mobile viewport",
   );
+  searches.length = 0;
   await page.keyboard.press("/");
   await page.keyboard.type("Patch");
+  assert.equal(new URL(page.url()).searchParams.get("q"), "Patch");
   await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 2);
+  assert.deepEqual(searches, ["Patch"]);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 7);
+  await page.keyboard.type("discarded");
+  await page.keyboard.press("Escape");
+  await page.keyboard.type("Patch");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 2);
+  await page.waitForTimeout(300);
+  assert.deepEqual(searches, ["Patch", "Patch"]);
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 7);
   assert.equal(new URL(page.url()).searchParams.get("sel"), "synthetic-job-0,synthetic-job-1");
+  checks.push(
+    "Typing updates the URL immediately and reads only the last query. Escape discards pending reads and Enter submits once.",
+  );
   await page.getByRole("button", { name: "Clear selection" }).click();
   for (const theme of ["light", "dark"]) {
     await page.setViewportSize({ width: 390, height: 844 });

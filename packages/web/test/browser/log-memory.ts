@@ -60,7 +60,8 @@ await page.route("**/api/v1/**", async (route) => {
     return route.fulfill({ json: { series: [], summary: {}, invalidLines: 0 } });
   if (path === `/api/v1/runs/${run.id}/logs`) {
     const requested = Number(url.searchParams.get("offset") ?? 0);
-    const offset = Math.min(requested, log.length);
+    const offset =
+      requested < 0 ? Math.max(0, log.length + requested) : Math.min(requested, log.length);
     const next = Math.min(
       log.length,
       offset + Math.min(1024 * 1024, Number(url.searchParams.get("limit") ?? 1024)),
@@ -125,7 +126,8 @@ try {
     return (await cdp.send("Runtime.getHeapUsage")).usedSize;
   };
   const heaps: number[] = [];
-  const block = Buffer.from(`${"z".repeat(1023)}\n`.repeat(24 * 1024));
+  const denseLine = `${"z.".repeat(511)}z`;
+  const block = Buffer.from(`${denseLine}\n`.repeat(24 * 1024));
   for (const phase of [1, 2, 3]) {
     if (phase === 2) await page.getByTitle("Follow output (f)", { exact: true }).click();
     log = Buffer.concat([log, block, Buffer.from(`STREAM_END_${phase}\n`)]);
@@ -141,6 +143,45 @@ try {
   checks.push(
     "72 MiB of continued output evicts old preview text, preserves paused-follow feedback and reaches each final marker; collected JS heap stays within 24 MiB of the first full window",
   );
+  const view = page.locator(".logview");
+  const topLine = () =>
+    view.evaluate((pane) => {
+      const top = pane.getBoundingClientRect().top;
+      const line = [...pane.querySelectorAll(".logline")].find(
+        (row) => row.getBoundingClientRect().bottom > top,
+      );
+      return (
+        line && [line.querySelector(".ln")?.textContent, line.getBoundingClientRect().top - top]
+      );
+    });
+  await view.evaluate((pane) => {
+    pane.scrollTop -= 5200;
+  });
+  await page.locator('[title="Follow output (f)"][aria-pressed="false"]').waitFor();
+  const anchor = await topLine();
+  assert(anchor);
+  log = Buffer.concat([log, block.subarray(0, 99 * 1024), Buffer.from("RESUMED_END\n")]);
+  const resume = page.getByRole("button", { name: "100 new lines", exact: true });
+  await resume.waitFor();
+  assert.deepEqual(
+    await topLine(),
+    anchor,
+    "eviction must not displace retained lines while paused",
+  );
+  const search = page.getByPlaceholder("Search logs…");
+  await search.fill("z");
+  const lines = view.locator(".logline");
+  await lines.first().locator("mark").first().waitFor();
+  assert((await lines.count()) < 120);
+  assert((await view.locator("mark").count()) <= (await lines.count()) * 32);
+  assert.equal(await lines.first().locator(".tx").textContent(), denseLine);
+  await search.fill("");
+  await resume.click();
+  await waitTail("RESUMED_END");
+  await page.locator('[title="Follow output (f)"][aria-pressed="true"]').waitFor();
+  checks.push(
+    "Paused output preserves the top source line and offset across eviction. Dense highlights keep complete text and bounded DOM.",
+  );
   for (const width of [320, 1024]) {
     for (const theme of ["light", "dark"]) {
       await page.setViewportSize({ width, height: 900 });
@@ -153,6 +194,76 @@ try {
     }
   }
   checks.push("Preview limit and download guidance fits mobile/desktop in light and dark themes");
+
+  const colored = "\x1b[31mx\x1b[34my".repeat(256);
+  log = Buffer.concat([
+    log,
+    Buffer.from(`${`${colored}\x1b[0m\n`.repeat(180)}\x1b[32mANSI_END\x1b[0m\n`),
+  ]);
+  await waitTail("ANSI_END");
+  const normal = view.getByText("ANSI_END", { exact: true });
+  const checkColors = async () => {
+    assert(await normal.evaluate((el) => !!(el as HTMLElement).style.color));
+    const shown = view.locator(".logline .tx");
+    assert((await shown.locator("span").count()) <= (await shown.count()) * 2);
+    assert.equal(await shown.first().textContent(), "xy".repeat(256));
+  };
+  await checkColors();
+  await search.fill("xy");
+  await page.getByText("1/180", { exact: true }).waitFor();
+  assert.equal(await view.locator(".logline .tx").first().textContent(), "xy".repeat(256));
+  await search.fill("");
+  await checkColors();
+  checks.push(
+    "Dense ANSI lines keep searchable text with bounded markup across search and clear. Ordinary terminal colors remain visible.",
+  );
+
+  // The first match leaves the 100,000-line buffer. The selected second one is still present.
+  await page.goto("about:blank");
+  log = Buffer.from(
+    Array.from({ length: 100000 }, (_, i) =>
+      i === 999
+        ? `${"x".repeat(950)}needle-1000\n`
+        : [1, 2000, 90000].includes(i + 1)
+          ? `needle-${i + 1}\n`
+          : `line-${i + 1}\n`,
+    ).join(""),
+  );
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(`http://127.0.0.1:${address.port}/runs/${run.id}?tab=logs#L1000`);
+  await view.locator(".logline.hl").waitFor();
+  await search.fill("needle");
+  await search.press("Enter");
+  const current = (n: number) =>
+    view.locator(".logline:has(mark.cur)").getByText(String(n), { exact: true });
+  const visibleMatch = () =>
+    page.waitForFunction(() => {
+      const mark = document.querySelector("mark.cur");
+      if (!mark) return false;
+      const rect = mark.getBoundingClientRect();
+      return document.elementFromPoint(rect.x + 1, rect.y + 1) === mark;
+    });
+  await current(1000).waitFor();
+  await page.getByText("2/4", { exact: true }).waitFor();
+  log = Buffer.concat([log, Buffer.from("appended\n".repeat(100))]);
+  await page.getByText("1/3", { exact: true }).waitFor();
+  await current(1000).waitFor();
+  await visibleMatch();
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await search.press("Enter");
+    await current(2000).waitFor();
+    assert(await view.evaluate((el) => el.clientHeight >= 120));
+    await visibleMatch();
+    await search.press("Shift+Enter");
+    await current(1000).waitFor();
+  }
+  checks.push(
+    "Retained matches stay selected after earlier matches expire. Keyboard jumps reveal the next match in portrait and landscape.",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(

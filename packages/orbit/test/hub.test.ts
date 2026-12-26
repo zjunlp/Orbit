@@ -28,10 +28,10 @@ import {
 } from "../src/bench/hub.ts";
 import { buildReport, summarize } from "../src/bench/summary.ts";
 import {
+  AdapterTasksResponse,
   type AuthProfile,
   BenchJob,
   type Benchmark,
-  type CatalogEntry,
   MethodSummary,
   type Run,
   type Trial,
@@ -185,20 +185,35 @@ it("builds the Agents page from jobs, profiles and auth tests", () => {
     ),
   ];
   const profiles = [
-    { name: "p", harness: "codex", kind: "login" },
-    { name: "q", harness: "claude-code", kind: "api-key" },
+    { name: "p", harness: "codex", kind: "login", updatedAt: "2026-11-06T02:00:00Z" },
+    { name: "q", harness: "claude-code", kind: "api-key", updatedAt: "2026-11-05T00:00:00Z" },
   ] as AuthProfile[];
   const runs = [
     {
       id: "r1",
       state: "succeeded",
+      createdAt: "2026-11-05T23:59:00Z",
       endedAt: "2026-11-06T00:00:00Z",
       spec: { tags: { auth: "q" } },
     },
-    { id: "r2", state: "failed", endedAt: "2026-11-06T04:00:00Z", spec: { tags: { auth: "q" } } },
+    {
+      id: "r2",
+      state: "failed",
+      createdAt: "2026-11-06T03:59:00Z",
+      endedAt: "2026-11-06T04:00:00Z",
+      spec: { tags: { auth: "q" } },
+    },
+    {
+      id: "replaced",
+      state: "succeeded",
+      createdAt: "2026-11-06T01:59:00Z",
+      endedAt: "2026-11-06T02:01:00Z",
+      spec: { tags: { auth: "p" } },
+    },
   ] as unknown as Run[];
-  const tests = authTests(runs, (r) => r.state === "succeeded");
+  const tests = authTests(runs, profiles, (r) => r.state === "succeeded");
   expect(tests.get("q")).toMatchObject({ ok: false, run: "r2" });
+  expect(tests.has("p")).toBe(false);
   const infos = ["codex", "claude-code", "opencode"].map((n) => ({
     definition: def(n),
     available: true,
@@ -287,15 +302,30 @@ it("counts each Agent or external entrypoint once per job and excludes calibrati
   ]);
 });
 
+function setup(name: string, caps: object | null) {
+  return {
+    benchmark: bench(name),
+    listing: {
+      at: "2026-11-06T00:00:00Z",
+      data: caps
+        ? AdapterTasksResponse.parse({
+            capabilities: { scoreKind: "binary", rescore: "score", conditions: {}, ...caps },
+            tasks: [{ id: "a", title: null, supported: true, reason: null }],
+          })
+        : null,
+      error: null,
+      refreshing: false,
+    },
+  };
+}
+
 it("answers which Agent can take which benchmark by the submission checks", () => {
-  const entry = (name: string, caps: object | null) =>
-    ({ benchmark: bench(name), capabilities: caps }) as unknown as CatalogEntry;
   const entries = [
-    entry("bfcl", { methods: ["cli", "oracle"], requires: ["mcp"] }),
-    entry("miniwob", { methods: ["cli", "empty"], requires: ["gui"] }),
-    entry("humaneval", { methods: ["oracle", "empty", "external"], requires: [] }),
-    entry("asi", { methods: ["oracle", "empty", "codex", "claude-code"], requires: [] }),
-    entry("new", null),
+    setup("bfcl", { methods: ["cli", "oracle"], requires: ["mcp"] }),
+    setup("miniwob", { methods: ["cli", "empty"], requires: ["gui"] }),
+    setup("humaneval", { methods: ["oracle", "empty", "external"], requires: [] }),
+    setup("asi", { methods: ["oracle", "empty", "codex", "claude-code"], requires: [] }),
+    setup("new", null),
   ];
   const jobs = [
     job(
@@ -312,7 +342,7 @@ it("answers which Agent can take which benchmark by the submission checks", () =
   expect(cell("bfcl", "codex")).toMatchObject({ state: "ran", valid: 3, trials: 4, job: "j1" });
   expect(cell("bfcl", "opencode")).toMatchObject({ state: "blocked" });
   expect(cell("bfcl", "claude-code")).toMatchObject({ state: "needs-auth" });
-  expect(cell("miniwob", "codex")).toEqual({ state: "allowed" });
+  expect(cell("miniwob", "codex")).toEqual({ state: "allowed", eligibleTasks: 1, totalTasks: 1 });
   expect(cell("miniwob", "opencode")).toMatchObject({
     state: "blocked",
     reason: expect.stringMatching(/gui/),
@@ -421,9 +451,7 @@ it("hashes dereferenced bundle content and refuses cycles and oversized files be
 
 it("keeps historical evidence separate from current compatibility and links a valid job", () => {
   const d = def("codex");
-  const entries = [
-    { benchmark: bench("bfcl"), capabilities: { methods: ["cli"], requires: [] } },
-  ] as unknown as CatalogEntry[];
+  const entries = [setup("bfcl", { methods: ["cli"], requires: [] })];
   const m = [{ name: "c", agent: "codex", auth: "p" }];
   const jobs = [
     job("bad", "2026-11-06T02:00:00Z", m, [summary("c", 0, 1)]),
@@ -438,7 +466,7 @@ it("keeps historical evidence separate from current compatibility and links a va
     state: "needs-auth",
     job: "good",
   });
-  const caps = entries[0]?.capabilities;
+  const caps = entries[0]?.listing.data?.capabilities;
   if (!caps) throw new Error("fixture missing capabilities");
   caps.methods = ["oracle"];
   expect(cell()).toMatchObject({ state: "blocked", job: "good", valid: 1 });
@@ -541,7 +569,7 @@ it("uses the selected metric and immutable report values for the report metric",
   if (!outcome) throw new Error("missing fixture outcome");
   outcome.metrics = { ...outcome.metrics, latency: 100 };
   f.b.summary = summarize(["sol"], f.trials.b, f.b.metrics);
-  const reports = (id: string) => (id === "b" ? [report] : []);
+  const reports = ({ id }: BenchJob) => (id === "b" ? [report] : []);
   const primary = methodLines([f.a, f.b], f.read, reports)[0]?.revisions[0]?.results[0];
   expect(primary).toMatchObject({ metric: { name: "latency" }, reportRevision: 3 });
   expect(primary?.summary.metrics.latency?.mean).toBe(10);

@@ -108,7 +108,7 @@ export async function propose(
     const r = queue[i];
     if (!r || !eligible(r)) break;
     const owner = r.spec.workload && protectedShares.get(r.spec.workload.chain);
-    if (owner && ctx.store.getRun(owner)?.state === "queued") continue;
+    if (owner && ctx.store.isQueued(owner)) continue;
     if (!checked.has(r.id)) {
       checked.set(r.id, !(await ctx.localBlocker(r.spec, res)));
       if (ctx.stopped) return;
@@ -121,9 +121,7 @@ export async function propose(
   if (ctx.stopped || hostProtection(snapshot) || !eligible(first)) return;
   const leases = ctx.store.activeLeases();
   const guarded =
-    protection && ctx.store.getRun(protection.runId)?.state === "queued"
-      ? [...leases, protection]
-      : leases;
+    protection && ctx.store.isQueued(protection.runId) ? [...leases, protection] : leases;
   const cpu = cpuCapacity(snapshot.cpu, guarded).freeCpus;
   const memory = memoryCapacity(snapshot.memory, guarded).freeGB;
   const counts =
@@ -176,7 +174,7 @@ export async function propose(
     if (startBlocker(snapshot, r.spec, r)) continue;
     if (
       !allocateRoles(roleRequests(reservation(r.spec)), snapshot, guarded).ok ||
-      ctx.store.getRun(r.id)?.state !== "queued"
+      !ctx.store.isQueued(r.id)
     )
       continue;
     const x = work(r);
@@ -206,7 +204,7 @@ export async function propose(
     r.spec.workload &&
     chains.has(r.spec.workload.chain) &&
     !running.has(r.id) &&
-    ctx.store.getRun(r.id)?.state === "queued"
+    ctx.store.isQueued(r.id)
       ? [work(r)]
       : [],
   );

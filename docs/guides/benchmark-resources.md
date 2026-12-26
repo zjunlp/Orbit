@@ -28,25 +28,36 @@ known and cleanup is confirmed. If a saved link names another benchmark, use **O
 benchmark**. **New preparation** opens a new draft without cancelling the previous Run or
 starting another one. A submission accepted after you change views remains available in Runs.
 
-The same workflow is available from the CLI:
+From the CLI, review the sources and preview the HumanEval recipe first.
 
 ```bash
 orbit bench resources                       # list every supported family
 orbit bench resources humaneval             # sources, inputs and preparation steps
 orbit bench resources humaneval --guide     # bundled Markdown guide; also supports --json
 orbit bench prepare humaneval --plan        # preview only
-orbit bench prepare humaneval               # returns a preparation Run ID
-orbit logs <run> -f
-orbit wait <run>
-orbit bench preparation <run>                # registration status and required actions
-orbit bench tasks humaneval
 ```
 
-`--json` works on the three preparation commands. Preparation is an ordinary Orbit process Run:
-it uses the local node's scheduler, logs, timeout, cancellation and restart recovery. Its child
-Docker containers use the existing Orbit shim and cleanup. Use `orbit cancel <run>` to cancel.
-A successful process exit may still require user input or fail registration; inspect
-`bench preparation`, not just `orbit wait`.
+When you are ready to download or reuse the resources and register the benchmark, start
+the preparation Run.
+
+```bash
+orbit bench prepare humaneval
+```
+
+Replace `RUN_ID` with the printed ID. Check registration even if the process succeeded.
+Orbit may still need more input.
+
+```bash
+prep_run='RUN_ID'
+orbit logs "$prep_run" -f
+orbit wait "$prep_run"
+orbit bench preparation "$prep_run"
+```
+
+After registration, list the tasks with `orbit bench tasks humaneval`. The `resources`,
+`prepare` and `preparation` commands support `--json`. Preparation uses the local node's
+scheduler, logs, timeout and restart recovery. Its child Docker containers use the Orbit
+shim and cleanup. Use `orbit cancel RUN_ID` to cancel.
 
 ## Preview a specific integration
 
@@ -104,7 +115,7 @@ Resource IDs and environment fields vary by benchmark; use `bench resources <fam
 `--reuse RESOURCE=PATH` checks existing resources in place without changing the supplied source.
 `--set KEY=VALUE` supplies recipe inputs such as an existing simulator image or asset directory.
 Git sources must match the declared revision, have no tracked edits, and have any required submodules
-initialized. For Git tags or moving revisions, `bench preparation <run> --json` records the
+initialized. For Git tags or moving revisions, `orbit bench preparation RUN_ID --json` records the
 resolved commits in `sourceRevisions` when available. The RoboMME public test recipe uses
 the main checkout without the RoboMME-Plus policy submodules. Files with published or adapter-pinned
 SHA-256 values must match. Native configurators validate their own image, asset and catalog
@@ -199,7 +210,7 @@ Harbor Trial and records the Harbor version. A version change stops execution be
 Trial starts. This check cannot detect in-place changes to a package with the same version.
 For a new version, prepare a separate registration and recalibrate.
 
-After `orbit bench preparation <run>` reports registration, inspect the task and method limits.
+After `orbit bench preparation RUN_ID` reports registration, inspect the task and method limits.
 
 ```bash
 orbit bench catalog terminal-bench-4
@@ -220,13 +231,22 @@ A complete export has one directory per task and no dataset-level configuration 
 The release contains tagged Docker images. Record the resolved local image IDs and registry
 digests separately and check them again before repeating a run.
 
+Use a new export directory on the daemon host. Replace `/data/tb21` throughout if needed.
+If you already pulled this release, skip the pull and use its existing directory.
+
 ```bash
-orbit pull terminal-bench-2-1@2.1 --harbor-python /opt/harbor-venv/bin/python
+orbit pull terminal-bench-2-1@2.1 --to /data/tb21 --harbor-python /opt/harbor-venv/bin/python
+```
+
+After the pull succeeds, prepare the registration from that export.
+
+```bash
 orbit bench prepare terminal-bench-2-1 --name tb21-official \
   --reuse hub=/data/tb21 --set harborPython=/opt/harbor-venv/bin/python
 ```
 
-For a JSON array of selected task IDs, capture the local tag bindings before and after a run.
+From an Orbit checkout on the execution host, use a JSON array of selected task IDs to
+capture the local tag bindings before and after a run.
 
 ```bash
 /opt/harbor-venv/bin/python -I -B examples/tools/terminal_bench_4.py images \
@@ -270,9 +290,16 @@ digest and uses the experiment's own sampling and retry settings. Keep historica
 results separate. Two tasks require MCP or Skills unavailable to the CLI connector. Check GPU
 requirements separately from method coverage.
 
+Choose a new export directory or skip the pull if this release is already available.
+
 ```bash
-orbit pull terminal-bench-4@4.1.1 --harbor-python /opt/harbor-venv/bin/python
-# After the pull, use its reported export directory and a JSON array of selected task IDs.
+orbit pull terminal-bench-4@4.1.1 --to /data/tb411 --harbor-python /opt/harbor-venv/bin/python
+```
+
+From an Orbit checkout on the execution host, use the actual export directory and a JSON
+array of selected task IDs.
+
+```bash
 /opt/harbor-venv/bin/python -I -B examples/tools/terminal_bench_4.py images \
   /data/tb411 --tasks /data/selected.json --out /data/tb411-check
 ```

@@ -4,6 +4,7 @@ import { availableParallelism, hostname, loadavg } from "node:os";
 import { join } from "node:path";
 import type { Gpu, GpuProcess, NodeDevice, NodeResources } from "../contracts/index.ts";
 import { exec } from "../lib/exec.ts";
+import { diskCapacity } from "./disk.ts";
 import { type ComputeApp, describeProcesses, parseComputeApps } from "./gpu-procs.ts";
 
 /** A GPU is busy when processes outside Orbit hold more than this much memory. */
@@ -325,10 +326,6 @@ export async function probeNode(
       busy: round1(cpuMeter.sample(ticks, count, load1)),
     },
     memory: parseMeminfo(meminfo),
-    disk: {
-      path: diskPath,
-      totalGB: round1((fs.blocks * fs.bsize) / GIB),
-      freeGB: round1((fs.bavail * fs.bsize) / GIB),
-    },
+    disk: { path: diskPath, ...diskCapacity(fs) },
   };
 }

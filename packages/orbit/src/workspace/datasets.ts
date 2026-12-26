@@ -1,7 +1,7 @@
 // Named datasets and model weights on this node: a name shared across the cluster, mapped to a path
 // local to each node. Placement only picks nodes that have every dataset a run mounts; Orbit never
 // copies data between nodes.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import {
   Dataset,
   DatasetInput,
@@ -9,19 +9,13 @@ import {
   type DatasetSource,
 } from "../contracts/index.ts";
 import { nowIso } from "../lib/ids.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
+import { PrivateRegistry, readRegistry, writePrivateJson } from "../lib/private-json.ts";
 
-export class DatasetRegistry {
-  private readonly file: string;
-
-  constructor(file: string) {
-    this.file = file;
-  }
+export class DatasetRegistry extends PrivateRegistry {
+  private readonly mounts = { rows: [] as DatasetInputT[] };
 
   private read(): Dataset[] {
-    if (!existsSync(this.file)) return [];
-    const raw = JSON.parse(readFileSync(this.file, "utf8")) as { datasets?: unknown[] };
-    return (raw.datasets ?? []).map((d) => Dataset.parse(d));
+    return readRegistry(this.file, "datasets", Dataset.parse);
   }
 
   private write(all: Dataset[]): void {
@@ -38,7 +32,16 @@ export class DatasetRegistry {
 
   /** Resolve a mount without dropping registrations on temporarily unavailable disks. */
   path(name: string): string | null {
-    const path = this.get(name)?.path;
+    const mounts = readRegistry(
+      this.file,
+      "datasets",
+      (entry) => {
+        const { name, path } = Dataset.parse(entry);
+        return { name, path };
+      },
+      this.mounts,
+    );
+    const path = mounts.find((d) => d.name === name)?.path;
     return path && existsSync(path) ? path : null;
   }
 

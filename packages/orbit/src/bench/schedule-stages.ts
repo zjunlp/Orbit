@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type {
-  BenchJob,
+  BenchJobSpec,
   Run,
   RunEvent,
   ScheduleRun,
@@ -46,12 +46,14 @@ function result(run: Run, trials: Trial[]) {
   return run.state;
 }
 
+export type ScheduleJob = { id: string; spec: Pick<BenchJobSpec, "benchmark" | "workload"> };
+
 export function enrichScheduleRun(
   row: ScheduleRun,
   run: Run,
   events: RunEvent[],
   trials: Trial[],
-  job: BenchJob,
+  job: ScheduleJob,
   snapshot: number,
 ) {
   row.benchmark = job.spec.benchmark;

@@ -6,19 +6,20 @@ import {
   type MetricDef,
   SCORE,
 } from "@zjunlp/orbit/metrics";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { CiBars, ciTitle, MetricSwitch } from "../../components/BenchMetrics.tsx";
 import { IconChevron } from "../../components/icons.tsx";
 import type { BenchJob, MethodSummary, Trial } from "../../lib/api.ts";
 import { duration, formatTokenUsage } from "../../lib/format.ts";
-import { setQuery } from "../../lib/router.ts";
+import type { EvaluationProgress } from "./evaluation-detail.ts";
 import { reportSummary, reviewRows } from "./inspection.ts";
 import { MethodCard } from "./MethodCard.tsx";
-import { TrialBrowser } from "./TrialBrowser.tsx";
+import { showTrials, TrialBrowser } from "./TrialBrowser.tsx";
 
-export function JobResults({
+export const JobResults = memo(function JobResults({
   job,
   trials,
+  progress,
   summary,
   report,
   metric,
@@ -27,6 +28,7 @@ export function JobResults({
 }: {
   job: BenchJob;
   trials: Trial[];
+  progress: EvaluationProgress;
   summary: MethodSummary[];
   report?: BenchReport;
   metric: MetricDef;
@@ -39,23 +41,28 @@ export function JobResults({
   );
   const summaries = report ? reportSummary(report) : summary;
   const single = summaries.length === 1 ? summaries[0] : undefined;
-  const active = trials.filter((t) => t.state !== "done");
-  const finished = trials.length - active.length;
+  const { active, counts, stopping } = progress;
   const activeMetrics = report ? [metric] : metrics;
   return (
     <>
-      {!report && active.length > 0 && (
+      {!report && active > 0 && (
         <div className="inspection-progress">
           <strong>
-            {finished} / {trials.length} trials finished
+            {counts.done} / {trials.length} trials finished
           </strong>
-          <progress max={trials.length} value={finished} aria-label="Evaluation progress" />
-          <span>
-            {active.filter((t) => t.state === "pending").length} queued ·{" "}
-            {active.filter((t) => t.state === "solving").length} solving ·{" "}
-            {active.filter((t) => t.state === "verifying").length} verifying
-          </span>
-          {job.state !== "running" && <span>Rechecking saved output</span>}
+          <progress max={trials.length} value={counts.done} aria-label="Evaluation progress" />
+          {stopping ? (
+            <span role="status">
+              Cancellation requested · Waiting for remaining trials to finish
+            </span>
+          ) : (
+            <>
+              <span>
+                {counts.pending} queued · {counts.solving} solving · {counts.verifying} verifying
+              </span>
+              {job.state !== "running" && <span>Rechecking saved output</span>}
+            </>
+          )}
         </div>
       )}
       <MetricSwitch metrics={activeMetrics} value={metric} onChange={setMetric} />
@@ -123,7 +130,7 @@ export function JobResults({
       <TrialBrowser job={job} rows={rows} summary={summaries} metric={metric} />
     </>
   );
-}
+});
 
 function ScoreSummary({
   summary: s,
@@ -184,7 +191,7 @@ function ScoreSummary({
                       : `Show all ${s.invalid} invalid trials`
                   }
                   onClick={() =>
-                    setQuery({
+                    showTrials({
                       q: null,
                       page: null,
                       task: null,
@@ -249,7 +256,13 @@ function ScoreSummary({
   );
 }
 
-function Distribution({ trials, report }: { trials: Trial[]; report?: BenchReport }) {
+const Distribution = memo(function Distribution({
+  trials,
+  report,
+}: {
+  trials: Trial[];
+  report?: BenchReport;
+}) {
   const times: number[] = [];
   let total = 0;
   if (report) {
@@ -327,4 +340,4 @@ function Distribution({ trials, report }: { trials: Trial[]; report?: BenchRepor
       )}
     </section>
   );
-}
+});

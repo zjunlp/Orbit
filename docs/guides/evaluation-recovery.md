@@ -6,6 +6,10 @@ matrix of trials.
 
 ## Web
 
+Before submission, the workbench warns when leaving would discard unsaved evaluation
+settings. Stay on the page to keep editing. The reminder does not save a copy of the form.
+The browser controls whether it can show a warning on reload or tab close.
+
 **Start evaluation** places a request ID in the URL before sending the request. If the connection
 fails, keep that URL. **Check result** asks the daemon for this exact request. Refreshing the page
 only checks; it never submits automatically. A found evaluation has an **Open evaluation** link.
@@ -23,20 +27,28 @@ there deliberately creates a separate request, so check the unresolved result fi
 
 ## CLI and API
 
-Generate one UUID before submission and keep it with the command. For example, replace `REQUEST_UUID`
-with the result of `node -p 'crypto.randomUUID()'`:
+Generate one UUID before submission with `python3 -c 'import uuid; print(uuid.uuid4())'`.
+Replace `REQUEST_UUID` with that value and save it with the command. The following example
+submits a job.
 
 ```bash
 orbit bench run BENCHMARK --method empty --tasks-file /absolute/tasks.txt \
   --request-id REQUEST_UUID --name smoke
+```
+
+If the response is lost, look up the original UUID first. A lookup creates no jobs.
+
+```bash
 orbit bench submission REQUEST_UUID --json
 ```
 
 For an uncertain submission, repeat the original command with the same UUID and unchanged inputs.
 Change the UUID when intentionally creating another evaluation. A reused UUID with different inputs
 returns a conflict. Object key order does not matter; array order, task-file text, folder and guards
-do. Explicit defaults and omitted fields count as different input. Use lookup if those original
-inputs are no longer available. An empty or malformed UUID is rejected.
+do. The daemon distinguishes explicit defaults from omitted fields.
+Switching from `bench run` to `bench submit` can change the request
+because `submit` fills in defaults before sending it. Use lookup if the original inputs are
+no longer available. An empty or malformed UUID is rejected.
 
 HTTP clients pass `requestId` with `POST /bench/jobs` and use authenticated
 `GET /bench/submissions/:requestId`, which returns `{ job }` or `{ job: null }` with caching disabled.
@@ -48,11 +60,21 @@ The identity is stored on the existing Job. Explicit deletion, or consolidation 
 Job, ends this guarantee. Requests without an ID retain the ordinary behavior of creating separate
 Jobs. This feature does not automatically resume, rerun or repair failed trials.
 
-If `bench submit --wait --json` loses access to an accepted evaluation or detects a cleanup
-failure, it exits with an error. The JSON carries `error.kind = "wait_failed"`, `error.jobId`
+Add `--wait` to `orbit bench run` or `orbit bench submit` to wait for the evaluation and cleanup in
+one command. If interrupted, resume with `orbit bench wait JOB_ID` using the printed Job ID.
+After a successful wait, interactive terminals also show the official result when declared,
+or the Orbit task mean for the primary metric. This summary goes to stderr and is omitted with `--json`.
+
+With `--wait --json`, both submission commands exit with an error if they lose access to an
+accepted evaluation or detect a cleanup failure. The JSON carries `error.kind = "wait_failed"`, `error.jobId`
 and the request UUID in `error.requestId` when available. Use `orbit bench wait JOB_ID --json`
 to check the existing evaluation. This command also reports `wait_failed` on lookup or cleanup
 errors. Check cleanup failures before reusing the resources.
+
+Waiting includes earlier attempts, verifier retries and rescoring Runs. A terminal Job
+can still be waiting for cleanup or release of a lease. The CLI requests one status per
+poll from a current daemon and returns the complete Job and Trials on success. On an
+older daemon it may also read individual Runs. Waiting never creates a new evaluation.
 
 For an interrupted `bench rerun`, use the printed [batch recovery token](experiment-config.md#resume-an-interrupted-batch).
 
@@ -64,9 +86,11 @@ original control settings or policy sample plan. A successful submission opens i
 The stored body is optional browser state: if unavailable after refresh, use lookup rather than
 reconstructing the request from the current form.
 
+Use a fresh UUID for each new calibration. To recover it, use the
+[same lookup command](#cli-and-api) with the calibration UUID.
+
 ```bash
 orbit bench calibrate BENCHMARK --sample 1 --request-id REQUEST_UUID
-orbit bench submission REQUEST_UUID --json
 ```
 
 The calibration CLI generates a UUID when `--request-id` is omitted and includes it in progress

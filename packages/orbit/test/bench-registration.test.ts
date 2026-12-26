@@ -1,10 +1,20 @@
 // Explicit adapter task-list double isolates registration validation and race behavior; no runs.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterAll, expect, it, vi } from "vitest";
+import { harborAdapter } from "../src/bench/adapters/harbor/index.ts";
 import { scaffoldBenchmark } from "../src/bench/adapters/scaffold.ts";
 import { BenchmarkLibrary } from "../src/bench/library/index.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
@@ -55,6 +65,41 @@ it("requires a runtime for new Harbor registrations without reinterpreting saved
   expect(service.library.benchmark(setup.name).config.runtime).toBe("official");
 });
 
+it("preserves the original registration when Harbor finds no tasks and permits retry", async () => {
+  const { service, registry, listing, input, file } = fixture("harbor-empty");
+  // Exercise real Harbor discovery in process without launching a Trial or its interpreter.
+  listing.mockImplementation(async (benchmark) => ({
+    tasks: harborAdapter.tasks({ protocol: 1, op: "tasks", benchmark }),
+    metrics: [],
+  }));
+  const path = mkdtempSync(join(root, "harbor-"));
+  const tasks = join(path, "tasks");
+  mkdirSync(tasks);
+  // Harbor prefers tasks/ to the checkout root, even when that directory is empty.
+  writeFileSync(join(path, "task.toml"), "[");
+  const setup = { ...input, path, adapter: "harbor", config: { harborPython: "/fixture/python" } };
+  await expect(service.library.register(setup, { createOnly: true })).rejects.toThrow(/task\.toml/);
+  expect(registry.list()).toEqual([]);
+  const original = registry.put(input);
+  const before = readFileSync(file, "utf8");
+  await expect(service.library.checkRegistration(setup)).rejects.toThrow(/task\.toml/);
+  await expect(service.library.register(setup)).rejects.toThrow(/task\.toml/);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  expect(service.library.benchmark(input.name)).toEqual(original);
+  expect(readdirSync(tasks)).toEqual([]);
+  expect(readFileSync(join(path, "task.toml"), "utf8")).toBe("[");
+
+  // A discovered task can still be listed with an unsupported reason.
+  const task = join(tasks, "suite", "one");
+  mkdirSync(task, { recursive: true });
+  writeFileSync(join(task, "task.toml"), "[");
+  const checked = await service.library.checkRegistration(setup);
+  expect(checked.coverage).toMatchObject({ total: 1, supported: 0 });
+  const single = await service.library.checkRegistration({ ...setup, path: task });
+  expect(single.coverage.total).toBe(1);
+  expect((await service.library.register(setup)).path).toBe(path);
+});
+
 it("checks once, returns normalized summary and leaves registration unchanged", async () => {
   const { service, registry, listing, input } = fixture("preview");
   const result = BenchRegistrationCheck.parse(await service.library.checkRegistration(input));
@@ -102,6 +147,39 @@ it("create-only rejects existing names before adapter execution and rejects an a
   await service.library.register({ ...input, config: { replacement: "yes" } });
   expect(registry.get(input.name)?.config).toEqual({ replacement: "yes" });
 });
+it("bench add --create-only protects the original setup and ordinary add can still replace it", async () => {
+  const { service, registry, listing, file } = fixture("harbor-demo");
+  const client = new OrbitClient({ url: "http://unused", token: "test", pid: 0 });
+  vi.spyOn(client, "benchmarkPut").mockImplementation((input, options) =>
+    service.library.register(input, options),
+  );
+  const add = async (python: string, ...flags: string[]) => {
+    const program = new Command();
+    registerBench(program, async () => client, vi.fn());
+    await program.parseAsync(
+      [
+        "bench",
+        "add",
+        "harbor-demo",
+        root,
+        "--adapter",
+        "harbor",
+        "-c",
+        `harborPython=${python}`,
+        ...flags,
+      ],
+      { from: "user" },
+    );
+  };
+  await add("/original/python", "--create-only");
+  const original = readFileSync(file, "utf8");
+  await expect(add("/other/python", "--create-only")).rejects.toThrow("already registered");
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect(listing).toHaveBeenCalledTimes(1);
+  await add("/other/python");
+  expect(registry.get("harbor-demo")?.config.harborPython).toBe("/other/python");
+});
+
 it("CLI --check prints JSON preview and create-only forwards protection without implicit preview", async () => {
   const f = fixture("cli");
   const result = await f.service.library.checkRegistration(f.input);
@@ -133,8 +211,54 @@ it("CLI --check prints JSON preview and create-only forwards protection without 
   expect(check).toHaveBeenCalledTimes(1);
 });
 
+it("reads ~/ benchmark definitions from the CLI home and keeps their contents unchanged", async () => {
+  const { input } = fixture("home-path");
+  const home = mkdtempSync(join(root, "home-"));
+  const definition = { ...input, config: { path: "~/as-written" } };
+  writeFileSync(join(home, "definition.json"), JSON.stringify(definition));
+  const client = new OrbitClient({ url: "http://unused", token: "test", pid: 0 });
+  const put = vi.spyOn(client, "benchmarkPut").mockImplementation(async (value) => ({
+    ...BenchmarkInput.parse(value),
+    createdAt: "",
+    updatedAt: "",
+  }));
+  const program = new Command();
+  registerBench(program, async () => client, vi.fn());
+  vi.stubEnv("HOME", home);
+  try {
+    await program.parseAsync(["bench", "add-file", "~/definition.json", "--create-only"], {
+      from: "user",
+    });
+    expect(put).toHaveBeenCalledWith(expect.objectContaining(definition), { createOnly: true });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("uses the CLI home for local policy, taxonomy and sample plan files", async () => {
+  const home = mkdtempSync(join(root, "policy-home-"));
+  writeFileSync(join(home, "invalid.json"), "{");
+  const client = new OrbitClient({ url: "http://unused", token: "test", pid: 0 });
+  vi.stubEnv("HOME", home);
+  try {
+    for (const args of [
+      ["policy", "add"],
+      ["bench", "label", "fixture", "--taxonomy-file"],
+      ["bench", "calibrate", "fixture", "--policy", "policy", "--sample-plan"],
+    ]) {
+      const program = new Command();
+      registerBench(program, async () => client, vi.fn());
+      await expect(
+        program.parseAsync([...args, "~/invalid.json"], { from: "user" }),
+      ).rejects.toThrow(SyntaxError);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each(["adapter", "manifest"] as const)(
-  "generated %s instructions check before registering and preserve an existing setup",
+  "generated %s instructions register once and preserve an existing setup",
   async (template) => {
     const f = fixture(`generated-${template}`);
     const created = await scaffoldBenchmark(
@@ -142,9 +266,6 @@ it.each(["adapter", "manifest"] as const)(
       { name: f.input.name, directory: join(root, `${template} with ' quotes`), template },
     );
     const client = new OrbitClient({ url: "http://unused", token: "test", pid: 0 });
-    vi.spyOn(client, "benchmarkCheck").mockImplementation((input) =>
-      f.service.library.checkRegistration(input),
-    );
     vi.spyOn(client, "benchmarkPut").mockImplementation((input, options) =>
       f.service.library.register(input, options),
     );
@@ -160,17 +281,13 @@ it.each(["adapter", "manifest"] as const)(
       await program.parseAsync(words, { from: "user" });
     };
     await run(created.nextSteps[0] as string);
-    expect(f.registry.list()).toEqual([]);
-    expect(client.benchmarkCheck).toHaveBeenCalledOnce();
-    expect(client.benchmarkPut).not.toHaveBeenCalled();
-    await run(created.nextSteps[1] as string);
     expect(f.registry.get(f.input.name)?.path).toBe(created.directory);
     f.registry.put({
       ...BenchmarkInput.parse(created.definition),
       config: { retained: "original settings" },
     });
     const before = readFileSync(f.file, "utf8");
-    await expect(run(created.nextSteps[1] as string)).rejects.toThrow("already registered");
+    await expect(run(created.nextSteps[0] as string)).rejects.toThrow("already registered");
     expect(readFileSync(f.file, "utf8")).toBe(before);
     const readme = readFileSync(join(created.directory, "README.md"), "utf8");
     for (const command of created.nextSteps) expect(readme).toContain(command);
@@ -189,10 +306,77 @@ it.each(["adapter", "manifest"] as const)(
         encoding: "utf8",
       });
       expect(result.status, result.stderr).toBe(23);
-      expect(result.stdout).toBe("add-file\nadd-file\n");
+      expect(result.stdout).toBe("add-file\n");
     }
   },
 );
+
+it("diagnoses malformed resources before task discovery and preserves the previous setup", async () => {
+  const { service, registry, listing, input, file } = fixture("invalid-resources");
+  const original = registry.put(input);
+  const before = readFileSync(file);
+  const target = join(root, "selected.json");
+  const resources = join(root, "selected-alias.json");
+  symlinkSync(target, resources);
+  const updated = { ...input, resources };
+  writeFileSync(target, "PRIVATE_FIXTURE_NOT_JSON");
+  const error = await service.library.checkRegistration(updated).catch((e: Error) => e);
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toContain("invalid JSON");
+  expect(String(error)).not.toContain("PRIVATE");
+  writeFileSync(target, JSON.stringify({ version: 1, default: { cpus: -1 } }));
+  await expect(service.library.register(updated)).rejects.toThrow("default.cpus");
+  expect(listing).not.toHaveBeenCalled();
+  expect(readFileSync(file)).toEqual(before);
+  expect(new BenchmarkRegistry(file).get(input.name)).toEqual(original);
+
+  writeFileSync(target, JSON.stringify({ version: 1, default: { cpus: 2 } }));
+  await service.library.register(updated);
+  expect(listing).toHaveBeenCalledTimes(1);
+  expect(new BenchmarkRegistry(file).get(input.name)?.resources).toBe(resources);
+});
+
+it("validates the current task overrides after the adapter finishes", async () => {
+  const { service, registry, listing, input } = fixture("edited-resources");
+  const resources = join(root, "edited.json");
+  writeFileSync(resources, JSON.stringify({ version: 1 }));
+  listing.mockImplementationOnce(async () => {
+    writeFileSync(
+      `${resources}.next`,
+      JSON.stringify({ version: 1, tasks: { unknown: { cpus: 1 } } }),
+    );
+    renameSync(`${resources}.next`, resources);
+    return {
+      tasks: [{ id: "one", title: null, supported: true, reason: null, tags: {} }],
+      metrics: [],
+    };
+  });
+  await expect(service.library.register({ ...input, resources })).rejects.toThrow(
+    "unknown tasks: unknown",
+  );
+  expect(registry.list()).toEqual([]);
+});
+
+it("rejects a resources pipe without waiting for a writer", () => {
+  const file = join(root, "resources-pipe");
+  execFileSync("mkfifo", [file]);
+  // Keep a blocking-open regression out of the test worker.
+  const module = new URL("../src/bench/library/resources.ts", import.meta.url).href;
+  const code = `
+    import { loadResources } from ${JSON.stringify(module)};
+    try {
+      loadResources(process.argv[1]);
+      process.exitCode = 1;
+    } catch (error) {
+      if (!error.message.includes("regular JSON file")) throw error;
+    }`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", code, file], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+});
 
 it("returns the validated resource file in read-only previews and preserves legacy unknown coverage", async () => {
   const f = fixture("resource-preview");

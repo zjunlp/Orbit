@@ -10,8 +10,8 @@ import type {
   OfficialValue,
   Outcome,
   ReportEntry,
+  ReportRun,
   ReportVerdict,
-  Run,
   Trial,
 } from "../contracts/index.ts";
 import {
@@ -172,7 +172,10 @@ function metricEntry(t: Trial, metric: string): MetricEntry {
 }
 
 /** Only the adopted solve and verify gate publication. Costs can include other attempts. */
-function adoptedCleanup(t: Trial, getRun: (id: string) => Run | null): ReportEntry["cleanup"] {
+export function adoptedCleanup(
+  t: Trial,
+  getRun: (id: string) => ReportRun | null,
+): ReportEntry["cleanup"] {
   let status: ReportEntry["cleanup"] = "done";
   for (const id of [t.solveRunId, t.verifyRunId]) {
     if (!id) continue;
@@ -188,13 +191,13 @@ function adoptedCleanup(t: Trial, getRun: (id: string) => Run | null): ReportEnt
  * The adopted solve's saved trajectory version when the revision is written: null without one,
  * absent for a Run summarized before digests existed. Not part of result equality.
  */
-function solveTrajectory(run: Run | null): Pick<ReportEntry, "trajectory"> {
+function solveTrajectory(run: ReportRun | null): Pick<ReportEntry, "trajectory"> {
   if (!run?.trajectory) return { trajectory: null };
   return run.trajectory.digest ? { trajectory: run.trajectory.digest } : {};
 }
 
 /** One trial as a report entry; `value` is the given metric. */
-function entry(t: Trial, metric: string, getRun?: (id: string) => Run | null): ReportEntry {
+function entry(t: Trial, metric: string, getRun?: (id: string) => ReportRun | null): ReportEntry {
   return {
     trial: t.id,
     sample: sampleKey(t),
@@ -238,24 +241,32 @@ export function officialValue(
   rule: OfficialRule,
   metric: string,
 ): OfficialValue {
-  const used: { task: string; v: number }[] = [];
+  const byTask = rule.unit === "task" ? new Map<string, { sum: number; n: number }>() : null;
   let missing = 0;
+  let samples = 0;
+  let sum = 0;
   for (const e of entries) {
-    if (e.evaluation === "pending" || e.evaluation === "unknown") missing++;
-    else if (e.evaluation === "invalid") {
-      if (rule.errors === "fail") used.push({ task: e.task, v: rule.failValue });
-    } else if (e.value !== null) used.push({ task: e.task, v: e.value });
+    if (e.evaluation === "pending" || e.evaluation === "unknown") {
+      missing++;
+      continue;
+    }
+    if (e.evaluation === "invalid" && rule.errors === "exclude") continue;
+    const v = e.evaluation === "invalid" ? rule.failValue : e.value;
+    if (v === null) continue;
+    samples++;
+    if (byTask) {
+      let row = byTask.get(e.task);
+      if (!row) {
+        row = { sum: 0, n: 0 };
+        byTask.set(e.task, row);
+      }
+      row.sum += v;
+      row.n++;
+    } else sum += v;
   }
-  const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-  let value: number | null;
-  if (rule.unit === "sample") value = mean(used.map((u) => u.v));
-  else {
-    const by = new Map<string, number[]>();
-    for (const u of used) by.set(u.task, [...(by.get(u.task) ?? []), u.v]);
-    value = mean([...by.values()].map((xs) => mean(xs) as number));
-  }
+  if (byTask) for (const row of byTask.values()) sum += row.sum / row.n;
+  const value = samples ? sum / (byTask?.size ?? samples) : null;
   const planned = entries.length;
-  const samples = used.length;
   return {
     metric,
     value,
@@ -267,10 +278,6 @@ export function officialValue(
   };
 }
 
-/** The metric a job's official rule is about: the rule's own, else the job's primary metric. */
-export const officialMetric = (rule: OfficialRule, metrics: MetricSpec[]) =>
-  rule.metric ?? primaryMetric(resolveMetrics(metrics)).name;
-
 /** Per method: trial counts and every metric over its valid trials (per task first, then tasks). */
 export function summarize(
   methods: string[],
@@ -279,26 +286,29 @@ export function summarize(
   official?: OfficialRule,
 ): MethodSummary[] {
   const specs = resolveMetrics(metrics);
+  const officialName = official?.metric ?? primaryMetric(specs).name;
+  const byMethod = Map.groupBy(trials, (t) => t.method);
   return methods.map((method) => {
-    const ts = trials.filter((t) => t.method === method);
-    const done = ts.filter((t) => t.outcome);
-    const count = (e: Outcome["evaluation"]) =>
-      done.filter((t) => t.outcome?.evaluation === e).length;
-    const valid = done.filter(isValid);
+    const ts = byMethod.get(method) ?? [];
+    const valid: Trial[] = [];
+    const counts = { invalid: 0, unknown: 0, pending: 0 };
+    for (const t of ts) {
+      const evaluation = t.outcome?.evaluation ?? "pending";
+      if (evaluation === "valid") valid.push(t);
+      else counts[evaluation]++;
+    }
     return {
       method,
       trials: ts.length,
       valid: valid.length,
-      invalid: count("invalid"),
-      unknown: count("unknown"),
-      pending: ts.length - done.length,
+      ...counts,
       metrics: Object.fromEntries(specs.map((m) => [m.name, aggregate(taskMeans(valid, m.name))])),
       ...(official
         ? {
             official: officialValue(
-              ts.map((t) => metricEntry(t, officialMetric(official, metrics))),
+              ts.map((t) => metricEntry(t, officialName)),
               official,
-              officialMetric(official, metrics),
+              officialName,
             ),
           }
         : {}),
@@ -317,18 +327,26 @@ export function buildReport(
   reason: BenchReport["reason"],
   revision: number,
   at: string,
-  getRun?: (id: string) => Run | null,
+  getRun?: (id: string) => ReportRun | null,
+  page?: (ids: string[]) => (id: string) => ReportRun | null,
 ): BenchReport {
   const metric = primaryMetric(resolveMetrics(job.metrics)).name;
   const rule = job.official ?? null;
+  const officialName = rule?.metric ?? metric;
   const rank = planRank(job.spec.samplePlan);
-  const runs = new Map<string, Run | null>();
+  const taskForSample = (id: string) => {
+    const index = rank.get(id);
+    return index === undefined ? undefined : job.spec.samplePlan?.items[index]?.taskId;
+  };
+  const runs = new Map<string, ReportRun | null>();
+  let read: typeof getRun;
   const lookup =
     getRun &&
     ((id: string) => {
-      if (!runs.has(id)) runs.set(id, getRun(id));
+      if (!runs.has(id)) runs.set(id, (read ?? getRun)(id));
       return runs.get(id) ?? null;
     });
+  const byMethod = Map.groupBy(trials, (t) => t.method);
   const report: BenchReport = {
     jobId: job.id,
     revision,
@@ -339,34 +357,43 @@ export function buildReport(
     metric,
     official: rule,
     methods: job.spec.methods.map(({ name }) => {
-      const ts = trials
-        .filter((t) => t.method === name)
-        .sort((a, b) => a.task.localeCompare(b.task) || sampleOrder(a, b, rank));
-      const entries = ts.map((t) => entry(t, metric, lookup));
-      const count = (e: ReportEntry["evaluation"]) =>
-        entries.filter((x) => x.evaluation === e).length;
+      const ts = (byMethod.get(name) ?? []).sort(
+        (a, b) => a.task.localeCompare(b.task) || sampleOrder(a, b, rank),
+      );
+      const entries = ts.map((t, i) => {
+        if (page && i % 64 === 0) {
+          const ids = new Set<string>();
+          for (const trial of ts.slice(i, i + 64))
+            for (const id of [trial.solveRunId, trial.verifyRunId])
+              if (id && !runs.has(id)) ids.add(id);
+          read = ids.size ? page([...ids]) : undefined;
+        }
+        return entry(t, metric, lookup);
+      });
+      read = undefined;
+      const counts = { valid: 0, invalid: 0, unknown: 0, pending: 0 };
       const failures: Record<string, number> = {};
-      for (const e of entries) if (e.failure) failures[e.failure] = (failures[e.failure] ?? 0) + 1;
-      const officialEntries = rule
-        ? ts.map((t) => metricEntry(t, officialMetric(rule, job.metrics)))
-        : [];
+      for (const e of entries) {
+        counts[e.evaluation]++;
+        if (e.failure) failures[e.failure] = (failures[e.failure] ?? 0) + 1;
+      }
+      const officialEntries =
+        officialName === metric ? entries : ts.map((t) => metricEntry(t, officialName));
       return {
         method: name,
         planned: entries.length,
-        completed: entries.length - count("pending"),
-        valid: count("valid"),
-        invalid: count("invalid"),
-        unknown: count("unknown"),
-        missing: count("pending") + count("unknown"),
+        completed: entries.length - counts.pending,
+        valid: counts.valid,
+        invalid: counts.invalid,
+        unknown: counts.unknown,
+        missing: counts.pending + counts.unknown,
         failures,
-        orbit: aggregate(taskMeans(ts.filter(isValid), metric)),
-        official: rule
-          ? officialValue(officialEntries, rule, officialMetric(rule, job.metrics))
-          : null,
+        orbit: aggregate(taskMeans(entries, metric)),
+        official: rule ? officialValue(officialEntries, rule, officialName) : null,
         entries,
         ...(lookup && {
           tokenUsage: tokenUsage(solveRuns(ts, lookup)),
-          costs: reportCosts(job, ts, lookup),
+          costs: reportCosts(ts, lookup, taskForSample),
         }),
       };
     }),
@@ -378,13 +405,12 @@ export function buildReport(
 
 /** Freeze every solve attempt, including missing records, and deduplicate shared batch Runs. */
 function reportCosts(
-  job: BenchJob,
   trials: Trial[],
-  getRun: (id: string) => Run | null,
+  getRun: (id: string) => ReportRun | null,
+  taskForSample: (id: string) => string | undefined,
 ): NonNullable<BenchReport["methods"][number]["costs"]> {
   const owners = new Map<string, { tasks: Set<string>; complete: boolean }>();
-  const byTrial = new Map(trials.map((t) => [t.id, t.task]));
-  const bySample = new Map(job.spec.samplePlan?.items.map((s) => [s.sampleId, s.taskId]));
+  let byTrial: Map<string, string> | undefined;
   for (const trial of trials)
     for (const attempt of [trial, ...(trial.priorAttempts ?? [])]) {
       const id = attempt.solveRunId;
@@ -392,7 +418,11 @@ function reportCosts(
       const own = owners.get(id) ?? { tasks: new Set<string>(), complete: true };
       own.tasks.add(trial.task);
       for (const member of attempt.batch?.plan.members ?? []) {
-        const task = bySample.get(member.sampleRef) ?? byTrial.get(member.trialId);
+        let task = taskForSample(member.sampleRef);
+        if (task === undefined) {
+          byTrial ??= new Map(trials.map((t) => [t.id, t.task]));
+          task = byTrial.get(member.trialId);
+        }
         if (task) own.tasks.add(task);
         else own.complete = false;
       }
@@ -412,7 +442,7 @@ function reportCosts(
 }
 
 /** Saved solve interval and usage, also usable for explicit post-cleanup cost snapshots. */
-export function reportRunCost(run: Run | null) {
+export function reportRunCost(run: ReportRun | null) {
   const start = run?.startedAt ? Date.parse(run.startedAt) : Number.NaN;
   const end = run?.endedAt ? Date.parse(run.endedAt) : Number.NaN;
   const wallSeconds =
@@ -534,21 +564,24 @@ export function matchingSamples(task: string, columns: ReturnType<typeof metricS
  */
 export function compareJobs(
   jobs: { job: BenchJob; trials: Trial[] }[],
-  getRun?: (id: string) => Run | null,
+  getRun?: (id: string) => ReportRun | null,
 ): BenchCompare {
   // Reserve IDs before using display names so a name cannot take another job's fallback.
   const ids = new Set(jobs.map(({ job }) => job.id));
   const keys = new Set<string>();
-  const columns = jobs.flatMap(({ job, trials }) =>
-    job.spec.methods.map((m) => {
+  const columns = jobs.flatMap(({ job, trials }) => {
+    const byMethod = Map.groupBy(trials, (t) => t.method);
+    return job.spec.methods.map((m) => {
       let key = jobs.length > 1 ? `${job.spec.name ?? job.id}/${m.name}` : m.name;
       if (keys.has(key) || (job.spec.name && job.spec.name !== job.id && ids.has(job.spec.name)))
         key = `${job.id}/${m.name}`;
       keys.add(key);
-      const own = trials.filter((t) => t.method === m.name);
-      return { key, jobId: job.id, method: m.name, trials: own, valid: own.filter(isValid) };
-    }),
-  );
+      const own = byMethod.get(m.name) ?? [];
+      const valid = own.filter(isValid);
+      const byTask = Map.groupBy(own, (t) => t.task);
+      return { key, jobId: job.id, method: m.name, trials: own, valid, byTask };
+    });
+  });
   const comparedJobs = jobs.map(({ job }) => job);
   const metrics = sharedMetrics(comparedJobs);
   const tasks = [...new Set(jobs.flatMap(({ trials }) => trials.map((t) => t.task)))].sort();
@@ -559,8 +592,8 @@ export function compareJobs(
     task,
     counts: Object.fromEntries(
       columns.map((c) => {
-        const ts = c.trials.filter((t) => t.task === task);
-        return [c.key, ts.length ? `${ts.filter(isValid).length}/${ts.length}` : ""];
+        const ts = c.byTask.get(task);
+        return [c.key, ts ? `${ts.filter(isValid).length}/${ts.length}` : ""];
       }),
     ),
     values: Object.fromEntries(
@@ -614,10 +647,7 @@ export function compareJobs(
               paired: aggregate(x, paired),
               diff:
                 i > 0 && base && !unpairedReason
-                  ? pairedDiff(
-                      constrained ? new Map([...base].filter(([task]) => paired.has(task))) : base,
-                      constrained ? new Map([...x].filter(([task]) => paired.has(task))) : x,
-                    )
+                  ? pairedDiff(base, x, constrained ? paired : undefined)
                   : null,
             },
           ];

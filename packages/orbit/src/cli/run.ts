@@ -1,11 +1,11 @@
-import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import {
-  type DoctorCheck,
+  Folder,
   fitRunName,
   isTerminal,
   type Run,
+  type RunCursor,
   type RunSpecInput,
   RunSubmissionRequestId,
   runDisplayName,
@@ -14,7 +14,8 @@ import { exec } from "../lib/exec.ts";
 import { detectAgent } from "./agent.ts";
 import { parseDataset } from "./cluster.ts";
 import { formatDoctor } from "./format.ts";
-import { collect, kv, num } from "./options.ts";
+import { runWaitError } from "./logs.ts";
+import { collect, integer, kv, num, resolveCliPath } from "./options.ts";
 
 export interface RunOpts {
   name?: string;
@@ -72,7 +73,7 @@ export function addRunOptions(cmd: Command): Command {
     .option("--no-project", "do not mount or snapshot any project")
     .option("--image <image>", "docker image")
     .option("--dockerfile <path>", "build the image from this Dockerfile (context: its directory)")
-    .option("--gpus <n>", "number of GPUs", num, 0)
+    .option("--gpus <n>", "number of GPUs", integer, 0)
     .option("--gpu-mem <GB>", "minimum physical memory per GPU", num)
     .option(
       "--gpu-reserve <GiB>",
@@ -143,12 +144,11 @@ export function addRunOptions(cmd: Command): Command {
 export async function preflight(
   c: OrbitClient,
   spec: RunSpecInput,
-  o: Pick<RunOpts, "check" | "json">,
-  additional: DoctorCheck[] = [],
+  o: Pick<RunOpts, "check" | "json" | "requestId">,
 ): Promise<boolean> {
+  // The daemon resolves accepted requests before checking today's admission conditions.
+  if (o.requestId && !o.check) return true;
   const r = await c.check(spec);
-  r.checks.unshift(...additional);
-  r.ok = r.ok && additional.every((check) => check.ok);
   if (o.check) {
     console.log(o.json ? JSON.stringify(r, null, 2) : formatDoctor(r));
     if (!r.ok) process.exitCode = 1;
@@ -189,8 +189,9 @@ export async function smokeRun(
     console.error(`smoke run ${r.id} succeeded`);
     return r.id;
   }
+  const inspect = r.cleanup === "failed" ? "show" : "logs";
   console.error(
-    `smoke run ${r.id} ${r.state}${r.reason ? ` (${r.reason})` : ""}; nothing else submitted (orbit logs ${r.id})`,
+    `smoke run ${r.id} ${waitStatus(r)}; nothing else submitted (orbit ${inspect} ${r.id})`,
   );
   process.exitCode = 1;
   return null;
@@ -201,15 +202,15 @@ async function gitRoot(dir: string): Promise<string | null> {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
-export async function buildSpec(
-  o: RunOpts,
-  command: string[],
-  params: Record<string, string> = {},
-): Promise<RunSpecInput> {
+export async function buildSpec(o: RunOpts, command: string[]): Promise<RunSpecInput> {
   if (!o.image && !o.dockerfile) throw new Error("--image or --dockerfile is required");
   if (o.manual && o.smoke) throw new Error("--manual cannot be combined with --smoke");
+  if (o.folder) {
+    const folder = Folder.safeParse(o.folder);
+    if (!folder.success) throw new Error(folder.error.issues[0]?.message ?? "invalid folder");
+  }
   let project: string | undefined;
-  if (typeof o.project === "string") project = resolve(o.project);
+  if (typeof o.project === "string") project = resolveCliPath(o.project);
   else if (o.project !== false && (await gitRoot(process.cwd()))) project = process.cwd();
   const mounts = o.mount.map((m) => {
     const parts = m.split(":");
@@ -217,17 +218,24 @@ export async function buildSpec(
     if (!source || !target || parts.length > 3 || (mode && mode !== "rw" && mode !== "ro")) {
       throw new Error(`--mount must be SRC:DST[:rw]: ${m}`);
     }
-    return { source: resolve(source), target, mode: (mode as "rw" | "ro" | undefined) ?? "ro" };
+    return {
+      source: resolveCliPath(source),
+      target,
+      mode: (mode as "rw" | "ro" | undefined) ?? "ro",
+    };
   });
   const datasets = o.dataset.map(parseDataset);
-  const gpuIds = o.gpuIds?.split(",").filter(Boolean);
+  const gpuIds = o.gpuIds
+    ?.split(",")
+    .filter(Boolean)
+    .map((id) => id.trim());
   return {
     name: o.name,
     group: o.group,
     manual: o.manual,
     project,
     image: o.image,
-    dockerfile: o.dockerfile ? resolve(o.dockerfile) : undefined,
+    dockerfile: o.dockerfile ? resolveCliPath(o.dockerfile) : undefined,
     command,
     resources: {
       // Pinned GPUs without a count: one per pinned id.
@@ -252,9 +260,69 @@ export async function buildSpec(
     timeoutMin: o.timeout,
     checkpoint: o.checkpoint === undefined ? undefined : { maxSizeGB: o.checkpoint },
     tags: kv(o.tag, "--tag"),
-    params,
+    params: {},
     agent: detectAgent(),
   };
+}
+
+export type WaitSummary = Pick<Run, "id" | "state" | "reason" | "cleanup">;
+
+function waitStatus({ state, reason, cleanup }: WaitSummary): string {
+  return `${state}${reason ? ` (${reason})` : ""}${cleanup !== "done" ? `; cleanup ${cleanup}` : ""}`;
+}
+
+/** Resolve and validate the entire group before waiting, prompting or deleting. */
+export async function runTargets(
+  connect: () => Promise<OrbitClient>,
+  ids: string[],
+  group?: string,
+  finished?: Map<string, WaitSummary>,
+) {
+  if (group === "") throw new Error("--group must not be empty");
+  if (!ids.length && !group) throw new Error("give run ids or --group");
+  const client = await connect();
+  const targets = new Set(ids);
+  if (group) {
+    const limit = 500;
+    const seen = new Set<string>();
+    let before: RunCursor | undefined;
+    for (;;) {
+      const { runs, next } = await client.listPage({ group, before, limit });
+      if (runs.length > limit) throw new Error("daemon exceeded the run page limit");
+      for (const { id, createdAt, spec, state, reason, cleanup } of runs) {
+        if (spec.group !== group)
+          throw new Error("daemon returned a run outside the requested group");
+        if (
+          !id ||
+          !createdAt ||
+          seen.has(id) ||
+          (before &&
+            (createdAt > before.createdAt || (createdAt === before.createdAt && id >= before.id)))
+        )
+          throw new Error("daemon returned invalid or repeated group runs");
+        seen.add(id);
+        targets.add(id);
+        if (finished && isTerminal(state) && cleanup === "done")
+          finished.set(id, { id, state, reason, cleanup });
+        before = { createdAt, id };
+      }
+      if (next === null) {
+        // Older daemons can omit next, which the client decodes as null.
+        if (runs.length === limit)
+          throw new Error("missing run page cursor. Update or restart the daemon.");
+        if (runs.length) {
+          const end = await client.listPage({ group, before, limit: 1 });
+          if (end.runs.length || end.next !== null)
+            throw new Error("incomplete group listing. Update or restart the daemon.");
+        }
+        break;
+      }
+      if (!runs.length || next?.id !== before?.id || next?.createdAt !== before?.createdAt)
+        throw new Error("daemon returned an invalid run page cursor");
+    }
+  }
+  if (!targets.size) throw new Error("give run ids or --group");
+  return { client, targets: [...targets] };
 }
 
 /** Wait for all runs to finish; exit code 1 if any did not succeed. */
@@ -263,24 +331,28 @@ export async function waitAll(
   ids: string[],
   json: boolean,
   single = false,
+  finished?: ReadonlyMap<string, WaitSummary>,
 ): Promise<void> {
   const done: Run[] = [];
+  let failed = false;
   for (const id of ids) {
-    const r = await waitUntilCleaned(client, id);
-    done.push(r);
-    if (!json)
-      console.log(
-        `${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}${r.cleanup !== "done" ? `; cleanup ${r.cleanup}` : ""}`,
-      );
+    let r = finished?.get(id);
+    if (!r) {
+      const run = await waitUntilCleaned(client, id);
+      if (json) done.push(run);
+      r = run;
+    }
+    if (r.state !== "succeeded" || r.cleanup !== "done") failed = true;
+    if (!json) console.log(`${r.id}  ${waitStatus(r)}`);
   }
   if (json) console.log(JSON.stringify(single ? done[0] : done, null, 2));
-  if (done.some((r) => r.state !== "succeeded" || r.cleanup !== "done")) process.exitCode = 1;
+  if (failed) process.exitCode = 1;
 }
 
 /** Expand `a=1,2 b=x,y` into the cartesian product of parameter assignments. */
-export function expandGrid(params: string[]): Record<string, string>[] {
+export function expandGrid(params: string[], firstOnly = false): Record<string, string>[] {
   if (params.length === 0) throw new Error("give at least one --param KEY=V1,V2,...");
-  let grid: Record<string, string>[] = [{}];
+  const dimensions = new Map<string, string[]>();
   for (const p of params) {
     const i = p.indexOf("=");
     if (i <= 0) throw new Error(`--param must be KEY=V1,V2,...: ${p}`);
@@ -292,7 +364,14 @@ export function expandGrid(params: string[]): Record<string, string>[] {
       .split(",")
       .filter((v) => v !== "");
     if (values.length === 0) throw new Error(`--param ${key} has no values`);
-    grid = grid.flatMap((g) => values.map((v) => ({ ...g, [key]: v })));
+    const previous = dimensions.get(key);
+    if (previous) previous.push(...values);
+    else dimensions.set(key, values);
+  }
+  let grid: Record<string, string>[] = [{}];
+  for (const [key, values] of dimensions) {
+    const choices = firstOnly ? values.slice(0, 1) : values;
+    grid = grid.flatMap((g) => choices.map((v) => ({ ...g, [key]: v })));
   }
   return grid;
 }
@@ -302,7 +381,17 @@ export function substitute(command: string[], params: Record<string, string>): s
 }
 
 export async function waitUntilCleaned(client: OrbitClient, id: string): Promise<Run> {
-  let run = await client.get(id);
-  while (!isTerminal(run.state) || run.cleanup === "pending") run = await client.wait(id, 60);
-  return run;
+  try {
+    let run = await client.get(id);
+    if (run.state === "queued" && run.placement?.mode === "manual") {
+      const group = run.spec.group ? ` in group ${run.spec.group}` : "";
+      console.error(
+        `Run ${id}${group} is waiting for manual placement. Choose a node in Resources or run \`orbit place ${id} --node NAME\` in another terminal.`,
+      );
+    }
+    while (!isTerminal(run.state) || run.cleanup === "pending") run = await client.wait(id, 60);
+    return run;
+  } catch (error) {
+    throw runWaitError(error, id);
+  }
 }

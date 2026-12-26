@@ -327,11 +327,44 @@
   font-size: var(--fs-sm);
   color: var(--text-3);
 }
-.sc-filters label {
+.sc-filters > label,
+.sc-long-filter {
   display: grid;
   min-width: 0;
   gap: 4px;
   flex: 1 1 115px;
+}
+.sc-long-filter {
+  flex-basis: 180px;
+  position: relative;
+}
+.sc-long-filter > svg {
+  position: absolute;
+  pointer-events: none;
+  right: 8px;
+  bottom: calc((var(--ctrl-sm) - 13px) / 2);
+}
+.sc-long-filter .orbit-select-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  width: 100%;
+}
+.sc-long-filter .orbit-select-menu.is-above {
+  top: auto;
+  bottom: calc(var(--ctrl-sm) + 4px);
+}
+.sc-long-filter .orbit-select-list {
+  display: block;
+  max-height: min(260px, 40dvh);
+}
+.sc-long-filter .orbit-select-opt {
+  position: absolute;
+  top: 0;
+  height: 34px;
+}
+.sc-long-filter .orbit-select-opt:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .sc-filters .input {
   min-width: 0;
@@ -339,6 +372,10 @@
   height: var(--ctrl-sm);
   padding: 2px 6px;
   font-size: var(--fs-sm);
+}
+.sc-long-filter .input {
+  padding-right: 26px;
+  text-overflow: ellipsis;
 }
 .sc-chart .sc-tools button[aria-expanded="true"] {
   color: var(--accent-strong);

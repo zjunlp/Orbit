@@ -9,8 +9,9 @@ import {
   type MetricView,
   useMetricPage,
 } from "../components/MetricControls.tsx";
+import { ReadStatus } from "../components/ReadStatus.tsx";
 import { TopBar } from "../components/TopBar.tsx";
-import { Empty, Link, Loading, StateBadge, StateIcon } from "../components/ui.tsx";
+import { CopyButton, Empty, Link, Loading, StateBadge, StateIcon } from "../components/ui.tsx";
 import { api, HttpError, type Metrics, type Run } from "../lib/api.ts";
 import { meanCurve } from "../lib/chart-data.ts";
 import { stats } from "../lib/ema.ts";
@@ -27,10 +28,10 @@ import {
   shellQuote,
 } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
-import { loadRun, useRuns, useRunsState } from "../lib/runs-store.ts";
+import { loadRun, reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
+import { MAX_COMPARE_RUNS, selectionHash } from "./runs/filters.tsx";
 
-const MAX_RUNS = 40;
 const lowerIsBetter = (k: string) =>
   /loss|err|perplex|ppl|mse|mae|rmse|time|latency|wer|cer/i.test(k);
 
@@ -55,24 +56,33 @@ interface Row {
 export function Compare() {
   const loc = useLocation();
   const all = useRuns();
-  const { loaded, connected, runs: byId } = useRunsState();
+  const { loaded, connected, runs: byId, error, refreshing, receivedAt } = useRunsState();
   const idsParam = loc.query.get("ids");
-  const selectedIds = useMemo(
-    () => [...new Set(idsParam?.split(",").filter(Boolean) ?? [])].slice(0, MAX_RUNS),
-    [idsParam],
-  );
   const group = loc.query.get("group");
   const baseId = loc.query.get("base");
+  // Pin a baseline outside the first page so changing the baseline cannot also swap a Run.
+  const keepId = loc.query.get("keep") ?? baseId;
   // Seeds are averaged by default when they vary; ?agg=none shows every run.
   const agg = loc.query.get("agg");
 
-  const runs = useMemo(() => {
-    let list: Run[] = [];
-    if (idsParam) {
-      list = selectedIds.map((id) => byId.get(id)).filter((r): r is Run => Boolean(r));
-    } else if (group) list = all.filter((r) => r.spec.group === group).reverse();
-    return list.slice(0, MAX_RUNS);
-  }, [all, byId, idsParam, selectedIds, group]);
+  const requestedIds = useMemo(() => {
+    if (idsParam) return [...new Set(idsParam.split(",").filter(Boolean))];
+    if (!group) return [];
+    return all
+      .filter((r) => r.spec.group === group)
+      .map((r) => r.id)
+      .reverse();
+  }, [all, idsParam, group]);
+  const selectedIds = useMemo(() => {
+    const ids = requestedIds.slice(0, MAX_COMPARE_RUNS);
+    if (keepId && !ids.includes(keepId) && requestedIds.includes(keepId))
+      ids[ids.length - 1] = keepId;
+    return ids;
+  }, [requestedIds, keepId]);
+  const runs = useMemo(
+    () => selectedIds.map((id) => byId.get(id)).filter((r): r is Run => Boolean(r)),
+    [byId, selectedIds],
+  );
 
   const missing = selectedIds.filter((id) => !byId.has(id));
   const lookup = useAsync(
@@ -97,11 +107,16 @@ export function Compare() {
       await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
       return failures;
     },
-    [loaded, idsParam],
-    { resetKey: idsParam },
+    [loaded],
+    { resetKey: idsParam ? JSON.stringify([loaded, selectedIds]) : null },
   );
 
-  const runKey = JSON.stringify(runs.map((r) => [r.id, r.state, r.cleanup, r.recordSync]));
+  // Each individual lookup updates the shared list. Read the available set at the start and
+  // end of the batch, with normal polling in between if a lookup is slow.
+  const resolving = loaded && lookup.loading && missing.length > 0;
+  const runKey = resolving
+    ? null
+    : JSON.stringify(runs.map((r) => [r.id, r.state, r.cleanup, r.recordSync]));
   const collecting = runs.some(
     (r) => isActive(r.state) || r.cleanup === "pending" || r.recordSync === "pending",
   );
@@ -126,7 +141,7 @@ export function Compare() {
     },
     [runKey, connected],
     {
-      poll: collecting,
+      poll: collecting || resolving,
       pollMs: 5000,
       resetKey: idsParam ? `ids:${selectedIds.join(",")}` : `group:${group}`,
     },
@@ -226,8 +241,20 @@ export function Compare() {
 
   const baseRow = rows.find((r) => r.runs.some((x) => x.id === base?.id)) ?? rows[0];
 
-  if (!idsParam && !group) return <ComparePicker runs={all} />;
   if (!loaded) return <Loading />;
+  const readError =
+    !idsParam && error ? (
+      <ReadStatus
+        label="runs"
+        state={{
+          data: receivedAt ? { receivedAt } : undefined,
+          error,
+          loading: refreshing,
+          reload: reloadRuns,
+        }}
+      />
+    ) : null;
+  if (!idsParam && !group) return <ComparePicker runs={all} readError={readError} />;
 
   const title = group ?? `${runs.length} runs`;
   const tableKeys = pageKeys;
@@ -261,13 +288,25 @@ export function Compare() {
       </TopBar>
       <MetricControls view={view} set={(p) => setView({ ...view, ...p })}>
         <span className="faint" style={{ fontSize: 12 }}>
-          {runs.length} runs{runs.length === MAX_RUNS ? " (max)" : ""}
+          {runs.length} runs{runs.length === MAX_COMPARE_RUNS ? " (max)" : ""}
           {aggKey && ` → ${rows.length} groups (mean ± std over ${aggKey})`}
         </span>
       </MetricControls>
       <MetricPager page={page} />
       <div className="page">
         <div className="page-pad col" style={{ gap: 16 }}>
+          {readError}
+          {requestedIds.length > MAX_COMPARE_RUNS && (
+            <div className="callout warn" role="status" style={{ flexWrap: "wrap" }}>
+              <span className="grow">
+                Comparing up to {MAX_COMPARE_RUNS} of {requestedIds.length} runs. Metrics and
+                aggregates cover only the displayed runs.
+              </span>
+              <Link className="btn sm" href={`/runs?flat=1#${selectionHash(selectedIds)}`}>
+                Edit comparison
+              </Link>
+            </div>
+          )}
           {missing.length > 0 && (
             <section
               className="callout col"
@@ -323,7 +362,9 @@ export function Compare() {
                 <strong role="status">
                   {metricReads.loading
                     ? "Refreshing metrics…"
-                    : `Last refresh: ${runs.filter((r) => metricReads.data?.[r.id] && !metricReads.data[r.id]?.error).length} of ${runs.length} reads succeeded`}
+                    : resolving
+                      ? "Loading selected runs before the next metrics update…"
+                      : `Last refresh: ${runs.filter((r) => metricReads.data?.[r.id] && !metricReads.data[r.id]?.error).length} of ${runs.length} reads succeeded`}
                 </strong>
                 <button
                   type="button"
@@ -385,7 +426,9 @@ export function Compare() {
             </section>
           )}
           {runs.length === 0 ? (
-            <Empty title="No runs to compare" />
+            readError || missing.length ? null : (
+              <Empty title="No runs to compare" />
+            )
           ) : (
             <>
               <section className="card" style={{ minWidth: 0 }}>
@@ -439,7 +482,13 @@ export function Compare() {
                                 type="button"
                                 className="btn ghost sm icon"
                                 title="Use as baseline"
-                                onClick={() => setQuery({ base: first.id })}
+                                aria-pressed={isBase}
+                                onClick={() =>
+                                  setQuery({
+                                    base: first.id,
+                                    keep: requestedIds.length > MAX_COMPARE_RUNS ? keepId : null,
+                                  })
+                                }
                                 style={{ color: isBase ? "var(--st-cancelled)" : undefined }}
                               >
                                 <IconStar size={13} fill={isBase ? "currentColor" : "none"} />
@@ -878,11 +927,19 @@ function ConfigDiff({
   );
 }
 
-function ComparePicker({ runs }: { runs: Run[] }) {
+const exampleSweep =
+  "orbit sweep --image python:3.12-slim --no-project --cpus 1 --mem 1 -p seed=1,2,3 -- echo '{seed}'";
+
+function ComparePicker({ runs, readError }: { runs: Run[]; readError: React.ReactNode }) {
   const groups = useMemo(() => {
     const m = new Map<string, Run[]>();
-    for (const r of runs)
-      if (r.spec.group) m.set(r.spec.group, [...(m.get(r.spec.group) ?? []), r]);
+    for (const r of runs) {
+      const group = r.spec.group;
+      if (!group) continue;
+      const list = m.get(group);
+      if (list) list.push(r);
+      else m.set(group, [r]);
+    }
     return [...m.entries()];
   }, [runs]);
   return (
@@ -890,14 +947,25 @@ function ComparePicker({ runs }: { runs: Run[] }) {
       <TopBar crumbs={[{ label: "Runs", href: "/runs" }, { label: "Compare runs" }]} />
       <div className="page">
         <div className="page-pad">
+          {readError}
           {groups.length === 0 ? (
-            <Empty title="Nothing to compare yet" icon={<IconCompare size={30} />}>
-              <p>
-                Launch a sweep (
-                <code>orbit sweep -p seed=1,2,3 -- python train.py --seed {"{seed}"}</code>) or
-                select runs with <code>x</code> in the Runs list.
-              </p>
-            </Empty>
+            !readError && (
+              <Empty title="Nothing to compare yet" icon={<IconCompare size={30} />}>
+                <p>
+                  Select runs with <code>x</code> in the <Link href="/runs">Runs list</Link>, or
+                  launch a sample sweep.
+                </p>
+                <div
+                  className="cmd"
+                  style={{ textAlign: "left", paddingRight: 42, wordBreak: "normal" }}
+                >
+                  {exampleSweep}
+                  <span className="copy">
+                    <CopyButton text={exampleSweep} title="Copy sweep command" />
+                  </span>
+                </div>
+              </Empty>
+            )
           ) : (
             <>
               <p className="muted" style={{ marginTop: 0 }}>

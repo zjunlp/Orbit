@@ -1,16 +1,54 @@
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { join } from "node:path";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import {
+  checkedDataTree,
+  checkedRecordDirectory,
+  type OrbitPaths,
+  physicalPath,
+  runDirs,
+} from "../../config/paths.ts";
 import {
   BenchmarkInput,
   type PreparationInput,
   type PreparationPreview,
   type PreparationRecipe,
   type PreparationResource,
+  type Run,
 } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
 import { matchesIntegration, supportedBenchmarks } from "./benchmarks/index.ts";
 import { previewInstanceImages } from "./benchmarks/swebench.ts";
 import { preparationDefinition } from "./preparation-recipes.ts";
+
+/** New plans follow their Run. Older installations kept individual plans under bench/. */
+export function savedPlanFile(
+  paths: OrbitPaths,
+  run: Run,
+  kind: "pull" | "preparation",
+): string | undefined {
+  const file = run.spec.command.at(-1);
+  if (!file || file !== resolve(file)) return;
+  const name = basename(file);
+  let dir: string;
+  if (name === basename(runDirs(paths, run.id).processPlan))
+    dir = checkedRecordDirectory(paths, "runs", run.id);
+  else if (name.startsWith(`${kind}-`) && name.endsWith(".json"))
+    dir = checkedDataTree(paths, "bench");
+  else return;
+  // Only read through the current, checked root, even if an older command used an alias.
+  if (dirname(file) !== dir && physicalPath(dirname(file)) !== physicalPath(dir)) return;
+  const plan = join(dir, name);
+  return lstatSync(plan, { throwIfNoEntry: false })?.isFile() ? plan : undefined;
+}
 
 type Input = ReturnType<typeof PreparationInput.parse>;
 
@@ -65,7 +103,8 @@ export function checkPreparationSettings(family: string, input: Input) {
     throw new UserError(
       "hostNamespaces requires allow on a generated Embodied First Exam registration",
     );
-  if (file && !file.startsWith("/")) throw new UserError("Use an absolute registration file path.");
+  if (file !== undefined && !file.startsWith("/"))
+    throw new UserError("Use an absolute registration file path.");
   return file;
 }
 

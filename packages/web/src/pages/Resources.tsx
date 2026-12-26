@@ -19,6 +19,7 @@ import {
   adaptiveDiagnostics,
   ago,
   dateTime,
+  diskReading,
   duration,
   queuedFor,
   runPath,
@@ -28,26 +29,27 @@ import { setQuery, useLocation } from "../lib/router.ts";
 import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 import { AssignmentButton, PlacementBoard, QueueEntry } from "./Placement.tsx";
-import { ServerAccess, ServerPool, serverMode } from "./ServerPool.tsx";
+import { ServerAccess, type ServerChanges, ServerPool, serverMode } from "./ServerPool.tsx";
 
 const pct = (a: number, b: number) => (b > 0 ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
 const gib = (mib: number) => (mib / 1024).toFixed(mib >= 10240 ? 0 : 1);
 
 export function Resources() {
-  const ledger = useAsync((signal) => api.ledger(signal), [], { poll: true, pollMs: 3000 });
+  const [checkingServers, setCheckingServers] = useState(false);
+  const ledger = useAsync(
+    async (signal) => {
+      const report = await api.ledger(signal);
+      if (!signal.aborted) setCheckingServers(false);
+      return report;
+    },
+    [],
+    { poll: true, pollMs: 3000 },
+  );
   const runs = useRuns();
   const runDetails = useRunsState();
-  const [retryingDetails, setRetryingDetails] = useState(false);
-  const retryDetails = async () => {
-    setRetryingDetails(true);
-    try {
-      await reloadRuns();
-    } finally {
-      setRetryingDetails(false);
-    }
-  };
+  const disconnected = runDetails.loaded && !runDetails.connected;
   const loc = useLocation();
-  const byId = new Map(runs.map((r) => [r.id, r]));
+  const byId = runDetails.runs;
   const d = ledger.data;
   const requestedNode = loc.query.get("node") || null;
   const loaded = Boolean(d);
@@ -68,6 +70,19 @@ export function Resources() {
     );
 
   const local = d.resources.node;
+  // Registration can also change an existing server's execution mode. Wait for the
+  // post-write snapshot before allowing another edit, without disabling every poll.
+  const changes: ServerChanges = {
+    blocked: ledger.error
+      ? "Refresh resources before changing servers."
+      : checkingServers
+        ? "Refreshing server list…"
+        : "",
+    onChange: () => {
+      setCheckingServers(true);
+      ledger.reload();
+    },
+  };
   const worker = d.nodes.find((n) => n.name === requestedNode) ?? null;
   const missingNode = requestedNode && requestedNode !== local && !worker ? requestedNode : null;
   const pick = (name: string | null, gpu?: number) =>
@@ -184,19 +199,24 @@ export function Resources() {
               </button>
             </div>
           )}
-          {runDetails.error && (
-            <div className="callout resource-queue-metadata-error" role="alert">
+          {(runDetails.error || disconnected) && (
+            <div
+              className="callout resource-queue-metadata-error"
+              role={runDetails.error ? "alert" : "status"}
+            >
               <span>
-                Run details could not be loaded. {runDetails.error} Search results and Run counts
-                may be incomplete.
+                {runDetails.error
+                  ? `Run details could not be loaded. ${runDetails.error}`
+                  : "Live Run updates disconnected."}{" "}
+                Search results, assignments and Run counts may be out of date.
               </span>
               <button
                 type="button"
                 className="btn sm"
-                disabled={retryingDetails}
-                onClick={() => void retryDetails()}
+                disabled={runDetails.refreshing}
+                onClick={() => void reloadRuns()}
               >
-                Retry run details
+                {runDetails.error ? "Retry run details" : "Refresh run details"}
               </button>
             </div>
           )}
@@ -210,7 +230,7 @@ export function Resources() {
               </Empty>
             </section>
           ) : worker ? (
-            <WorkerDetail n={worker} runs={runs} byId={byId} reload={ledger.reload} />
+            <WorkerDetail n={worker} runs={runs} byId={byId} changes={changes} />
           ) : (
             <>
               {!requestedNode && (
@@ -226,12 +246,15 @@ export function Resources() {
                         Queue <span className="sub">{d.queued.length} waiting</span>
                       </div>
                       <ResourceQueue
-                        rows={d.queued.map((q) => ({ id: q.runId, reason: q.reason }))}
-                        byId={byId}
+                        rows={d.queued.map((q, index) => ({
+                          id: q.runId,
+                          reason: q.reason,
+                          position: index + 1,
+                        }))}
                       />
                     </section>
                   )}
-                  <ServerPool ledger={d} runs={runs} onOpen={pick} reload={ledger.reload} />
+                  <ServerPool ledger={d} runs={runs} onOpen={pick} changes={changes} />
                 </PlacementBoard>
               )}
               {!requestedNode && <h3 className="section-title">Local details · {local}</h3>}
@@ -439,12 +462,7 @@ function NodeDetail({
           l={`memory used · ${leasedMem} GB leased`}
           frac={1 - res.memory.availableGB / res.memory.totalGB}
         />
-        <Stat
-          eyebrow="Disk storage"
-          v={`${res.disk.freeGB.toFixed(0)} GB`}
-          l={`disk free · ${res.disk.path}`}
-          frac={res.disk.freeGB / res.disk.totalGB}
-        />
+        <DiskStat disk={res.disk} />
         <Stat eyebrow="Scheduler queue" v={String(queued)} l="runs queued" />
       </div>
 
@@ -738,12 +756,7 @@ function ObservedDetail({ res, byId }: { res: NodeResources; byId: Map<string, R
           l={`${res.memory.totalGB.toFixed(1)} GB total`}
           frac={res.memory.availableGB / res.memory.totalGB}
         />
-        <Stat
-          eyebrow="Disk free"
-          v={`${res.disk.freeGB.toFixed(0)} GB`}
-          l={`${res.disk.totalGB.toFixed(0)} GB total · ${res.disk.path}`}
-          frac={res.disk.freeGB / res.disk.totalGB}
-        />
+        <DiskStat disk={res.disk} observed />
       </div>
       <GpuList res={res} byId={byId} />
     </>
@@ -797,12 +810,12 @@ function WorkerDetail({
   n,
   runs,
   byId,
-  reload,
+  changes,
 }: {
   n: NodeStatus;
   runs: Run[];
   byId: Map<string, Run>;
-  reload: () => void;
+  changes: ServerChanges;
 }) {
   const i = n.info;
   const metadata = useRunsState();
@@ -877,7 +890,7 @@ function WorkerDetail({
               </dd>
             </dl>
           )}
-          <ServerAccess key={String(n.observeOnly)} node={n} reload={reload} />
+          <ServerAccess key={String(n.observeOnly)} node={n} changes={changes} />
         </div>
       </section>
       {waiting.length > 0 && (
@@ -885,11 +898,7 @@ function WorkerDetail({
           <div className="card-h">
             Our runs starting or queued on {n.name} <span className="sub">{waiting.length}</span>
           </div>
-          <ResourceQueue
-            rows={waiting.map((r) => ({ id: r.id, reason: r.reason }))}
-            byId={byId}
-            ordered={false}
-          />
+          <ResourceQueue rows={waiting} ordered={false} />
         </section>
       )}
       {i ? (
@@ -909,11 +918,9 @@ function WorkerDetail({
 
 function ResourceQueue({
   rows,
-  byId,
   ordered = true,
 }: {
-  rows: { id: string; reason: string | null }[];
-  byId: Map<string, Run>;
+  rows: { id: string; reason: string | null; position?: number }[];
   ordered?: boolean;
 }) {
   const region = useRef<HTMLElement>(null);
@@ -921,27 +928,39 @@ function ResourceQueue({
   const search = query.get("queue") ?? "";
   const term = search.trim().toLowerCase();
   const metadata = useRunsState();
-  const searchReady = !term || (metadata.loaded && !metadata.error);
-  const matches = rows
-    .map((row, index) => ({ ...row, position: index + 1 }))
-    .filter((row) => {
-      const run = byId.get(row.id);
-      const owners =
-        run?.queue?.blockedBy.flatMap((owner) => [
-          owner.node,
-          owner.runId,
-          byId.get(owner.runId)?.spec.name,
-        ]) ?? [];
-      return [row.id, run?.spec.name, run?.spec.group, row.reason, ...owners].some((text) =>
-        text?.toLowerCase().includes(term),
-      );
-    });
+  const byId = metadata.runs;
+  // Worker rows come from the paginated Run history, even without search terms.
+  const searchReady =
+    (ordered && !term) ||
+    (metadata.loaded &&
+      !metadata.error &&
+      (ordered
+        ? (metadata.connected && !metadata.refreshing) || rows.every((row) => byId.has(row.id))
+        : !metadata.refreshing));
+  const includes = (text?: string | null) => text?.toLowerCase().includes(term);
+  const matches = term
+    ? rows.filter((row) => {
+        if (includes(row.id) || includes(row.reason)) return true;
+        const run = byId.get(row.id);
+        return (
+          includes(run?.spec.name) ||
+          includes(run?.spec.group) ||
+          run?.queue?.blockedBy.some(
+            (owner) =>
+              includes(owner.node) ||
+              includes(owner.runId) ||
+              includes(byId.get(owner.runId)?.spec.name),
+          )
+        );
+      })
+    : rows;
   const rawPage = query.get("queue_page") ?? "1";
   const requested =
     /^[1-9]\d*$/.test(rawPage) && Number.isSafeInteger(Number(rawPage)) ? Number(rawPage) : 1;
   const pages = Math.max(1, Math.ceil(matches.length / 10));
   const current = Math.min(requested, pages);
-  const visible = matches.slice((current - 1) * 10, current * 10);
+  const pendingPage = !searchReady && requested > pages;
+  const visible = pendingPage ? [] : matches.slice((current - 1) * 10, current * 10);
   useEffect(() => {
     if (!searchReady || rawPage === String(current)) return;
     if (new URLSearchParams(location.search).get("queue_page") !== rawPage) return;
@@ -969,9 +988,9 @@ function ResourceQueue({
         </label>
         <span className="muted" role="status">
           {!searchReady
-            ? metadata.error
-              ? "Search results may be incomplete"
-              : "Loading run details for this search"
+            ? metadata.loaded
+              ? `${term ? "Search" : "Queue"} results may be incomplete`
+              : `Loading run details for this ${term ? "search" : "queue"}`
             : `${matches.length} of ${rows.length} ${ordered ? "queued" : "starting or queued"} runs${matches.length ? ` · showing ${(current - 1) * 10 + 1}–${Math.min(current * 10, matches.length)}` : ""}`}
         </span>
         {search && (
@@ -998,7 +1017,7 @@ function ResourceQueue({
         {visible.map((q) => {
           const run = byId.get(q.id);
           return (
-            <QueueEntry key={q.id} run={run} position={ordered ? q.position : undefined}>
+            <QueueEntry key={q.id} run={run} position={q.position}>
               <div className="queue-entry-header">
                 {ordered && (
                   <span className="queue-position num" title={`Queue position ${q.position}`}>
@@ -1048,7 +1067,7 @@ function ResourceQueue({
           );
         })}
       </ol>
-      {pages > 1 && (
+      {pages > 1 && !pendingPage && (
         <nav className="resource-queue-pages" aria-label="Resource queue pages">
           <button
             type="button"
@@ -1148,6 +1167,20 @@ function RequestedResources({ run }: { run: Run }) {
   );
 }
 
+function DiskStat({ disk, observed }: { disk: NodeResources["disk"]; observed?: boolean }) {
+  const { capacity, warning } = diskReading(disk);
+  const label = observed ? `${disk.totalGB} GB total` : "disk free";
+  return (
+    <Stat
+      eyebrow={observed ? "Disk free" : "Data disk"}
+      v={capacity ? `${disk.freeGB} GB` : "Unavailable"}
+      l={capacity ? `${label} · ${disk.path}` : disk.path}
+      frac={capacity && !warning ? disk.freeGB / disk.totalGB : undefined}
+      warning={warning}
+    />
+  );
+}
+
 /** `frac` fills the main bar; `used` (measured use, e.g. CPUs) is drawn as a thin bar under it. */
 function Stat({
   eyebrow,
@@ -1155,12 +1188,14 @@ function Stat({
   l,
   frac,
   used,
+  warning,
 }: {
   eyebrow?: string;
   v: string;
   l: string;
   frac?: number;
   used?: number;
+  warning?: string;
 }) {
   const f =
     frac === undefined || !Number.isFinite(frac) ? undefined : Math.max(0, Math.min(1, frac));
@@ -1168,6 +1203,7 @@ function Stat({
     <div className="stat">
       {eyebrow && <span className="k">{eyebrow}</span>}
       <span className="v num">{v}</span>
+      {warning && <span className="resource-report-status warn-text">{warning}</span>}
       <span className="l" title={l}>
         {l}
       </span>

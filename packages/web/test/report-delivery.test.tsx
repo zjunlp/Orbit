@@ -113,7 +113,7 @@ it("shows decision-time estimates separately from the observed duration", () => 
     error: null,
     reload: vi.fn(),
   });
-  const html = renderToStaticMarkup(<JobTiming id="j" active={false} />);
+  const html = renderToStaticMarkup(<JobTiming id="j" active={false} generation={1} />);
   expect(html.match(/Docker limit at dispatch/g)).toHaveLength(1);
   expect(html).toContain("Docker limit at dispatch 4 · Ceiling 16");
   expect(html.match(/Estimates at dispatch/g)).toHaveLength(1);

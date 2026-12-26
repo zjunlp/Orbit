@@ -1,25 +1,17 @@
-import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import type {
-  Dataset,
-  DatasetEntry,
+import {
+  type Dataset,
+  type DatasetEntry,
   DatasetPullInput,
-  DatasetPullPreview,
-  DatasetPullStatus,
+  type DatasetPullPreview,
+  type DatasetPullStatus,
 } from "../contracts/index.ts";
+import { downloadRef, downloadSize } from "../lib/download-format.ts";
 import type { Print } from "./auth.ts";
-import { streamLogs } from "./logs.ts";
-
-const collect = (v: string, p: string[]) => [...p, v];
-const fmtBytes = (n: number) =>
-  n >= 1e9
-    ? `${(n / 1e9).toFixed(1)} GB`
-    : n >= 1e6
-      ? `${(n / 1e6).toFixed(1)} MB`
-      : n >= 1e3
-        ? `${(n / 1e3).toFixed(1)} kB`
-        : `${n} B`;
+import { registrationStatus } from "./format.ts";
+import { followRun } from "./logs.ts";
+import { checkInput, collect, optionPath } from "./options.ts";
 
 export function formatDatasets(ds: Dataset[]): string {
   if (ds.length === 0) return "no datasets (orbit pull <dataset>, or orbit data add <name> <path>)";
@@ -78,7 +70,7 @@ export function formatEntry(e: DatasetEntry): string {
 
 function formatPreview(p: DatasetPullPreview): string {
   return [
-    `${p.ref}@${p.version}${p.catalog ? "" : " (direct source)"} → dataset ${p.name}`,
+    `${downloadRef(p)}${p.catalog ? "" : " (direct source)"} → dataset ${p.name}`,
     `Directory: ${p.directory}${p.registered ? " (already pulled; the Run rechecks it)" : ""}`,
     ...p.resources.map(
       (r) => `  ${r.id}: ${r.kind} ${r.url}${r.revision ? ` @ ${r.revision}` : ""} → ${r.path}`,
@@ -92,7 +84,7 @@ function formatPreview(p: DatasetPullPreview): string {
 function formatStatus(s: DatasetPullStatus): string {
   const d = s.dataset;
   return [
-    `${s.state}: ${s.ref}`,
+    `${registrationStatus(s)}: ${s.ref}`,
     ...(d
       ? [
           `Dataset ${d.name}${d.version ? `@${d.version}` : ""} → ${d.path}`,
@@ -101,21 +93,13 @@ function formatStatus(s: DatasetPullStatus): string {
               `  ${id}: ${r.url}${(r.resolved ?? r.revision) ? ` @ ${r.resolved ?? r.revision}` : ""}`,
           ),
           ...(d.source?.bytes !== undefined
-            ? [`  ${d.source.files ?? 0} file(s), ${fmtBytes(d.source.bytes)}`]
+            ? [`  ${d.source.files ?? 0} file(s), ${downloadSize(d.source.bytes)}`]
             : []),
         ]
       : []),
     ...s.pending.map((p) => `Action needed: ${p}`),
     ...(s.state === "pulled" && s.usage.length ? ["Next:", ...s.usage.map((u) => `  ${u}`)] : []),
   ].join("\n");
-}
-
-async function settle(c: OrbitClient, id: string): Promise<DatasetPullStatus> {
-  for (;;) {
-    const status = await c.datasetPullStatus(id);
-    if (status.state !== "running") return status;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
 }
 
 /** `orbit data search|info` (catalog) next to the existing `data ls|add|rm`. */
@@ -168,6 +152,7 @@ export function registerPull(
     .option(
       "--to <dir>",
       "destination on the daemon's machine (default: <data>/datasets/<id>/<version>)",
+      (v) => optionPath("--to", v),
     )
     .option("--name <name>", "local dataset name to register (default: the dataset ID)")
     .option("--include <glob>", "Hugging Face files to keep (repeatable)", collect, [])
@@ -201,9 +186,8 @@ export function registerPull(
           json?: boolean;
         },
       ) => {
-        const c = await client();
         const input: DatasetPullInput = {
-          directory: o.to ? resolve(o.to) : undefined,
+          directory: o.to,
           name: o.name,
           includes: o.include.length ? o.include : undefined,
           sha256: o.sha256,
@@ -213,6 +197,9 @@ export function registerPull(
           tokenEnv: o.tokenEnv,
           acceptTerms: Boolean(o.acceptTerms),
         };
+        if (!ref.trim()) throw new Error("pull requires a dataset name or source");
+        checkInput(DatasetPullInput, input, "pull");
+        const c = await client();
         const preview = await c.datasetPullPlan(ref, input);
         if (o.plan || preview.pending.length) {
           print(o.json, preview, () => formatPreview(preview));
@@ -225,7 +212,7 @@ export function registerPull(
             o.json,
             run,
             () =>
-              `${run.id}: pulling ${preview.ref}@${preview.version} into ${preview.directory}\nFollow: orbit logs ${run.id} -f · Status: orbit data pull-status ${run.id}`,
+              `${run.id}: pulling ${downloadRef(preview)} into ${preview.directory}\nFollow: orbit logs ${run.id} -f · Status: orbit data pull-status ${run.id}`,
           );
           return;
         }
@@ -233,8 +220,10 @@ export function registerPull(
         process.stderr.write(
           `[orbit] Run ${run.id}; Ctrl-C stops following, the pull continues (orbit cancel ${run.id}).\n`,
         );
-        await streamLogs(c, run.id, { follow: true });
-        const status = await settle(c, run.id);
+        const status = await followRun(c, run.id, "pull-status", async (id) => {
+          const result = await c.datasetPullStatus(id);
+          return result.state === "running" ? null : result;
+        });
         console.log(formatStatus(status));
         if (status.state !== "pulled") process.exitCode = 1;
       },

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseDiff, splitRows } from "../src/lib/diff.ts";
+import { diffLineLimit, diffPage, parseDiff } from "../src/lib/diff.ts";
 import { ema, stats } from "../src/lib/ema.ts";
 import { folderError, folderTree } from "../src/lib/folders.ts";
 import { canReadMoreLogs, collapseCR, stripAnsi, toLines } from "../src/lib/log.ts";
@@ -37,9 +37,83 @@ describe("parseDiff", () => {
   });
   it("pairs deletions with additions in split rows", () => {
     const f = parseDiff(PATCH)[0];
-    const rows = splitRows(f?.hunks[0]?.lines ?? []);
+    if (!f) throw new Error("Missing file");
+    const rows = diffPage(PATCH, f, true, 1).hunks[0]?.rows ?? [];
     const changed = rows.find((r) => r.left?.type === "del");
     expect(changed?.right?.text).toBe("lr = 3e-4");
+  });
+  it("decodes Git's UTF-8 octal quoting on binary, deleted and renamed files", () => {
+    const name = String.raw`\344\273\243\347\240\201 #%.ts`;
+    const files = parseDiff(`diff --git "a/${name}" "b/${name}"
+GIT binary patch
+diff --git "a/${name}" "b/${name}"
+deleted file mode 100644
+--- "a/${name}"
++++ /dev/null
+diff --git a/path with spaces "b/${name}"
+rename from path with spaces
+rename to "${name}"
+`);
+    expect(files[0]).toMatchObject({ binary: true, newPath: "代码 #%.ts" });
+    expect(files[1]).toMatchObject({ status: "deleted", oldPath: "代码 #%.ts" });
+    expect(files[2]).toMatchObject({
+      status: "renamed",
+      oldPath: "path with spaces",
+      newPath: "代码 #%.ts",
+    });
+  });
+  it("pairs first, then pages and keeps line numbers and hunk context in both modes", () => {
+    const changes = (sign: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${sign}line${i}\n`).join("");
+    const patch = `diff --git a/x b/x
+@@ -10,205 +20,204 @@ block
+ before
+${changes("-", 203)}${changes("+", 202)} after
+@@ -999 +888 @@ other
+-old
+\\ No newline at end of file
++new`;
+    const file = parseDiff(patch)[0];
+    if (!file) throw new Error("Missing file");
+    const split = diffPage(patch, file, true, 2);
+    expect(split.count).toBe(206);
+    expect(split.hunks[0]?.header).toContain("block");
+    expect(split.hunks[0]?.rows[0]).toMatchObject({
+      left: { text: "line199", old: 210 },
+      right: { text: "line199", new: 220 },
+    });
+    expect(split.hunks[0]?.rows[3]).toMatchObject({
+      left: { text: "line202", old: 213 },
+      right: null,
+    });
+    expect(split.hunks[0]?.rows[4]?.left).toMatchObject({ text: "after", old: 214, new: 223 });
+    expect(split.hunks[1]?.rows[0]).toMatchObject({
+      left: { text: "old", old: 999 },
+      right: { text: "new", new: 888 },
+    });
+    const unified = diffPage(patch, file, false, 2);
+    expect(unified.count).toBe(409);
+    expect(unified.hunks[0]?.rows[0]).toMatchObject({
+      left: { text: "line199", old: 210 },
+      right: null,
+    });
+    expect(unified.hunks[0]?.rows[4]).toMatchObject({
+      left: null,
+      right: { text: "line0", new: 21 },
+    });
+    expect(diffPage(patch, file, false, 3).hunks[1]?.rows[1]?.right).toMatchObject({
+      text: "new",
+      new: 888,
+    });
+  });
+  it("marks oversized lines and does not borrow line numbers after a malformed header", () => {
+    const patch = `diff --git a/x b/x\n@@ -1 +1 @@\n+${"x".repeat(diffLineLimit + 1)}\n@@ broken\n+wrong\n`;
+    const file = parseDiff(patch)[0];
+    if (!file) throw new Error("Missing file");
+    expect(file).toMatchObject({ longLines: true, incomplete: true, additions: 1 });
+    expect(diffPage(patch, file, false, 1).hunks[0]?.rows[0]?.right?.text).toBe(
+      `${"x".repeat(diffLineLimit)}…`,
+    );
   });
 });
 
@@ -149,13 +223,13 @@ describe("folders", () => {
     const t = folderTree([
       { path: "rcb/noskills", runs: 4, jobs: 1, active: 1, sizeBytes: 100, updatedAt: at },
       { path: "rcb/skills", runs: 2, jobs: 1, active: 0, sizeBytes: 50, updatedAt: at },
-      { path: "tbs", runs: 1, jobs: 0, active: 0, sizeBytes: 5, updatedAt: at },
+      { path: "rcb-v2", runs: 1, jobs: 0, active: 0, sizeBytes: 5, updatedAt: at },
     ]);
     expect(t.map((n) => [n.path, n.depth, n.runs, n.sizeBytes])).toEqual([
       ["rcb", 0, 6, 150],
       ["rcb/noskills", 1, 4, 100],
       ["rcb/skills", 1, 2, 50],
-      ["tbs", 0, 1, 5],
+      ["rcb-v2", 0, 1, 5],
     ]);
     expect(t[0]?.active).toBe(1);
   });

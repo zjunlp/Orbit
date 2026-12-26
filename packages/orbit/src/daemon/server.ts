@@ -1,15 +1,36 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 import { type ServerType, serve } from "@hono/node-server";
 import { AuthStore } from "../auth/index.ts";
 import { BenchmarkRegistry } from "../bench/library/registry.ts";
 import { BenchService } from "../bench/service.ts";
 import { type ClusterDeps, ClusterService } from "../cluster/service.ts";
-import { removeDaemonInfo, writeDaemonInfo } from "../config/daemon-info.ts";
-import { ensureHome, type OrbitPaths, tightenPrivateState } from "../config/paths.ts";
-import { loadSampling } from "../config/sampling.ts";
+import {
+  checkInactiveEndpoint,
+  removeDaemonInfo,
+  trimDaemonLog,
+  writeDaemonInfo,
+} from "../config/daemon-info.ts";
+import {
+  bindDataDirectory,
+  bindStateHome,
+  checkDataRoot,
+  checkNewHistory,
+  dataDirectoryIssue,
+  ensureDataDirectory,
+  type OrbitPaths,
+  physicalPath,
+  stateDirectoryIssue,
+  stateWriteIssue,
+  tightenPrivateState,
+} from "../config/paths.ts";
+import {
+  loadSampling,
+  readSampling,
+  type SamplingConfig,
+  samplingFile,
+} from "../config/sampling.ts";
 import {
   API_PREFIX,
   isTerminal,
@@ -18,33 +39,17 @@ import {
 } from "../contracts/index.ts";
 import { FeishuBots } from "../feishu/index.ts";
 import { AgentRegistry } from "../harness/registry.ts";
+import { DaemonStartupError } from "../lib/errors.ts";
 import { acquireProcessLock } from "../lib/lock.ts";
+import { packageLayout } from "../lib/package.ts";
 import { Notifier, NotifyStore } from "../notify/index.ts";
-import { readMetrics } from "../records/index.ts";
+import { readLog, readMetrics } from "../records/index.ts";
 import { probeNode } from "../resources/probe.ts";
 import { AUTH_TEST_GROUP, RunService } from "../runs/service.ts";
-import { Store } from "../store/index.ts";
+import { type StorageHistory, Store } from "../store/index.ts";
 import { DatasetRegistry } from "../workspace/datasets.ts";
 import { AgentVersionService } from "./agent-versions.ts";
 import { createApp } from "./app.ts";
-
-/** Last `n` lines of a text file (reads at most the final 16 KiB). */
-function tail(file: string, n: number): string {
-  try {
-    const size = statSync(file).size;
-    const len = Math.min(size, 16 * 1024);
-    const buf = Buffer.alloc(len);
-    const fd = openSync(file, "r");
-    try {
-      readSync(fd, buf, 0, len, size - len);
-    } finally {
-      closeSync(fd);
-    }
-    return buf.toString("utf8").trimEnd().split("\n").slice(-n).join("\n");
-  } catch {
-    return "";
-  }
-}
 
 export interface StartedDaemon {
   url: string;
@@ -55,15 +60,23 @@ export interface StartedDaemon {
   stop(): Promise<void>;
 }
 
-/** Built Web UI: `dist/web` next to the bundled CLI, or `packages/web/dist` in development. */
-function findWebDir(): string | null {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const candidates = [join(here, "web"), join(here, "../../../web/dist")];
-  return candidates.find((d) => existsSync(join(d, "index.html"))) ?? null;
+export function findWebDir(moduleFile?: string): string | null {
+  const { web } = packageLayout(moduleFile);
+  try {
+    if (!lstatSync(web).isDirectory() || !lstatSync(join(web, "assets")).isDirectory()) return null;
+    const index = lstatSync(join(web, "index.html"));
+    return index.isFile() && index.size ? web : null;
+  } catch {
+    // A damaged or unbuilt UI must not prevent the daemon from serving the CLI.
+    return null;
+  }
 }
 
 export interface DaemonOptions {
   port?: number;
+  /** Identity of the home where the CLI acquired the startup lock. */
+  expectedHome?: string;
+  onMigration?: () => void;
   tickMs?: number;
   /** Resource sampling period of running runs (tests shorten it). */
   usageMs?: number;
@@ -91,19 +104,101 @@ function detectSelf(): string[] | undefined {
 
 /** Start the daemon on 127.0.0.1: open the store, recover runs, serve the API, publish endpoint + token. */
 export async function startDaemon(
-  paths: OrbitPaths,
+  selected: OrbitPaths,
   opts: DaemonOptions = {},
 ): Promise<StartedDaemon> {
-  ensureHome(paths);
-  const release = acquireProcessLock(join(paths.home, "daemon.lock"));
+  checkDataRoot(selected);
+  const paths = bindStateHome(selected, opts.expectedHome);
+  const blocked = stateWriteIssue(paths);
+  if (blocked) throw new DaemonStartupError(blocked);
+  const unlock = acquireProcessLock(paths.daemonLock);
+  const release = () => {
+    if (!stateDirectoryIssue(paths)) unlock();
+  };
   let store: Store | undefined;
   try {
-    tightenPrivateState(paths);
-    store = new Store(paths.db);
+    checkInactiveEndpoint(paths);
+    if (opts.expectedHome) trimDaemonLog(paths.daemonLog, process.stderr.fd);
+    const file = samplingFile(paths.home);
+    let sampling: SamplingConfig | null;
+    try {
+      sampling = readSampling(file, process.env.ORBIT_SAMPLING_FILE !== undefined);
+    } catch (cause) {
+      throw new DaemonStartupError(
+        `Cannot read sampling settings at ${file}. Check access and run orbit config sampling.`,
+        { cause },
+      );
+    }
+    tightenPrivateState(paths, console.error, "state");
+    const data = physicalPath(paths.data);
+    const statePath = paths.home;
+    const original = existsSync(paths.data) ? bindDataDirectory(paths) : undefined;
+    const verifyStorage = () => {
+      const issue = stateDirectoryIssue(paths) ?? (original && dataDirectoryIssue(original));
+      if (issue) throw new DaemonStartupError(issue);
+      try {
+        if (
+          realpathSync(selected.home) === statePath &&
+          physicalPath(paths.data) === data &&
+          (original || !lstatSync(paths.data, { throwIfNoEntry: false }))
+        )
+          return;
+      } catch {
+        // An inaccessible replacement must also abort an upgrade.
+      }
+      throw new DaemonStartupError(
+        "The Orbit state or data directory changed during startup. Check ORBIT_HOME and the data disk mount before retrying.",
+      );
+    };
+    let ownerPath = statePath;
+    let changed = true;
+    store = new Store(paths.db, {
+      beforeCreate: () => checkNewHistory(paths),
+      checkStorage: (previous, startingUpgrade) => {
+        verifyStorage();
+        checkStorageHistory(paths, data, previous);
+        // Before the binding existed, a live resource belonged to the original lexical home.
+        // Keep its label until cleanup. A copied database cannot assume another home's leases.
+        if (previous.leased) {
+          if (previous.statePath && previous.statePath !== statePath)
+            throw new DaemonStartupError(
+              `Active leases belong to ${previous.statePath}. Restore the original ORBIT_HOME before recovery.`,
+            );
+          ownerPath = previous.ownerPath ?? selected.home;
+          if (!isAbsolute(ownerPath) || physicalPath(ownerPath) !== statePath)
+            throw new DaemonStartupError(
+              `Restore the original ORBIT_HOME link at ${ownerPath} before recovering active leases.`,
+            );
+        }
+        changed =
+          previous.path !== data ||
+          previous.statePath !== statePath ||
+          previous.ownerPath !== ownerPath;
+        if (startingUpgrade) opts.onMigration?.();
+      },
+    });
     if (store.migrationBackup)
       console.error(`orbit: database upgraded; pre-migration backup at ${store.migrationBackup}`);
-    tightenPrivateState(paths);
-    return await startLockedDaemon(paths, opts, store, release);
+    verifyStorage();
+    try {
+      ensureDataDirectory(paths);
+      if (realpathSync(paths.data) !== data) throw new Error("Data directory changed");
+    } catch (cause) {
+      throw new DaemonStartupError(
+        `Cannot prepare the data directory at ${paths.data}. Check directory permissions and the data disk mount before retrying.`,
+        { cause },
+      );
+    }
+    const opened = original ?? bindDataDirectory(paths);
+    tightenPrivateState(opened);
+    return await startLockedDaemon(
+      opened,
+      opts,
+      store,
+      release,
+      { data, statePath, ownerPath, changed },
+      sampling ?? loadSampling(paths.home, true),
+    );
   } catch (e) {
     store?.close();
     release();
@@ -111,11 +206,46 @@ export async function startDaemon(
   }
 }
 
+function checkStorageHistory(paths: OrbitPaths, data: string, previous: StorageHistory): void {
+  if (!previous.runs && !previous.jobs && !previous.leased) return;
+  if (previous.path && previous.path !== data)
+    throw new DaemonStartupError(
+      `This Orbit database uses ${previous.path}, but the selected data directory is ${paths.data}. ` +
+        "Restore the original path with ORBIT_DATA or orbit config data. Use a separate ORBIT_HOME for a new history.",
+    );
+  const invalid = (path: string): never => {
+    throw new DaemonStartupError(
+      `This Orbit database has existing records but ${path} is missing, linked or does not match them. ` +
+        "Check the data disk mount and ORBIT_DATA before restarting.",
+    );
+  };
+  const directory = (parent: string, id: string) =>
+    id &&
+    basename(id) === id &&
+    id !== "." &&
+    id !== ".." &&
+    lstatSync(join(parent, id), { throwIfNoEntry: false })?.isDirectory();
+  if (!existsSync(paths.data)) invalid(paths.data);
+  // Completed evaluations can outlive their staging directories.
+  const bench = lstatSync(paths.bench, { throwIfNoEntry: false });
+  if (previous.jobs && bench && !bench.isDirectory()) invalid(paths.bench);
+  for (const id of previous.openJobIds)
+    if (!directory(paths.bench, id)) invalid(join(paths.bench, id));
+
+  // A replacement mount can have the same path. Individual historical Runs may be missing.
+  if (!previous.runs) return;
+  if (!lstatSync(paths.runs, { throwIfNoEntry: false })?.isDirectory()) invalid(paths.runs);
+  for (const id of previous.storageRunIds) if (directory(paths.runs, id)) return;
+  invalid(paths.runs);
+}
+
 async function startLockedDaemon(
   paths: OrbitPaths,
   opts: DaemonOptions,
   store: Store,
   release: () => void,
+  binding: { data: string; statePath: string; ownerPath: string; changed: boolean },
+  sampling: SamplingConfig,
 ): Promise<StartedDaemon> {
   const token = randomBytes(24).toString("hex");
   const auth = new AuthStore(paths.auth);
@@ -125,12 +255,13 @@ async function startLockedDaemon(
   const runs = new RunService({
     store,
     paths,
+    ownerPath: binding.ownerPath,
     auth,
     agents,
     datasets,
     probe: opts.probe ?? (() => probeNode(paths.data, { node: paths.node, gpus: paths.gpus })),
     tickMs: opts.tickMs,
-    sampling: loadSampling(paths.home, true),
+    sampling,
     usageMs: opts.usageMs,
     shim: self,
   });
@@ -172,11 +303,23 @@ async function startLockedDaemon(
   const notifyStore = new NotifyStore(paths.notify);
   const notifier = new Notifier({
     store: notifyStore,
-    groupRuns: (group) => store.listRuns({ group, limit: 10_000 }),
-    logTail: (id) => runs.redactor().apply(tail(runs.dirs(id).log, 15)),
-    metrics: (id) => {
+    groupRuns: (group) => store.finishedGroup(group),
+    logTail: async (id) => {
       const run = runs.get(id);
-      return readMetrics(runs.dirs(id).metrics, {
+      if (!run) return "";
+      const bytes = 16 * 1024;
+      const chunk = await readLog(
+        runs.recordDirs(id, "root").log,
+        -bytes,
+        bytes,
+        true,
+        runs.redactor(run),
+      );
+      return chunk.text.trimEnd().split("\n").slice(-15).join("\n");
+    },
+    metrics: async (id) => {
+      const run = runs.get(id);
+      return readMetrics(runs.recordDirs(id, "orbit").metrics, {
         live:
           run !== null &&
           (!isTerminal(run.state) || run.cleanup === "pending" || run.recordSync === "pending"),
@@ -211,7 +354,9 @@ async function startLockedDaemon(
       run.origin
     )
       return;
-    void notifier.onTerminal(run);
+    void notifier
+      .onTerminal(run)
+      .catch(() => console.error("orbit: could not prepare Run notification"));
   });
   app = createApp(
     {
@@ -252,34 +397,61 @@ async function startLockedDaemon(
   const port = typeof addr === "object" && addr ? addr.port : (opts.port ?? paths.port);
   const url = `http://127.0.0.1:${port}`;
   webUrl = url;
+  // Stop accepting requests first. A read-only state directory must not keep the daemon alive.
+  const services = new AsyncDisposableStack();
+  if (opts.expectedHome) {
+    const timer = setInterval(
+      () => trimDaemonLog(paths.daemonLog, process.stderr.fd),
+      300_000,
+    ).unref();
+    services.defer(() => clearInterval(timer));
+  }
+  services.defer(() => agents.stop());
+  services.defer(() => runs.stop());
+  services.defer(() => cluster.stop());
+  services.defer(() => bench.stop());
+  services.defer(() => feishu.stop());
+  services.defer(
+    () =>
+      new Promise<void>((done) => {
+        server.close(() => done());
+        if ("closeAllConnections" in server) server.closeAllConnections();
+      }),
+  );
   try {
+    // Persist ownership before recovery can start, cancel or adopt any resource.
+    if (binding.changed)
+      store.recordStorageRoot(binding.data, binding.statePath, binding.ownerPath);
     await bench.enforceCalibrationBudgets();
     await runs.start();
     await cluster.start();
     bench.start();
     void feishu.sync();
+    const issue = stateDirectoryIssue(paths);
+    if (issue) throw new DaemonStartupError(issue);
     writeDaemonInfo(paths, { url, token, pid: process.pid });
   } catch (e) {
-    bench.stop();
-    feishu.stop();
-    await cluster.stop();
-    await runs.stop();
-    server.close();
+    await services.disposeAsync();
+    if (!stateDirectoryIssue(paths)) removeDaemonInfo(paths, process.pid, token);
     throw e;
   }
 
-  const stop = async () => {
-    removeDaemonInfo(paths, process.pid);
-    feishu.stop();
-    bench.stop();
-    await cluster.stop();
-    await runs.stop();
-    await new Promise<void>((done) => {
-      server.close(() => done());
-      if ("closeAllConnections" in server) server.closeAllConnections();
-    });
-    store.close();
-    release();
+  let stopping: Promise<void> | undefined;
+  const shutdown = async () => {
+    await services.disposeAsync();
+    try {
+      if (store.db.isOpen) store.close();
+      if (!stateDirectoryIssue(paths)) removeDaemonInfo(paths, process.pid, token);
+      release();
+    } catch (cause) {
+      // The host can restore access and retry without stopping the same services twice.
+      stopping = undefined;
+      throw new Error(
+        `Orbit stopped serving but could not finish closing ORBIT_HOME at ${paths.home}. Restore access and retry.`,
+        { cause },
+      );
+    }
   };
+  const stop = () => (stopping ??= shutdown());
   return { url, token, server, runs, cluster, stop };
 }

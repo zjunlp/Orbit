@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { Command } from "commander";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { registerBenchJobs } from "../src/cli/bench-jobs.ts";
 import {
   readBenchSubmission,
   registerBenchSubmission,
   waitForBench,
 } from "../src/cli/bench-submission.ts";
 import { ApiError, OrbitClient } from "../src/client/index.ts";
-import { BenchJobDetail, BenchTaskList, Run } from "../src/contracts/index.ts";
+import { BenchJobDetail, BenchTaskList, calibrationReport, Run } from "../src/contracts/index.ts";
 import { contentDigest } from "../src/lib/content-digest.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "orbit-bench-structured-"));
@@ -80,7 +81,9 @@ function fixtureRun(id: string) {
 }
 function program(connect: () => Promise<OrbitClient> = async () => client) {
   const command = new Command();
-  registerBenchSubmission(command.command("bench"), connect);
+  const bench = command.command("bench");
+  registerBenchSubmission(bench, connect);
+  registerBenchJobs(bench, connect, vi.fn());
   return command;
 }
 function inputFile(value: unknown = spec) {
@@ -91,6 +94,67 @@ function inputFile(value: unknown = spec) {
 function capture() {
   return vi.spyOn(console, "log").mockImplementation(() => {});
 }
+
+describe("reading a calibration after an interrupted wait", () => {
+  function detail(score: number, state: "running" | "rescoring" | "done" | "cancelled" = "done") {
+    const data = fixtureDetail();
+    const { job, trials } = data;
+    const trial = trials[0];
+    const method = job.spec.methods[0];
+    assert(trial?.outcome && method);
+    method.name = "empty";
+    trial.method = method.name;
+    trial.outcome.score = score;
+    job.spec.calibration = { noOracle: [], rescore: true };
+    job.state = state === "rescoring" ? "done" : state;
+    if (state === "rescoring") job.rescore = { state: "started" };
+    const report = calibrationReport(job, trials);
+    assert(report);
+    return { ...data, calibration: report };
+  }
+
+  async function show(data: BenchJobDetail, ...args: string[]) {
+    vi.spyOn(client, "benchJob").mockResolvedValue(data);
+    const bench = new Command();
+    let output = "";
+    registerBenchJobs(
+      bench,
+      async () => client,
+      (json, value, text) => {
+        output = json ? JSON.stringify(value) : text();
+      },
+    );
+    await bench.parseAsync(["show", data.job.id, ...args], { from: "user" });
+    expect(process.exitCode ?? 0).toBe(0);
+    return output;
+  }
+
+  it("distinguishes valid scores from passing calibration and preserves the JSON detail", async () => {
+    const bad = detail(1);
+    const text = await show(bad);
+    expect(text).toContain("fixture: NOT calibrated (job job)");
+    expect(text).toContain("FAIL  empty scores the minimum");
+    expect(JSON.parse(await show(bad, "--json"))).toEqual(bad);
+    expect(await show(detail(0))).toContain("fixture: calibrated (job job)");
+  });
+
+  it.each(["running", "rescoring", "cancelled"] as const)(
+    "shows %s without a verdict",
+    async (state) => {
+      const text = await show(detail(0, state));
+      expect(text).toContain(`Calibration: ${state}`);
+      expect(text).not.toMatch(/calibrated|PASS {2}|FAIL {2}/);
+    },
+  );
+
+  it("keeps older details without calibration results readable", async () => {
+    const data = fixtureDetail();
+    data.job.spec.calibration = { noOracle: [], rescore: true };
+    const text = await show(data);
+    expect(text).toContain("job  done  fixture");
+    expect(text).not.toMatch(/calibrat/i);
+  });
+});
 
 describe("structured benchmark input", () => {
   it("exposes complete task discovery without dropping public questions or capabilities", async () => {
@@ -363,6 +427,46 @@ describe("structured benchmark input", () => {
 });
 
 describe("benchmark completion barrier", () => {
+  it("limits outstanding Run lookups when an older daemon returns full details", async () => {
+    const detail = fixtureDetail();
+    const trial = detail.trials[0];
+    assert(trial);
+    detail.trials = Array.from({ length: 129 }, (_, i) => ({
+      ...trial,
+      id: `trial-${i}`,
+      solveRunId: `run-${i}`,
+    }));
+    vi.spyOn(client, "benchJobPoll").mockResolvedValue(detail);
+    let current = 0;
+    let peak = 0;
+    const get = vi.spyOn(client, "get").mockImplementation(async (id) => {
+      peak = Math.max(peak, ++current);
+      await Promise.resolve();
+      current--;
+      return fixtureRun(id);
+    });
+    expect(await waitForBench(client, "job", vi.fn())).toEqual(detail);
+    expect(get).toHaveBeenCalledTimes(130);
+    expect(peak).toBeLessThanOrEqual(8);
+    get.mockResolvedValue(fixtureRun("different"));
+    await expect(waitForBench(client, "job", vi.fn())).rejects.toThrow("different Run");
+  });
+  it("rejects a mismatched pending, failed, ready or legacy response before following it", async () => {
+    const detail = fixtureDetail();
+    detail.job.id = "other";
+    const poll = vi.spyOn(client, "benchJobPoll");
+    const get = vi.spyOn(client, "get");
+    const pause = vi.fn(async () => {});
+    poll
+      .mockResolvedValueOnce({ status: "pending", jobId: "other" })
+      .mockResolvedValueOnce({ status: "cleanup_failed", jobId: "other", runs: ["run"] })
+      .mockResolvedValueOnce({ status: "ready", detail })
+      .mockResolvedValueOnce(detail);
+    for (let i = 0; i < 4; i++)
+      await expect(waitForBench(client, "job", pause)).rejects.toThrow("different evaluation");
+    expect(get).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
   it("waits for trial completion, execution, cleanup and lease release, including earlier attempts", async () => {
     const detail = fixtureDetail();
     const trial = detail.trials[0];
@@ -381,7 +485,7 @@ describe("benchmark completion barrier", () => {
     const pause = vi.fn(async () => {
       step += 1;
     });
-    vi.spyOn(client, "benchJob").mockImplementation(async () => {
+    vi.spyOn(client, "benchJobPoll").mockImplementation(async () => {
       const next = structuredClone(detail);
       if (step === 0) next.job.state = "running";
       if (step === 1) {
@@ -421,7 +525,7 @@ describe("benchmark completion barrier", () => {
   it("recovers read transport failures on the same Job and still confirms cleanup", async () => {
     const detail = fixtureDetail();
     const job = vi
-      .spyOn(client, "benchJob")
+      .spyOn(client, "benchJobPoll")
       .mockRejectedValueOnce(new TypeError("fetch failed"))
       .mockRejectedValueOnce(new ApiError(503, "temporarily unavailable"))
       .mockResolvedValue(detail);
@@ -439,7 +543,7 @@ describe("benchmark completion barrier", () => {
   });
   it.each([401, 404, 409])("does not retry explicit HTTP %i read errors", async (status) => {
     const error = new ApiError(status, "explicit read rejection");
-    const job = vi.spyOn(client, "benchJob").mockRejectedValue(error);
+    const job = vi.spyOn(client, "benchJobPoll").mockRejectedValue(error);
     const pause = vi.fn(async () => {});
     await expect(waitForBench(client, "job", pause)).rejects.toBe(error);
     expect(job).toHaveBeenCalledTimes(1);
@@ -447,14 +551,14 @@ describe("benchmark completion barrier", () => {
   });
   it("bounds repeated read failures instead of reporting completion", async () => {
     const error = new TypeError("fetch failed");
-    const job = vi.spyOn(client, "benchJob").mockRejectedValue(error);
+    const job = vi.spyOn(client, "benchJobPoll").mockRejectedValue(error);
     const pause = vi.fn(async () => {});
     await expect(waitForBench(client, "job", pause)).rejects.toBe(error);
     expect(job).toHaveBeenCalledTimes(5);
     expect(pause).toHaveBeenCalledTimes(4);
   });
   it("fails explicitly if any retained Run cannot clean up", async () => {
-    vi.spyOn(client, "benchJob").mockResolvedValue(fixtureDetail());
+    vi.spyOn(client, "benchJobPoll").mockResolvedValue(fixtureDetail());
     vi.spyOn(client, "get").mockImplementation(async (id) => ({
       ...fixtureRun(id),
       cleanup: "failed",
@@ -482,7 +586,7 @@ describe("benchmark completion barrier", () => {
       if (condition === "invalid") outcome.evaluation = "invalid";
       if (condition === "cancelled") detail.job.state = "cancelled";
       if (condition === "failed") outcome.execution = "failed";
-      vi.spyOn(client, "benchJob").mockResolvedValue(detail);
+      vi.spyOn(client, "benchJobPoll").mockResolvedValue(detail);
       vi.spyOn(client, "get").mockImplementation(async (id) => fixtureRun(id));
       const output = capture();
       await program().parseAsync(["node", "orbit", "bench", "wait", "job", "--json"]);
@@ -492,7 +596,7 @@ describe("benchmark completion barrier", () => {
   );
   it("retains the accepted job and request IDs when submit --wait cannot read status", async () => {
     const submit = vi.spyOn(client, "benchSubmit").mockResolvedValue(fixtureDetail().job);
-    vi.spyOn(client, "benchJob").mockRejectedValue(new ApiError(403, "status unavailable"));
+    vi.spyOn(client, "benchJobPoll").mockRejectedValue(new ApiError(403, "status unavailable"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const output = capture();
     const args = ["bench", "submit", inputFile({ ...spec, requestId }), "--wait"];
@@ -512,10 +616,10 @@ describe("benchmark completion barrier", () => {
       "orbit bench wait job",
     );
   });
-  it("submit --wait uses the same complete result contract", async () => {
+  it.each(["submit", "run"])("%s --wait uses the same complete result contract", async (cmd) => {
     const detail = fixtureDetail();
     vi.spyOn(client, "benchSubmit").mockResolvedValue(detail.job);
-    vi.spyOn(client, "benchJob").mockResolvedValue(detail);
+    vi.spyOn(client, "benchJobPoll").mockResolvedValue(detail);
     vi.spyOn(client, "get").mockImplementation(async (id) => fixtureRun(id));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const output = capture();
@@ -523,8 +627,7 @@ describe("benchmark completion barrier", () => {
       "node",
       "orbit",
       "bench",
-      "submit",
-      inputFile(),
+      ...(cmd === "submit" ? ["submit", inputFile()] : ["run", "demo", "-m", "empty"]),
       "--wait",
       "--json",
     ]);

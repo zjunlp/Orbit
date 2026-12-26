@@ -11,6 +11,7 @@ import { BenchTimeline, type SchedulingPolicy, type TimelineRun } from "../contr
 import { resourceReadings } from "../contracts/metrics.ts";
 import type { Print } from "./auth.ts";
 import { formatAdaptiveWindow, compactTable as table } from "./format.ts";
+import { resolveCliPath } from "./options.ts";
 
 function distribution(values: (number | null | undefined)[]) {
   const xs = values.filter((n): n is number => n != null).sort((a, b) => a - b);
@@ -30,7 +31,9 @@ type Key = {
   shared: boolean;
 };
 
-function summarize(key: Key, rows: TimelineRun[]) {
+type Observation = Pick<TimelineRun, "state" | "seconds" | "measurement">;
+
+function summarize(key: Key, rows: Observation[]) {
   const measurements = rows.map((r) => r.measurement);
   const usages = measurements.map((m) => m?.usage);
   const queueReasons: Record<string, number> = {};
@@ -71,12 +74,17 @@ function summarize(key: Key, rows: TimelineRun[]) {
   };
 }
 
-export function buildProfiles(timelines: BenchTimeline[], byCandidate = false) {
-  const groups = new Map<string, { key: Key; rows: TimelineRun[] }>();
+export async function buildProfiles(
+  timelines: Iterable<BenchTimeline> | AsyncIterable<BenchTimeline>,
+  byCandidate = false,
+) {
+  const jobs: string[] = [];
+  const groups = new Map<string, { key: Key; rows: Observation[] }>();
   const seen = new Set<string>();
   const partialJobs: string[] = [];
   let excluded = 0;
-  for (const { analysis: a, runs, jobId, schemaVersion } of timelines) {
+  for await (const { analysis: a, runs, jobId, schemaVersion } of timelines) {
+    jobs.push(jobId);
     if (schemaVersion !== 2 || !a)
       throw new Error(`${jobId}: export a version 2 timeline to build profiles`);
     if (!a.complete) partialJobs.push(jobId);
@@ -110,12 +118,12 @@ export function buildProfiles(timelines: BenchTimeline[], byCandidate = false) {
       };
       const hash = JSON.stringify(key);
       const group = groups.get(hash) ?? { key, rows: [] };
-      group.rows.push(r);
+      group.rows.push({ state: r.state, seconds: r.seconds, measurement: r.measurement });
       groups.set(hash, group);
     }
   }
   return {
-    jobs: timelines.map((t) => t.jobId),
+    jobs,
     partialJobs,
     excluded,
     profiles: [...groups.values()].map((g) => summarize(g.key, g.rows)),
@@ -255,25 +263,38 @@ export function registerTiming(bench: Command, client: () => Promise<OrbitClient
         o: { files?: boolean; byCandidate?: boolean; allowPartial?: boolean; json?: boolean },
       ) => {
         const api = o.files ? null : await client();
-        const timelines: BenchTimeline[] = [];
-        for (const id of inputs)
-          timelines.push(
-            api
+        async function* timelines() {
+          for (const id of inputs)
+            yield api
               ? await api.benchTimeline(id)
-              : BenchTimeline.parse(JSON.parse(readFileSync(id, "utf8"))),
-          );
-        const result = buildProfiles(timelines, o.byCandidate);
+              : BenchTimeline.parse(JSON.parse(readFileSync(resolveCliPath(id, "input"), "utf8")));
+        }
+        const result = await buildProfiles(timelines(), o.byCandidate);
         if (result.partialJobs.length && !o.allowPartial)
           throw new Error(
             `Incomplete timing for ${result.partialJobs.join(", ")}. Wait for cleanup or use --allow-partial for diagnostics.`,
           );
+        const candidateLabel = (p: Key) => {
+          const scope = result.jobs.length > 1 && p.unversionedJob ? `${p.unversionedJob}/` : "";
+          return scope + (p.candidate?.slice(0, 19) ?? p.unversionedMethod ?? "-");
+        };
         print(o.json, result, () =>
           [
             `${result.profiles.length} profiles · ${result.excluded} runs excluded · ${result.partialJobs.length} partial jobs · p50/p95`,
             table([
-              ["BENCHMARK", "TASKS", "PHASE", "RUNS", "LEASE s", "PEAK GB", "FAILURES"],
+              [
+                "BENCHMARK",
+                ...(o.byCandidate ? ["CANDIDATE"] : []),
+                "TASKS",
+                "PHASE",
+                "RUNS",
+                "LEASE s",
+                "PEAK GB",
+                "FAILURES",
+              ],
               ...result.profiles.map((p) => [
                 p.benchmark,
+                ...(o.byCandidate ? [candidateLabel(p)] : []),
                 p.tasks.join(",").slice(0, 32),
                 p.phase ?? "-",
                 String(p.runs),

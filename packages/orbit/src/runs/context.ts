@@ -6,6 +6,11 @@ import type { ExecutionHost } from "../executor/host.ts";
 import type { RemotePlacement } from "./placement.ts";
 import type { RunServiceDeps } from "./service.ts";
 
+export interface QueuedOutput {
+  root: string;
+  log: string;
+}
+
 export interface RunContext extends ExecutionHost {
   readonly deps: RunServiceDeps;
   readonly staticChains?: readonly string[];
@@ -15,13 +20,15 @@ export interface RunContext extends ExecutionHost {
   readonly refused: Map<string, { why: string; until: number }>;
   /** Runs from a primary still being received. */
   readonly receiving: Map<string, Promise<Run>>;
+  /** Output reserved here, while the Run can still enter the local queue. */
+  readonly queuedOutputs: Map<string, QueuedOutput>;
   /** Persisted change without an event of its own. */
   changed(run: Run, event?: RunEvent): void;
   /** Run the scheduler now. */
   tick(): Promise<void>;
+  hardware(): Promise<NodeResources>;
   resources(force?: boolean): Promise<NodeResources>;
   trajectory(id: string, finalized?: boolean): Promise<AtifTrajectory | null>;
-  finishAuth(run: Run): void;
   requeueRemote(id: string, why: string): void;
   loseRemote(id: string, why: string): void;
   /** Admission's hard constraints on this node (RunService keeps it replaceable in tests). */

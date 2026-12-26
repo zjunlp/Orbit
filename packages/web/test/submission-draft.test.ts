@@ -65,6 +65,17 @@ it("restores only the matching request and keeps a known job after deletion from
   });
 });
 
+it("preserves task selections and anchors on local setup recovery links", () => {
+  const saved = storage();
+  for (const href of [
+    "/bench/new?from=demo&taskSubset=1#task=one&source=demo",
+    "/benchmarks#catalog",
+  ]) {
+    expect(persistSubmission(freezeSubmission(id, body(), "", href), saved)).toBe(true);
+    expect(restoreSubmission(id, saved)?.returnHref).toBe(href);
+  }
+});
+
 it("keeps a lookup receipt without a retry body after quota failure", () => {
   const saved = storage();
   const quota = {

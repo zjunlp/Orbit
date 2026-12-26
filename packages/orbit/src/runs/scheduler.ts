@@ -5,24 +5,28 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { readConfig } from "../config/paths.ts";
+import { isDeepStrictEqual } from "node:util";
+import { dataDirectoryIssue } from "../config/paths.ts";
 import type {
+  AdmissionRun,
   Lease,
   NodeResources,
   RoleAllocation,
   Run,
   SchedulingDecision,
 } from "../contracts/index.ts";
-import { ProfileName, roleRequests } from "../contracts/index.ts";
+import { leaseRequest, ProfileName, roleRequests } from "../contracts/index.ts";
 import { STARTED } from "../executor/process/shim.ts";
 import {
   allocateRoles,
   cpuCapacity,
   hostProtection,
+  infeasible,
   MEM_LEASABLE_FRACTION,
   memoryCapacity,
 } from "../resources/allocate.ts";
 import { adaptiveController } from "../resources/concurrency.ts";
+import { stateDiskCheck } from "../resources/disk.ts";
 import { readPressure } from "../resources/pressure.ts";
 import { QUEUE_GRACE_MS, queueReservation } from "../resources/queue.ts";
 import type { RunContext } from "./context.ts";
@@ -33,10 +37,9 @@ import {
   holdsDocker,
   holdsInference,
   joinReasons,
-  nodeLeases,
   placementSpec,
+  remoteAdmission,
   remoteBlocker,
-  remoteStartBlocker,
   splitBlocker,
   startBlocker,
   targetBlocker,
@@ -44,6 +47,9 @@ import {
 import * as preflight from "./preflight.ts";
 import * as remoteRuns from "./remote.ts";
 import { reservation } from "./reservation.ts";
+import { prepareDispatch } from "./submission.ts";
+
+const QUEUE_YIELD_INTERVAL = 256;
 
 /** What the scheduler asks of the Run lifecycle. */
 export interface SchedulerHost {
@@ -65,6 +71,14 @@ function splitChains() {
   return chains;
 }
 
+function schedulable(run: Run | null): run is Run {
+  return run?.state === "queued" && !run.stopRequested && run.placement?.mode !== "manual";
+}
+
+function pinnedReason(node: string, reason = "not available for execution"): string {
+  return `${node}: ${reason}`;
+}
+
 export class Scheduler {
   private readonly ctx: RunContext;
   private readonly host: SchedulerHost;
@@ -84,11 +98,14 @@ export class Scheduler {
   }
 
   /** This node's start protection and Docker concurrency, as the ledger reports them. */
-  admission(value: NodeResources, leases: Lease[]): NonNullable<NodeResources["admission"]> {
+  admission(
+    value: NodeResources,
+    leases: Lease[],
+    configured: number | undefined,
+  ): NonNullable<NodeResources["admission"]> {
     const starting = this.starting;
     const maxStarting = this.maxStarting;
-    const { store, paths } = this.ctx;
-    const configured = readConfig(paths.config).maxConcurrentDockerRuns;
+    const { store } = this.ctx;
     const adaptive = this.adaptive?.snapshot(configured);
     const maxConcurrentDockerRuns = adaptive?.limit ?? configured;
     const shares =
@@ -97,7 +114,7 @@ export class Scheduler {
     let activeDockerRuns = 0;
     let activeInferenceRuns = 0;
     for (const lease of leases) {
-      const run = store.getRun(lease.runId);
+      const run = store.admissionRun(lease.runId);
       if (!run) continue;
       const { spec } = run;
       if (adaptive?.inference && holdsInference(run)) activeInferenceRuns++;
@@ -174,7 +191,7 @@ export class Scheduler {
     let inspected = 0;
     for (const run of queue) {
       const { id, spec, createdAt } = run;
-      if (++inspected % 256 === 0) await setImmediate();
+      if (++inspected % QUEUE_YIELD_INTERVAL === 0) await setImmediate();
       if (ctx.stopped) return false;
       if (spec.warm !== undefined || (spec.resources.node && spec.resources.node !== ctx.node))
         continue;
@@ -182,9 +199,8 @@ export class Scheduler {
       const roles = roleRequests(reservation(spec));
       const fit = allocateRoles(roles, expanded, claim ? [...leases, claim] : leases);
       if (!fit.ok && (claim || Date.now() - Date.parse(createdAt) < this.queueGraceMs)) continue;
-      if (ctx.store.getRun(id)?.state !== "queued" || (await ctx.localBlocker(spec, expanded)))
-        continue;
-      if (ctx.store.getRun(id)?.state !== "queued") continue;
+      if (!schedulable(ctx.store.getRun(id)) || (await ctx.localBlocker(spec, expanded))) continue;
+      if (!schedulable(ctx.store.getRun(id))) continue;
       if (fit.ok) return extra === "host" ? holdsDocker(spec) : holdsInference(run);
       claim = queueReservation(id, roles, expanded, leases);
     }
@@ -223,15 +239,22 @@ export class Scheduler {
   async pass(): Promise<void> {
     const ctx = this.ctx;
     if (ctx.stopped) return;
-    const queued = ctx.store.queuedRuns().filter((r) => r.placement?.mode !== "manual");
-    for (const candidate of queued) candidate.spec = placementSpec(candidate);
+    const queued: Run[] = [];
+    for (const candidate of ctx.store.queuedRuns("dispatch")) {
+      candidate.spec = placementSpec(candidate);
+      queued.push(candidate);
+      if (queued.length % QUEUE_YIELD_INTERVAL === 0) {
+        await setImmediate();
+        if (ctx.stopped) return;
+      }
+    }
     const recovery = this.adaptive?.config.version !== undefined;
     if (queued.length === 0) {
       if (!this.adaptive) return;
       const active = ctx.store
         .activeLeases()
-        .map((l) => ctx.store.getRun(l.runId))
-        .filter((run): run is Run => !!run && holdsDocker(run.spec));
+        .map((l) => ctx.store.admissionRun(l.runId))
+        .filter((run): run is AdmissionRun => !!run && holdsDocker(run.spec));
       if (!active.length) this.adaptive.idle();
       if (!recovery || !active.length) return;
       const snapshot = this.adaptive.snapshot();
@@ -250,8 +273,14 @@ export class Scheduler {
         return;
       }
     }
-    let res = await ctx.resources(true);
-    if (ctx.stopped) return;
+    // Both local leases and remote dispatch need the state database. Avoid per-Run writes here.
+    if (queued.length && dataDirectoryIssue(ctx.paths, "runs")) return;
+    const [snapshot, state] = await Promise.all([
+      ctx.resources(true),
+      queued.length ? stateDiskCheck(ctx.paths) : undefined,
+    ]);
+    if (ctx.stopped || (state && !state.ok)) return;
+    let res = snapshot;
     if (this.adaptive && res.admission?.adaptive) {
       const waiting = queued.find(
         (r) =>
@@ -260,15 +289,19 @@ export class Scheduler {
           (!r.spec.resources.node || r.spec.resources.node === ctx.node),
       );
       // A probe must finish even when its new slot emptied the queue.
-      const candidate =
-        waiting ??
-        (recovery &&
+      let candidate = waiting;
+      if (
+        !candidate &&
+        recovery &&
         (res.admission.adaptive.probeFrom || res.admission.adaptive.inference?.probeFrom)
-          ? ctx.store
-              .activeLeases()
-              .map((l) => ctx.store.getRun(l.runId))
-              .find((r) => r && holdsDocker(r.spec))
-          : undefined);
+      ) {
+        for (const lease of ctx.store.activeLeases()) {
+          const run = ctx.store.getRun(lease.runId);
+          if (!run || !holdsDocker(run.spec)) continue;
+          candidate = run;
+          break;
+        }
+      }
       if (!candidate) {
         if (!res.admission.activeDockerRuns) this.adaptive.idle();
       } else if (
@@ -288,7 +321,7 @@ export class Scheduler {
         }
         if (
           waiting
-            ? ctx.store.getRun(candidate.id)?.state === "queued"
+            ? schedulable(ctx.store.getRun(candidate.id))
             : ctx.store.getRun(candidate.id)?.lease?.state === "active"
         ) {
           const window = this.adaptive.advance(Date.now(), res, signals);
@@ -303,7 +336,16 @@ export class Scheduler {
     // After an allocation fails the same snapshot can reject another request,
     // never grant one. Recheck any potential winner against the live ledger.
     let rejectedLeases: Lease[] | undefined;
+    let pending:
+      | { revision: number; runs: ReturnType<typeof ctx.store.activeRemoteLeases> }
+      | undefined;
     const protections = new Map<string, Lease>();
+    const liveProtection = (node: string) => {
+      const protection = protections.get(node);
+      if (!protection || ctx.store.protectsCapacity(protection.runId, node)) return protection;
+      protections.delete(node);
+      return undefined;
+    };
     const protectedShares = new Map<string, string>();
     const checked = new Map<string, boolean>();
     if (this.policy) {
@@ -311,10 +353,10 @@ export class Scheduler {
       for (const chain of this.lastDispatch.keys())
         if (!chains.has(chain)) this.lastDispatch.delete(chain);
     }
-    for (let index = 0; index < queued.length; index++) {
+    candidates: for (let index = 0; index < queued.length; index++) {
       // Let cancellations and cleanup progress. Keep the rejection snapshot so a
       // slot freed at this boundary goes to the head on the next pass, not the tail.
-      if (index > 0 && index % 256 === 0) {
+      if (index > 0 && index % QUEUE_YIELD_INTERVAL === 0) {
         await setImmediate();
         if (ctx.stopped) return;
       }
@@ -329,7 +371,7 @@ export class Scheduler {
       const chain = this.staticChains && q.spec.workload?.chain;
       const owner = chain && protectedShares.get(chain);
       const gate =
-        owner && ctx.store.getRun(owner)?.state === "queued"
+        owner && schedulable(ctx.store.getRun(owner))
           ? `waiting for static-split chain ${chain} share protected for queued run ${owner}`
           : startBlocker(res, q.spec, q);
       if (
@@ -381,31 +423,38 @@ export class Scheduler {
           q = queued[index] as Run;
         }
       }
-      const blocked = gate ?? (await ctx.localBlocker(q.spec, rejection ? res : undefined));
-      if (!gate && !rejection) {
+      // A negative check can use this pass's snapshot. Recheck hardware and admission
+      // against the live ledger after asynchronous eligibility before granting any lease.
+      let blocked = gate ?? (await ctx.localBlocker(q.spec, res));
+      if (ctx.stopped) return;
+      if (!blocked && !rejection) {
         res = await ctx.resources();
+        blocked = infeasible(leaseRequest(q.spec), res, roleRequests(q.spec));
         rejectedLeases = undefined;
       }
-      if (ctx.stopped) return;
+      // A long probe or queue pass can outlive the state reading used at its start.
+      if (!(await stateDiskCheck(ctx.paths)).ok || ctx.stopped) return;
       const pin = q.spec.resources.node;
       const nodes =
         q.origin || pin === ctx.node || (this.staticChains && q.spec.workload)
           ? []
           : remoteRuns.remoteNodes(ctx).filter((n) => !pin || n.name === pin);
-      const waiting = blocked ?? rejection?.reason;
-      if (
-        waiting &&
-        !nodes.length &&
-        q.reason === waiting &&
-        !q.queue &&
-        (blocked || Date.now() - Date.parse(q.createdAt) < this.queueGraceMs)
-      )
-        continue;
-      const mirrors = nodes.length ? remoteRuns.mirrors(ctx) : [];
+      const pinnedWorker = pin && pin !== ctx.node ? pin : undefined;
+      const waiting = pinnedWorker ? pinnedReason(pinnedWorker) : (blocked ?? rejection?.reason);
+      if (waiting && !nodes.length && q.reason === waiting && !q.queue) {
+        if (blocked || Date.now() - Date.parse(q.createdAt) < this.queueGraceMs) continue;
+        // A mature local denial can only claim capacity behind active leases and without an owner.
+        if (
+          rejection &&
+          q.placement?.mode !== "target" &&
+          (!rejectedLeases?.length || liveProtection(ctx.node))
+        )
+          continue;
+      }
       // Re-read after awaits. Cancellation or a new placement invalidates the checked proposal.
       // No await from here on until it is leased, placed or its reason saved.
       const run = ctx.store.getRun(q.id);
-      if (run?.state !== "queued" || JSON.stringify(run.placement) !== JSON.stringify(q.placement))
+      if (!schedulable(run) || JSON.stringify(run.placement) !== JSON.stringify(q.placement))
         continue;
       const spec = q.spec;
       const decision: NonNullable<Run["queue"]> = { blockedBy: [] };
@@ -417,14 +466,7 @@ export class Scheduler {
         leases: Lease[],
         denied?: { ok: false; reason: string },
       ) => {
-        let protection = protections.get(node);
-        if (protection) {
-          const owner = ctx.store.getRun(protection.runId);
-          if (owner?.state !== "queued" || owner.queue?.protectedOn !== node) {
-            protections.delete(node);
-            protection = undefined;
-          }
-        }
+        const protection = liveProtection(node);
         if (run.placement?.mode === "target") {
           const reason = targetBlocker(run.spec, run.placement, resources);
           if (reason) return { ok: false as const, reason };
@@ -456,6 +498,8 @@ export class Scheduler {
         const leases = rejectedLeases ?? ctx.store.activeLeases();
         const a = allocateHere(ctx.node, res, leases, rejection);
         if (a.ok) {
+          if (dataDirectoryIssue(ctx.paths, "runs")) return;
+          if (!prepareDispatch(ctx, run)) continue;
           if (localHostNet) run.spec.hostNetwork = true;
           this.host.lease(run, a.roles, proposal);
           if (this.policy && run.spec.workload)
@@ -469,29 +513,36 @@ export class Scheduler {
       }
       let placed = false;
       for (const n of nodes) {
-        const why =
-          remoteRuns.refusal(ctx, `${run.id}@${n.name}`) ??
-          remoteBlocker(spec, n) ??
-          remoteStartBlocker(n, mirrors);
+        const why = remoteRuns.refusal(ctx, `${run.id}@${n.name}`) ?? remoteBlocker(spec, n);
         if (why) {
           reasons.push([n.name, why]);
           continue;
         }
-        const a = allocateHere(n.name, n.resources as NodeResources, nodeLeases(n, mirrors));
+        // The heartbeat is live. Only reuse local mirrors until a Run or its sync record changes.
+        const revision = ctx.store.remoteRevision;
+        if (pending?.revision !== revision)
+          pending = { revision, runs: ctx.store.activeRemoteLeases() };
+        const admission = remoteAdmission(n, pending.runs);
+        if (typeof admission === "string") {
+          reasons.push([n.name, admission]);
+          continue;
+        }
+        const a = allocateHere(n.name, admission.resources, admission.leases);
         if (!a.ok) {
           reasons.push([n.name, a.reason]);
           continue;
         }
+        if (dataDirectoryIssue(ctx.paths, "runs")) return;
+        if (!prepareDispatch(ctx, run)) continue candidates;
         delete run.queue;
         remoteRuns.placeRemote(ctx, run, n.name, a.roles);
         placed = true;
         break;
       }
       if (placed) continue;
-      let reason =
-        pin && pin !== ctx.node
-          ? `${pin}: ${reasons[0]?.[1] ?? "not available for execution"}`
-          : joinReasons(reasons);
+      let reason = pinnedWorker
+        ? pinnedReason(pinnedWorker, reasons[0]?.[1])
+        : joinReasons(reasons);
       const claim = candidate as Lease | null;
       if (claim) {
         protections.set(claim.node, claim);
@@ -499,7 +550,7 @@ export class Scheduler {
         reason += `; capacity protected on ${claim.node} while active leases clear`;
       }
       const nextQueue = decision.protectedOn || decision.blockedBy.length ? decision : undefined;
-      if (run.reason !== reason || JSON.stringify(run.queue) !== JSON.stringify(nextQueue)) {
+      if (run.reason !== reason || !isDeepStrictEqual(run.queue, nextQueue)) {
         run.reason = reason;
         run.queue = nextQueue;
         ctx.save(run, "waiting", reason);
@@ -522,17 +573,15 @@ export class Scheduler {
    */
   get starting(): number {
     const ctx = this.ctx;
-    const starting = ctx.store
-      .listRuns({ states: ["starting"], limit: 10_000 })
-      .filter((r) => !r.remote).length;
-    const environments = ctx.store.listRuns({ states: ["running"], limit: 10_000 }).filter((r) => {
-      if (r.remote || r.spec.composeProjects === undefined || this.environmentsUp.has(r.id))
-        return false;
-      if (!existsSync(join(ctx.dirs(r.id).root, "compose", STARTED))) return true;
-      this.environmentsUp.add(r.id);
-      return false;
-    }).length;
-    return starting + environments;
+    let count = 0;
+    for (const { id, state } of ctx.store.localStartupRuns()) {
+      if (state === "starting") count++;
+      else if (!this.environmentsUp.has(id)) {
+        if (existsSync(join(ctx.dirs(id).root, "compose", STARTED))) this.environmentsUp.add(id);
+        else count++;
+      }
+    }
+    return count;
   }
 
   get maxStarting(): number {

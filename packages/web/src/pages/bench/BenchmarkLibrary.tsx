@@ -40,6 +40,7 @@ import {
   COMPARISON_LIMIT,
   comparisonProfileKey,
   EXECUTION_LABELS,
+  preparationHref,
   readComparison,
   toggleComparison,
 } from "./comparison-model.ts";
@@ -88,7 +89,8 @@ export function BenchmarkLibrary() {
   const active = taxonomyFields.flatMap((field) =>
     (filters[field] ?? []).map((value) => ({ field, value })),
   );
-  const q = (query.get("q") ?? "").trim().toLowerCase();
+  const searchText = query.get("q") ?? "";
+  const q = searchText.trim().toLowerCase();
   const execution = Object.entries(EXECUTION_LABELS).find(
     ([key]) => key === query.get("execution"),
   );
@@ -139,7 +141,8 @@ export function BenchmarkLibrary() {
         })
         .filter(
           ({ entry, text }) =>
-            text.includes(q) &&
+            (text.includes(q) ||
+              entry.registrationNames.some((name) => name.toLowerCase().includes(q))) &&
             (!path || entry.integrations.some((route) => route.execution === path)) &&
             (local === "all" ||
               (local === "registered"
@@ -210,8 +213,8 @@ export function BenchmarkLibrary() {
             type="search"
             ref={search}
             aria-label="Search benchmarks"
-            placeholder="Search benchmarks, suites, capabilities…"
-            value={query.get("q") ?? ""}
+            placeholder="Search benchmarks, setups, suites…"
+            value={searchText}
             onChange={(event) => setQuery({ q: event.target.value || null })}
           />
           <kbd>/</kbd>
@@ -260,7 +263,7 @@ export function BenchmarkLibrary() {
           ))}
           {q && (
             <button type="button" className="filter-token" onClick={() => setQuery({ q: null })}>
-              Search: {query.get("q")}
+              Search: {searchText}
               <IconX size={11} />
             </button>
           )}
@@ -415,6 +418,14 @@ export function BenchmarkLibrary() {
           <IconSearch size={30} />
           <h2>No benchmarks match these filters</h2>
           <p>Try fewer conditions or a different search.</p>
+          {q && (
+            <Link
+              className="btn"
+              href={`/benchmarks?mode=local&q=${encodeURIComponent(searchText)}`}
+            >
+              Search local setups
+            </Link>
+          )}
           <button type="button" className="btn" onClick={clear}>
             Clear filters
           </button>
@@ -427,6 +438,7 @@ export function BenchmarkLibrary() {
             <SupportedCard
               key={entry.id}
               entry={entry}
+              execution={path}
               open={query.get("open") === entry.id}
               filters={filters}
               comparison={{
@@ -468,12 +480,14 @@ export function BenchmarkLibrary() {
 
 export function SupportedCard({
   entry,
+  execution,
   open,
   toggle,
   filters = {},
   comparison,
 }: {
   entry: ReturnType<typeof libraryEntry>;
+  execution?: string;
   open: boolean;
   toggle: (panel?: "setups") => void;
   comparison?: { selected: boolean; disabled: boolean; toggle: () => void };
@@ -596,10 +610,7 @@ export function SupportedCard({
               Evaluate
             </button>
           )}
-          <Link
-            className="btn sm benchmark-prepare"
-            href={`/benchmarks?mode=resources&family=${encodeURIComponent(entry.id)}`}
-          >
+          <Link className="btn sm benchmark-prepare" href={preparationHref(entry, execution)}>
             Prepare resources
           </Link>
           {comparison && (
@@ -900,10 +911,7 @@ function SupportedDetail({
           </div>
         </div>
         <footer>
-          <Link
-            className="btn"
-            href={`/benchmarks?mode=resources&family=${encodeURIComponent(entry.id)}`}
-          >
+          <Link className="btn" href={preparationHref(entry, query.get("execution"))}>
             Prepare resources
           </Link>
           {entry.registrationNames.length === 1 ? (

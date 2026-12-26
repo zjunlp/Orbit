@@ -24,7 +24,7 @@ import { methodBasis, revisionOf } from "../harness/revision.ts";
 import { contentDigest, stableDigest } from "../lib/content-digest.ts";
 import { contentReview, type ReviewedListing } from "./library/content.ts";
 import type { Listing } from "./library/index.ts";
-import { jobMatchesRegistration, legacyTaxonomy } from "./library/registry.ts";
+import { legacyTaxonomy, matchesRegistration } from "./library/registry.ts";
 
 /** What makes two methods of different jobs the same method. */
 export function methodKey(m: Method): string {
@@ -71,17 +71,18 @@ export function benchIdentity(
 
 /** Specific fields replace defaults; null and [] deliberately prevent inheritance. */
 export function resolveTaxonomy(...layers: (BenchTaxonomy | undefined)[]): BenchTaxonomy {
-  const values = Object.assign(
-    {},
-    ...layers.map((layer) =>
-      Object.fromEntries(Object.entries(layer ?? {}).filter(([, value]) => value !== undefined)),
-    ),
-  );
-  return Object.fromEntries(
-    (Object.keys(TAXONOMY_VALUES) as TaxonomyField[])
-      .filter((key) => values[key] !== undefined)
-      .map((key) => [key, values[key] === null ? null : [...new Set<string>(values[key])].sort()]),
-  ) as BenchTaxonomy;
+  const values: Record<string, string[] | null> = {};
+  for (const layer of layers) {
+    for (const [key, value] of Object.entries(layer ?? {})) {
+      if (value !== undefined) values[key] = value;
+    }
+  }
+  const result: Record<string, string[] | null> = {};
+  for (const field of Object.keys(TAXONOMY_VALUES)) {
+    const value = values[field];
+    if (value !== undefined) result[field] = value === null ? null : [...new Set(value)].sort();
+  }
+  return result as BenchTaxonomy;
 }
 
 /** Preserve conjunctions at task scope, while compressing identical descriptors for the catalog. */
@@ -91,8 +92,11 @@ export function catalogTaxonomy(
   tasks: BenchTask[] | null,
 ): Pick<CatalogEntry, "taxonomy" | "taxonomyGroups"> {
   const defaults = resolveTaxonomy(capabilities?.taxonomy, benchmark.labels?.taxonomy);
-  if (tasks === null)
-    return { taxonomy: defaults, taxonomyGroups: [{ taxonomy: defaults, taskCount: null }] };
+  if (tasks === null || (tasks.length > 0 && tasks.every((t) => !t.taxonomy && !t.tags.domain)))
+    return {
+      taxonomy: defaults,
+      taxonomyGroups: [{ taxonomy: defaults, taskCount: tasks?.length ?? null }],
+    };
   const groups = new Map<string, { taxonomy: BenchTaxonomy; taskCount: number }>();
   for (const task of tasks) {
     const taxonomy = resolveTaxonomy(
@@ -116,6 +120,21 @@ export function catalogTaxonomy(
   return { taxonomy: union as BenchTaxonomy, taxonomyGroups };
 }
 
+/** The current listing takes precedence, even when it declares no capabilities. */
+export function registrationEvidence(
+  benchmark: Benchmark,
+  listing: Listing,
+  jobs: (BenchJob & { summary: MethodSummary[] })[],
+) {
+  const reviewed = listing.data ? contentReview(listing.data) : undefined;
+  const matching = jobs.filter(matchesRegistration(benchmark, reviewed));
+  const capabilities =
+    listing.data && listing.at
+      ? (listing.data.capabilities ?? null)
+      : (matching.find((j) => j.capabilities)?.capabilities ?? null);
+  return { matching, capabilities };
+}
+
 /**
  * One catalog entry. `jobs` are this benchmark's jobs, newest first, each with its summary;
  * `calibrations` the reports of its calibration jobs, newest first.
@@ -126,10 +145,7 @@ export function catalogEntry(
   jobs: (BenchJob & { summary: MethodSummary[] })[],
   calibrations: CalibrationReport[],
 ): CatalogEntry {
-  const reviewed = listing.data && contentReview(listing.data);
-  const matching = jobs.filter((job) =>
-    jobMatchesRegistration(job, benchmark, reviewed ?? undefined),
-  );
+  const { matching, capabilities } = registrationEvidence(benchmark, listing, jobs);
   const matchingIds = new Set(matching.map((job) => job.id));
   const unknownJobs = jobs.filter((job) => !job.benchmarkSnapshot).length;
   const methods = new Map<string, CatalogMethod>();
@@ -165,9 +181,6 @@ export function catalogEntry(
   const checks = calibrations.filter((check) => matchingIds.has(check.job));
   const benchmarkChecks = checks.filter((c) => c.mode !== "policy");
   const policyChecks = checks.filter((c) => c.mode === "policy");
-  const capabilities = view
-    ? view.capabilities
-    : (matching.find((j) => j.capabilities)?.capabilities ?? null);
   const { identity, source } = benchIdentity(benchmark, capabilities);
   return {
     benchmark,

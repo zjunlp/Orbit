@@ -45,6 +45,7 @@ export interface ExecutionHost {
   readonly samplers: Map<string, UsageSampler>;
   readonly cgroupDirs: Map<string, string>;
   dirs(id: string): RunDirs;
+  snapshotDockerfile(run: Run, workspace: string): string | null;
   mustGet(id: string): Run;
   /** Persist a run and record an event; emits the run change. */
   save(run: Run, kind?: string, message?: string): void;

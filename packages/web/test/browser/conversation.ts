@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, rename, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
-import { chromium, type Route } from "playwright-core";
+import { rename, writeFile } from "node:fs/promises";
+import { trialRunIds } from "@zjunlp/orbit/metrics";
+import type { Route } from "playwright-core";
+import { browserFixture } from "../fixtures/browser.ts";
 import {
   conversationJob,
   conversationRun,
@@ -10,19 +10,15 @@ import {
   longConversation,
 } from "../fixtures/conversation.ts";
 
-const base = process.env.ORBIT_WEB_URL ?? "http://127.0.0.1:4186";
-const output = resolve(
-  process.env.ORBIT_BROWSER_OUTPUT ?? `${tmpdir()}/orbit-conversation-browser`,
-);
 const baseline = process.env.ORBIT_BROWSER_BASELINE === "1";
 const measure = process.env.ORBIT_BROWSER_MEASURE === "1" || baseline;
 const demo = process.env.ORBIT_BROWSER_VIDEO === "1";
-await mkdir(output, { recursive: true });
-const browser = await chromium.launch({
-  ...(process.env.ORBIT_CHROMIUM_PATH ? { executablePath: process.env.ORBIT_CHROMIUM_PATH } : {}),
-  args: ["--no-sandbox"],
-  slowMo: demo ? 100 : 0,
-});
+await using resources = new AsyncDisposableStack();
+const { base, browser, output, localUrl } = await browserFixture(
+  resources,
+  "conversation",
+  demo ? 100 : 0,
+);
 const context = await browser.newContext({
   viewport: { width: 1540, height: 1050 },
   ...(demo ? { recordVideo: { dir: output, size: { width: 1540, height: 1050 } } } : {}),
@@ -53,6 +49,9 @@ const sizes = Object.fromEntries(
   Object.entries(samples).map(([key, value]) => [key, Buffer.byteLength(JSON.stringify(value))]),
 );
 const job = conversationJob();
+// Reconnecting to the synthetic stream refreshes the Run list. An empty list implies deletion.
+const runs = job.trials.flatMap(trialRunIds).map(conversationRun);
+let listedRuns = runs;
 let pendingHold: ReturnType<typeof holdNext> | undefined;
 const releases = new Set<() => void>();
 function holdNext(path: string) {
@@ -74,8 +73,14 @@ function holdNext(path: string) {
   return hold;
 }
 const counts = new Map<string, number>();
+await page.exposeFunction("reportWindowError", (message: string) => errors.push(message));
 await context.addInitScript(() => {
-  const state = window as unknown as { reads: { url: string; aborted: boolean }[] };
+  const state = window as unknown as {
+    reads: { url: string; aborted: boolean }[];
+    reportWindowError: (message: string) => void;
+  };
+  // Chromium delivers ResizeObserver loop errors here without a Playwright pageerror.
+  window.addEventListener("error", (event) => state.reportWindowError(event.message));
   state.reads = [];
   const original = window.fetch;
   window.fetch = (input, init) => {
@@ -99,7 +104,7 @@ await context.route("**/api/v1/**", async (route: Route) => {
   let json: unknown = {};
   if (path.endsWith("/stream"))
     return route.fulfill({ contentType: "text/event-stream", body: ": SYNTHETIC test stream\n\n" });
-  if (path.endsWith("/runs")) json = { runs: [], next: null };
+  if (path.endsWith("/runs")) json = { runs: listedRuns, next: null };
   else if (path.includes("/bench/jobs/")) json = job;
   else if (path.includes("/runs/")) {
     const id = path.split("/")[4] ?? "";
@@ -271,8 +276,13 @@ try {
       dispatchEvent(new PopStateEvent("popstate"));
     });
     await turnVisible(10);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await paint();
+    await bounded();
+    await page.setViewportSize({ width: 1540, height: 1050 });
+    await paint();
     checks.push(
-      "URL deep link/reload/history, h/l/e, failure button, repeated jump and rail selection",
+      "URL deep link/reload/history, h/l/e, failure button, repeated jump and responsive turn list",
     );
     await page.keyboard.press("/");
     assert(await search().evaluate((el) => document.activeElement === el));
@@ -337,6 +347,8 @@ try {
         phase === "run"
           ? "/api/v1/runs/verify-many-turns"
           : `/api/v1/runs/${phase === "session" ? "solve" : "verify"}-many-turns/${phase}`;
+      // Keep the delayed Run out of the snapshot so the view must request it directly.
+      listedRuns = runs.filter((run) => `/api/v1/runs/${run.id}` !== path);
       const hold = holdNext(path);
       await page.goto(trialUrl("many-turns"));
       await deadline(hold.request);
@@ -384,10 +396,11 @@ try {
         `Conversation page ${action} aborts the delayed environment request without showing an error`,
       );
     }
-    // Probe the shared hook without remounting it, including a deliberately non-cooperative fetch.
+    // The hook probe lives in the test tree even when the workbench URL is a production build.
+    const probe = await localUrl();
     for (const query of ["", "?file=1", "?ignoreAbort=1"]) {
       const path = `/api/v1/runs/probe-A/${query.includes("file") ? "files/probe.txt" : "session"}`;
-      await page.goto(`${base}/test/browser/async.html${query}`);
+      await page.goto(`${probe}/test/browser/async.html${query}`);
       const value = page.getByTestId("value");
       await page.waitForFunction(() =>
         document.querySelector("[data-testid=value]")?.textContent?.includes("probe-A"),
@@ -463,5 +476,4 @@ try {
     await rename(video, recording);
     console.log(`Browser recording: ${recording}`);
   }
-  await browser.close();
 }

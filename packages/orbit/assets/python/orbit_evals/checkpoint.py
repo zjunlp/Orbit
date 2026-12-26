@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import hashlib
 import json
 import os
@@ -26,6 +27,21 @@ class EvaluationConflict(EvaluationRejected):
     """A request identity is already associated with different evaluation settings."""
 
 
+def _same_file(path, stream, directory=None):
+    try:
+        return os.path.samestat(os.lstat(path, dir_fd=directory), os.fstat(stream.fileno()))
+    except FileNotFoundError:
+        return False
+
+
+def _write(stream, payload, path):
+    stream.write(payload)
+    stream.flush()
+    os.fsync(stream.fileno())
+    if not _same_file(path, stream):
+        raise EvaluationConflict("ticket staging file changed")
+
+
 @dataclass(frozen=True)
 class Ticket:
     path: Path
@@ -34,27 +50,48 @@ class Ticket:
         object.__setattr__(self, "path", Path(self.path).resolve())
 
     def read(self):
-        return json.loads(self.path.read_text())
+        return json.loads(self.path.read_text(encoding="utf-8"))
 
-    def _save(self, data):
+    def _save(self, data, *, create_in=None):
         # The original request never changes. Publish its receipt before the next external action.
+        payload = encode(data)
         with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
             try:
-                stream.write(encode(data))
-                stream.flush()
-                os.fsync(stream.fileno())
-                os.replace(stream.name, self.path)
+                _write(stream, payload, stream.name)
+                if create_in is None:
+                    return os.replace(stream.name, self.path)
+                try:
+                    return os.link(stream.name, self.path)
+                except OSError as exc:
+                    if exc.errno not in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
+                        raise
             finally:
-                Path(stream.name).unlink(missing_ok=True)
+                if _same_file(stream.name, stream):
+                    Path(stream.name).unlink(missing_ok=True)
+
+        # Only prepare() owns a new private directory. On a linkless filesystem the new file
+        # may be visible during writing, but an existing ticket can never be overwritten.
+        fd = os.open(self.path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=create_in)
+        with os.fdopen(fd, "wb") as stream:
+            try:
+                _write(stream, payload, self.path)
+            except BaseException:
+                if _same_file(self.path.name, stream, create_in):
+                    os.unlink(self.path.name, dir_fd=create_in)
+                raise
 
 
 @contextmanager
-def claim(directory):
+def claim(directory, *, create=True):
     """One controller per logical evaluation, even across processes. Crashes release the lock."""
     import fcntl
     path = Path(directory).resolve()
-    path.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDONLY)
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        raise EvaluationError(f"no evaluation checkpoint at {path / 'ticket.json'}") from None
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -92,16 +129,16 @@ def check_scope(data, job, trials):
     """A consolidation may extend the Job while retaining its original submission identity."""
     spec = data["body"]
     if spec.get("samplePlan"):
-        slots = [(s["taskId"], None, s["sampleId"]) for s in spec["samplePlan"]["items"]]
+        slots = ((s["taskId"], None, s["sampleId"]) for s in spec["samplePlan"]["items"])
     else:
         receipt = data.get("checkpoint") or data.get("acknowledgement", {})
         tasks = spec.get("tasks") or receipt.get("tasks")
         if not tasks or receipt.get("job_id", job["id"]) != job["id"]:
             raise EvaluationConflict("cannot verify the original evaluation scope from this ticket",
                                      job_id=job["id"], request_id=data["request_id"])
-        slots = [(task, seed, None) for task in tasks for seed in range(1, spec.get("seeds", 1) + 1)]
-    expected = Counter((m["name"], *slot) for m in spec["methods"] for slot in slots)
-    actual = Counter((t["method"], t["task"], t.get("seed"), t.get("sampleRef")) for t in trials)
-    if expected != actual:
+        slots = ((task, seed, None) for task in tasks for seed in range(1, spec.get("seeds", 1) + 1))
+    remaining = Counter((m["name"], *slot) for slot in slots for m in spec["methods"])
+    remaining.subtract((t["method"], t["task"], t.get("seed"), t.get("sampleRef")) for t in trials)
+    if any(remaining.values()):
         raise EvaluationConflict("report sample coverage differs from the original evaluation",
                                  job_id=job["id"], request_id=data["request_id"])

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { createRef, type RefObject, useContext, useEffect, useState } from "react";
+import { reportCleanup } from "../components/CleanupNotice.tsx";
 import { ExportMenu } from "../components/ExportMenu.tsx";
 import {
   IconBot,
@@ -10,6 +11,7 @@ import {
   IconLayers,
 } from "../components/icons.tsx";
 import { MoreMenu } from "../components/MoreMenu.tsx";
+import { ReadStatus } from "../components/ReadStatus.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import {
   ConfirmDialog,
@@ -35,22 +37,37 @@ import {
   trialPath,
 } from "../lib/format.ts";
 import { useHotkeys } from "../lib/hotkeys.ts";
-import { navigate, setQuery, useLocation } from "../lib/router.ts";
-import { loadRun, upsertRun, useRun, useRunsState } from "../lib/runs-store.ts";
+import { navigate, setQuery, useLocation, useUnsavedChanges } from "../lib/router.ts";
+import {
+  loadRun,
+  reloadRuns,
+  removeRuns,
+  upsertRun,
+  useRun,
+  useRunsState,
+} from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
-import { reviewHref, reviewQuery, reviewRows, reviewRunQuery } from "./bench/inspection.ts";
+import {
+  invalidReportVersion,
+  reportEvidence,
+  reportSelection,
+  reviewHref,
+  reviewQuery,
+  reviewRunQuery,
+} from "./bench/inspection.ts";
 import { ArtifactsTab } from "./run/Artifacts.tsx";
 import { DiffTab } from "./run/Diff.tsx";
-import { EventsTab } from "./run/Events.tsx";
+import { EventsTab, useRunEvents } from "./run/Events.tsx";
 import { LaunchExport } from "./run/LaunchExport.tsx";
 import { LogsTab } from "./run/Logs.tsx";
 import { MetricsTab } from "./run/Metrics.tsx";
-import { Overview } from "./run/Overview.tsx";
+import { Overview, RunNoteGuard } from "./run/Overview.tsx";
 import { RunReportQuery } from "./run/ReportLink.tsx";
 import { TrajectoryTab } from "./run/Trajectory.tsx";
 import "./run/detail.css";
 
 const TABS = ["overview", "logs", "metrics", "artifacts", "code", "session", "events"] as const;
+const resolveNote = "Save or cancel your note before deleting this run.";
 type Tab = (typeof TABS)[number];
 const TAB_LABEL: Record<Tab, string> = {
   overview: "Overview",
@@ -62,54 +79,106 @@ const TAB_LABEL: Record<Tab, string> = {
   events: "Events",
 };
 
+function runTab(query: URLSearchParams): Tab {
+  const requested = query.get("tab") as Tab;
+  return TABS.includes(requested) ? requested : "overview";
+}
+
+function sameOverview(current: URL, next: URL) {
+  if (current.pathname !== next.pathname || runTab(next.searchParams) !== "overview") return false;
+  const a = current.searchParams;
+  const b = next.searchParams;
+  if (!a.has("report")) return !b.has("report");
+  return (
+    reportSelection(a).revision === reportSelection(b).revision &&
+    ["job", "trial"].every((key) => a.get(key) === b.get(key))
+  );
+}
+
 export function RunDetail({ id }: { id: string }) {
   const { query } = useLocation();
   const run = useRun(id);
+  const [guard] = useState(() => ({
+    editor: createRef<HTMLTextAreaElement>(),
+    stays: sameOverview,
+  }));
+  if (!run) return <MissingRun id={id} editor={guard.editor} />;
+  return (
+    <RunNoteGuard.Provider value={guard}>
+      {query.has("report") ? <ReportRun run={run} query={query} /> : <RunView run={run} />}
+    </RunNoteGuard.Provider>
+  );
+}
+
+function MissingRun({ id, editor }: { id: string; editor: RefObject<HTMLTextAreaElement | null> }) {
+  // An external deletion unmounts the editor. Keep its unsaved text only on this page.
+  const [draft, setDraft] = useState(() => editor.current?.value || null);
+  useUnsavedChanges(
+    draft ? "Leave this page and discard the unsaved Run note?" : null,
+    (current, next) => current.pathname === next.pathname,
+  );
   const lookup = useAsync(
     async (signal) => {
-      if (run) return;
       try {
         await loadRun(id, signal);
       } catch (error) {
         if (!(error instanceof HttpError && error.status === 404)) throw error;
       }
     },
-    [id, !!run],
-    { resetKey: id },
+    [id],
+    { enabled: !draft, resetKey: id },
   );
 
-  if (!run)
-    return (
-      <>
-        <TopBar crumbs={[{ label: "Runs", href: "/runs" }, { label: id }]} />
-        {lookup.loading ? (
-          <Loading what="Loading run" />
-        ) : (
-          <Empty title={lookup.error ? "Could not load run" : "Run not found"}>
-            <div
-              className="col"
-              style={{ gap: 12, alignItems: "center", overflowWrap: "anywhere" }}
-            >
-              <span role={lookup.error ? "alert" : undefined}>{lookup.error ?? id}</span>
-              <button type="button" className="btn sm" onClick={lookup.reload}>
-                Retry run
+  return (
+    <>
+      <TopBar crumbs={[{ label: "Runs", href: "/runs" }, { label: id }]} />
+      {draft ? (
+        <Empty title="Run no longer available">
+          <div className="col" style={{ gap: 12, alignItems: "center" }}>
+            <span role="alert">
+              Your unsaved note is only available here. Copy it before leaving.
+            </span>
+            <textarea
+              ref={editor}
+              className="input"
+              rows={6}
+              aria-label="Unsaved Run note"
+              value={draft}
+              readOnly
+            />
+            <div className="row">
+              <CopyButton text={draft} label="Copy note" />
+              <button type="button" className="btn sm" onClick={() => setDraft(null)}>
+                Discard draft
               </button>
             </div>
-          </Empty>
-        )}
-      </>
-    );
-  return query.has("report") ? <ReportRun run={run} query={query} /> : <RunView run={run} />;
+          </div>
+        </Empty>
+      ) : lookup.loading ? (
+        <Loading what="Loading run" />
+      ) : (
+        <Empty title={lookup.error ? "Could not load run" : "Run not found"}>
+          <div className="col" style={{ gap: 12, alignItems: "center", overflowWrap: "anywhere" }}>
+            <span role={lookup.error ? "alert" : undefined}>{lookup.error ?? id}</span>
+            <button type="button" className="btn sm" onClick={lookup.reload}>
+              Retry run
+            </button>
+          </div>
+        </Empty>
+      )}
+    </>
+  );
 }
 
 function ReportRun({ run, query }: { run: Run; query: URLSearchParams }) {
   const jobId = query.get("job"),
     trialId = query.get("trial"),
-    requested = query.get("report");
+    requested = reportSelection(query).revision;
   const saved = useAsync(
     async (signal) => {
-      if (!jobId || !trialId || !requested || !/^[1-9]\d*$/.test(requested)) {
-        throw new Error("This link is missing the evaluation, trial or report revision.");
+      if (!requested) throw new Error(invalidReportVersion);
+      if (!jobId || !trialId) {
+        throw new Error("This link is missing the evaluation or trial.");
       }
       const [{ job, trials }, reports] = await Promise.all([
         api.benchJob(jobId, signal),
@@ -117,13 +186,11 @@ function ReportRun({ run, query }: { run: Run; query: URLSearchParams }) {
       ]);
       const report = reports.find((r) => r.jobId === jobId && String(r.revision) === requested);
       if (job.id !== jobId || !report) throw new Error(`Report r${requested} is unavailable.`);
-      const row = reviewRows(job, trials, report.metric, report).find((r) => r.id === trialId);
-      if (!row?.trial || (row.solveRunId !== run.id && row.verifyRunId !== run.id)) {
-        throw new Error(
-          row?.unavailable ?? "The selected report does not link this Run to that trial.",
-        );
+      const { trial, unavailable } = reportEvidence(report, trials, trialId);
+      if (!trial || (trial.solveRunId !== run.id && trial.verifyRunId !== run.id)) {
+        throw new Error(unavailable ?? "The selected report does not link this Run to that trial.");
       }
-      return { trial: row.trial, revision: report.revision };
+      return { trial, revision: report.revision };
     },
     [run.id, jobId, trialId, requested],
     { resetKey: JSON.stringify([run.id, jobId, trialId, requested]) },
@@ -136,9 +203,11 @@ function ReportRun({ run, query }: { run: Run; query: URLSearchParams }) {
         <Empty title="Report evidence unavailable">
           <div className="col">
             <span role="alert">{saved.error}</span>
-            <button className="btn sm" type="button" onClick={saved.reload}>
-              Retry
-            </button>
+            {requested && (
+              <button className="btn sm" type="button" onClick={saved.reload}>
+                Retry
+              </button>
+            )}
             {jobId && <Link href={reviewHref(jobId, query)}>Back to the report</Link>}
           </div>
         </Empty>
@@ -150,20 +219,24 @@ function ReportRun({ run, query }: { run: Run; query: URLSearchParams }) {
 }
 
 function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision: number } }) {
-  const { connected } = useRunsState();
+  const noteGuard = useContext(RunNoteGuard);
+  const { connected, loaded, error, refreshing, receivedAt } = useRunsState();
   const loc = useLocation();
   const [deleting, setDeleting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const tab = (
-    TABS.includes(loc.query.get("tab") as Tab) ? loc.query.get("tab") : "overview"
-  ) as Tab;
+  const tab = runTab(loc.query);
   const active = isActive(run.state);
   const recordsPending = run.recordSync === "pending";
   const collecting = active || run.cleanup === "pending" || recordsPending;
   const lostRemote = run.remote && run.state === "lost" && run.cleanup !== "done";
   const cancelRequested = run.stopRequested === "cancel";
   const now = useNow(1000, active);
-  // Fetched once per state change for the tab counts; polled only on the tabs that show them.
+  const events = useRunEvents(
+    run,
+    tab === "events" ? 3000 : tab === "overview" ? 4000 : undefined,
+    connected,
+  );
+  // Keep the last counts without scanning metrics or contacting a worker for hidden tabs.
   const metrics = useAsync(
     async (signal) => ({
       metrics: await api.metrics(run.id, signal),
@@ -171,16 +244,18 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
     }),
     [run.id, run.state, run.cleanup, run.recordSync, connected],
     {
-      poll: collecting && (tab === "overview" || tab === "metrics"),
+      enabled: tab === "overview" || tab === "metrics",
+      poll: collecting,
       pollMs: 3000,
     },
   );
   const artifactPath = loc.query.get("path") ?? "";
   const artifacts = useAsync(
     (signal) => api.artifacts(run.id, signal, artifactPath),
-    [run.id, run.state, run.cleanup, artifactPath],
+    [run.id, run.state, run.cleanup, run.recordSync, artifactPath],
     {
-      poll: collecting && tab === "artifacts",
+      enabled: tab === "artifacts",
+      poll: collecting,
       pollMs: 5000,
       resetKey: `${run.id}:${artifactPath}`,
     },
@@ -205,14 +280,23 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
   };
   const c = run.code;
   const agent = run.spec.agent;
-  // Solve and verify runs of a bench trial carry its job, trial and phase as tags.
   const t = run.spec.tags;
-  const bench = pinned
+  const trial = loc.query.get("trial");
+  const owner = pinned
     ? {
         job: pinned.trial.jobId,
         trial: pinned.trial.id,
-        phase: pinned.trial.solveRunId === run.id ? "solve" : "verify",
-        title: `${pinned.trial.task} · ${pinned.trial.method}`,
+        adopted: pinned.trial,
+        report: pinned.revision,
+      }
+    : t.execution_batch && t.batch_size !== "1" && trial && t.job === loc.query.get("job")
+      ? { job: t.job, trial }
+      : undefined;
+  const bench = owner
+    ? {
+        ...owner,
+        phase: pinned?.trial.verifyRunId === run.id ? "verify" : "solve",
+        title: pinned ? `${pinned.trial.task} · ${pinned.trial.method}` : owner.trial,
       }
     : t.job && t.trial && t.phase
       ? {
@@ -223,9 +307,12 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
             [run.spec.params.task, run.spec.params.method].filter(Boolean).join(" · ") || t.trial,
         }
       : null;
-  const trialHref = bench
-    ? trialPath(bench.job, bench.trial) + (pinned ? `?${reviewQuery(loc.query)}` : "")
-    : null;
+  const trialContext =
+    bench && bench.job === loc.query.get("job") && bench.trial === trial ? bench : undefined;
+  const review = trialContext && reviewRunQuery(loc.query);
+  const filters = review && reviewQuery(review);
+  const back = filters?.size ? `?${filters}` : "";
+  const trialHref = bench ? trialPath(bench.job, bench.trial) + back : null;
   const res = run.spec.resources;
   const gpuIds = run.lease?.gpuIds ?? [];
 
@@ -238,7 +325,7 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
                 { label: "Evaluations", href: "/bench" },
                 {
                   label: pinned ? `Report r${pinned.revision}` : bench.job,
-                  href: pinned ? reviewHref(bench.job, loc.query) : jobPath(bench.job),
+                  href: jobPath(bench.job) + back,
                 },
                 { label: bench.title, href: trialHref ?? undefined },
                 { label: bench.phase },
@@ -278,9 +365,12 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
           action="Delete this run"
           onClose={() => setDeleting(false)}
           onConfirm={async () => {
+            if (noteGuard?.editor.current) throw new Error(resolveNote);
             const r = await api.deleteRuns([run.id]);
-            toast(r.leftovers.length ? "Run deleted; some files or images remain" : "Run deleted");
-            navigate("/runs");
+            removeRuns(r.deleted);
+            reportCleanup("Run deleted", r.leftovers, run.id);
+            // The user can close the dialog and move on before a slow deletion finishes.
+            if (location.pathname === loc.path && !noteGuard?.editor.current) navigate("/runs");
           }}
         >
           <p>
@@ -290,6 +380,17 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
         </ConfirmDialog>
       )}
       <div className="run-head">
+        {(error || (loaded && !connected)) && (
+          <ReadStatus
+            label="runs"
+            state={{
+              data: receivedAt ? { receivedAt } : undefined,
+              error: error ?? "Live updates disconnected. Retry to check for changes.",
+              loading: refreshing,
+              reload: reloadRuns,
+            }}
+          />
+        )}
         <div className="run-heading">
           <div className="row">
             <StateBadge state={run.state} large />
@@ -335,7 +436,19 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
                     return;
                   setCancelling(true);
                   try {
-                    upsertRun(await api.cancel(run.id), run);
+                    const response = await api.cancel(run.id);
+                    const current = upsertRun(response, run);
+                    if (
+                      current &&
+                      (isActive(current.state) || current.state === "lost") &&
+                      (current.stopRequested !== response.stopRequested ||
+                        current.state !== response.state)
+                    )
+                      await loadRun(run.id).catch((e) =>
+                        toast(
+                          `Cancellation requested. Could not refresh the Run: ${(e as Error).message}`,
+                        ),
+                      );
                   } catch (e) {
                     toast(`Cancel failed: ${(e as Error).message}`);
                   } finally {
@@ -360,7 +473,19 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
               run.cleanup === "done" &&
               !run.spec.tags.bench && (
                 <MoreMenu>
-                  <button type="button" className="btn sm danger" onClick={() => setDeleting(true)}>
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    onClick={() => {
+                      const editor = noteGuard?.editor.current;
+                      if (editor) {
+                        editor.focus();
+                        toast(resolveNote);
+                        return;
+                      }
+                      setDeleting(true);
+                    }}
+                  >
                     Delete run
                   </button>
                 </MoreMenu>
@@ -448,8 +573,12 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
                 </Link>
               )}
               {run.sizeBytes !== null && (
-                <span className="chip mono" title="Run directory on disk">
+                <span
+                  className="chip mono"
+                  title={run.remote ? "Local mirror on the primary" : "Run directory on disk"}
+                >
                   {bytes(run.sizeBytes)}
+                  {run.remote && " local"}
                 </span>
               )}
               <Params params={run.spec.params} />
@@ -486,7 +615,7 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
         {TABS.map((t, i) => (
           <a
             key={t}
-            href={`?tab=${t}${pinned ? `&${reviewRunQuery(loc.query)}` : ""}`}
+            href={`?tab=${t}${review ? `&${review}` : ""}`}
             className={tab === t ? "on" : ""}
             aria-label={counts[t] !== undefined ? `${TAB_LABEL[t]} (${counts[t]})` : TAB_LABEL[t]}
             aria-current={tab === t ? "page" : undefined}
@@ -517,8 +646,14 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
       </nav>
       <div className="page" style={{ display: "flex", flexDirection: "column" }}>
         {tab === "overview" && (
-          <RunReportQuery.Provider value={pinned ? reviewRunQuery(loc.query) : undefined}>
-            <Overview run={run} metrics={metrics} now={now} onTab={(t) => go(t as Tab)} />
+          <RunReportQuery.Provider value={review}>
+            <Overview
+              run={run}
+              metrics={metrics}
+              events={events}
+              now={now}
+              onTab={(t) => go(t as Tab)}
+            />
           </RunReportQuery.Provider>
         )}
         {tab === "logs" && <LogsTab run={run} />}
@@ -534,19 +669,12 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
         {tab === "code" && <DiffTab run={run} />}
         {tab === "session" && (
           <TrajectoryTab
-            key={JSON.stringify([run.id, pinned?.trial.id, pinned?.revision])}
+            key={JSON.stringify([run.id, owner?.trial, pinned?.revision])}
             run={run}
-            trialContext={
-              pinned && {
-                job: pinned.trial.jobId,
-                trial: pinned.trial.id,
-                adopted: pinned.trial,
-                report: pinned.revision,
-              }
-            }
+            trialContext={trialContext}
           />
         )}
-        {tab === "events" && <EventsTab run={run} />}
+        {tab === "events" && <EventsTab run={run} read={events} />}
       </div>
     </>
   );

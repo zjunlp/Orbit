@@ -1,8 +1,7 @@
 // `orbit agent versions|install|uninstall`: list and manage Agent CLI releases. Installs are ordinary
 // process Runs (logs, cancellation, recovery); the installed directory is the record.
 import { rmSync } from "node:fs";
-import { join } from "node:path";
-import type { OrbitPaths } from "../config/paths.ts";
+import { checkedDataTree, type OrbitPaths } from "../config/paths.ts";
 import {
   AgentVersionInstall,
   type AgentVersions,
@@ -10,19 +9,12 @@ import {
   type Run,
   TERMINAL_STATES,
 } from "../contracts/index.ts";
+import { shellQuote } from "../contracts/naming.ts";
 import type { AgentInstallPlan } from "../harness/agent-install.ts";
 import type { AgentRegistry } from "../harness/registry.ts";
-import {
-  HOST_PACKAGES,
-  installedVersions,
-  installPackage,
-  versionDir,
-} from "../harness/versions.ts";
+import { HOST_PACKAGES, installPackage, managedVersion } from "../harness/versions.ts";
 import { NotFoundError, UserError } from "../lib/errors.ts";
 import { exec } from "../lib/exec.ts";
-import { newId } from "../lib/ids.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
-import { ensurePrivateDir } from "../lib/safe-fs.ts";
 import type { RunService } from "../runs/service.ts";
 
 const GROUP = "agent-install";
@@ -86,9 +78,9 @@ export class AgentVersionService {
       (def.install.kind === "install" ? installPackage(def.install.script) : undefined);
     const hint =
       base.pinning === "host"
-        ? `Install a release with orbit agent install ${name}@VERSION, then pin it per method (agentVersion, or --method NAME=${name}@VERSION).`
+        ? `Install a release with orbit agent install ${name}@VERSION, then pin it per method (agentVersion, or --method NAME=${name}@VERSION,auth=PROFILE).`
         : base.pinning === "install"
-          ? `Releases install inside each run; pin one per method (agentVersion, or --method NAME=${name}@VERSION).`
+          ? `Releases install inside each run; pin one per method (agentVersion, or --method NAME=${name}@VERSION,auth=PROFILE).`
           : "This Agent cannot be pinned to a release; define a separate Agent with a pinned installer.";
     return {
       ...base,
@@ -114,15 +106,11 @@ export class AgentVersionService {
       );
     const root = this.deps.agents.versionsRoot;
     if (!root) throw new UserError("This daemon has no Agent version directory.");
-    const busy = this.deps.runs
-      .storeList({ group: GROUP, limit: 1000 })
-      .some(
-        (r) =>
-          (!TERMINAL_STATES.includes(r.state) || r.cleanup === "pending") &&
-          r.spec.tags.agent === name &&
-          r.spec.tags.agentVersion === input.version,
+    const busy = this.deps.runs.agentVersionBlocker(GROUP, name, input.version, "install");
+    if (busy)
+      throw new UserError(
+        `${name} ${input.version} is already being installed or awaiting cleanup.\nInspect it with ${shellQuote(["orbit", "show", busy])}`,
       );
-    if (busy) throw new UserError(`${name} ${input.version} is already being installed.`);
     const plan: AgentInstallPlan = {
       agent: name,
       package: pkg,
@@ -130,41 +118,37 @@ export class AgentVersionService {
       root,
       ...(input.registry ? { registry: input.registry } : {}),
     };
-    ensurePrivateDir(this.deps.paths.bench);
-    const file = join(this.deps.paths.bench, `agent-install-${newId()}.json`);
-    writePrivateJson(file, plan);
-    return this.deps.runs.submit({
-      backend: "process",
-      command: [...this.deps.self, "__agent-install", file],
-      snapshot: false,
-      name: fitRunName(`Install ${name} ${input.version}`),
-      group: GROUP,
-      resources: { cpus: 1, memGB: 2, gpus: 0, node: this.deps.runs.nodeName },
-      timeoutMin: 60,
-      tags: { agent: name, agentVersion: input.version },
-      env: input.proxy
-        ? { http_proxy: input.proxy, https_proxy: input.proxy, no_proxy: "localhost,127.0.0.1" }
-        : {},
-    });
+    return this.deps.runs.submit(
+      {
+        backend: "process",
+        command: [...this.deps.self, "__agent-install"],
+        snapshot: false,
+        name: fitRunName(`Install ${name} ${input.version}`),
+        group: GROUP,
+        resources: { cpus: 1, memGB: 2, gpus: 0, node: this.deps.runs.nodeName },
+        timeoutMin: 60,
+        tags: { agent: name, agentVersion: input.version },
+        env: input.proxy
+          ? { http_proxy: input.proxy, https_proxy: input.proxy, no_proxy: "localhost,127.0.0.1" }
+          : {},
+      },
+      { processPlan: plan },
+    );
   }
 
   /** Remove an installed release unless an unfinished Run still uses it. */
   uninstall(name: string, version: string): void {
     this.def(name);
+    checkedDataTree(this.deps.paths, "runs");
     const root = this.deps.agents.versionsRoot;
-    if (!root || !installedVersions(root, name).some((v) => v.version === version))
-      throw new NotFoundError(`${name} ${version} is not installed`);
-    const user = this.deps.runs
-      .storeList({ limit: 100_000 })
-      .find(
-        (r) =>
-          !TERMINAL_STATES.includes(r.state) &&
-          r.spec.agentOptions?.version === version &&
-          r.spec.auth !== undefined,
-      );
+    const release = managedVersion(root, name, version);
+    if (!release) throw new NotFoundError(`${name} ${version} is not installed`);
+    const user = this.deps.runs.agentVersionBlocker(GROUP, name, version, "uninstall");
     if (user)
-      throw new UserError(`Run ${user.id} may still use ${name} ${version}; wait for it to end.`);
-    rmSync(versionDir(root, name, version), { recursive: true, force: true });
+      throw new UserError(`Run ${user} may still use ${name} ${version}; wait for cleanup.`);
+    if (managedVersion(root, name, version)?.identity !== release.identity)
+      throw new UserError(`${release.dir} changed during uninstall. Check the installation.`);
+    rmSync(release.dir, { recursive: true });
     this.deps.agents.forget(name);
   }
 }

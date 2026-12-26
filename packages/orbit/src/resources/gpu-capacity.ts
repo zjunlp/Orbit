@@ -12,6 +12,14 @@ export function gpuCapacity(gpu: Gpu, leases: Lease[]): GpuMemoryCapacity {
   );
   const exclusive: string[] = [];
   const shared: { runId: string; role: string; reservedMiB: number; usedMiB: number }[] = [];
+  const measured = new Map<string, number>();
+  let processesMiB = 0;
+  for (const process of gpu.processes) {
+    const used = Math.max(0, process.memMiB);
+    processesMiB += used;
+    if (process.runId !== null)
+      measured.set(process.runId, (measured.get(process.runId) ?? 0) + used);
+  }
   let attributed = 0;
   let charged = 0;
   for (const lease of holders) {
@@ -22,20 +30,16 @@ export function gpuCapacity(gpu: Gpu, leases: Lease[]): GpuMemoryCapacity {
       continue;
     }
     const role = roles[0];
-    const usedMiB = gpu.processes
-      .filter((process) => process.runId === lease.runId)
-      .reduce((sum, process) => sum + Math.max(0, process.memMiB), 0);
+    const usedMiB = measured.get(lease.runId) ?? 0;
+    // A repeated holder still reserves capacity, but can claim its measured usage only once.
+    measured.delete(lease.runId);
     const reservedMiB = Math.ceil((role.gpuReservationGB as number) * 1024);
     shared.push({ runId: lease.runId, role: role.role, reservedMiB, usedMiB });
     attributed += usedMiB;
     charged += Math.max(reservedMiB, usedMiB);
   }
   const headroomMiB = gpuHeadroomMiB(gpu.memTotalMiB);
-  const observedMiB = Math.max(
-    gpu.memUsedMiB,
-    gpu.externalMemMiB,
-    gpu.processes.reduce((sum, process) => sum + Math.max(0, process.memMiB), 0),
-  );
+  const observedMiB = Math.max(gpu.memUsedMiB, gpu.externalMemMiB, processesMiB);
   // Unknown owners and unlisted driver allocations remain charged as external usage.
   const externalMiB = Math.max(0, observedMiB - attributed);
   const freeMiB =

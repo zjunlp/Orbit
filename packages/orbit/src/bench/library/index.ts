@@ -9,11 +9,11 @@ import {
   type Benchmark,
   BenchmarkInput,
   type BenchRegistrationCheck,
-  type BenchResources,
   type BenchTask,
   type BenchTaskList,
   benchCoverage,
 } from "../../contracts/index.ts";
+import { contentDigest } from "../../lib/content-digest.ts";
 import { NotFoundError, UserError } from "../../lib/errors.ts";
 import { nowIso } from "../../lib/ids.ts";
 import type { RunService } from "../../runs/service.ts";
@@ -29,7 +29,7 @@ import {
   benchmarkExecutionDigest,
   benchmarkReviewDigest,
 } from "./registry.ts";
-import { loadResources, resolveResources } from "./resources.ts";
+import { checkResources, loadResources, resolveResources } from "./resources.ts";
 
 export interface Listing {
   /** Timestamp of the retained successful data. */
@@ -61,19 +61,32 @@ interface CachedListing extends Listing {
 
 const listingKey = (b: Benchmark) => `${b.createdAt}:${benchmarkExecutionDigest(b)}`;
 
+function executable(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class BenchmarkLibrary {
   readonly registry: BenchmarkRegistry;
   readonly datasets: DatasetRegistry;
   readonly preparation: BenchmarkPreparation;
   readonly pulls: DatasetPulls;
   private readonly self: string[] | undefined;
+  private readonly paths: OrbitPaths;
   /** Task listings of registered benchmarks for the catalog, refreshed in the background. */
   private readonly listings = new Map<string, CachedListing>();
+  private readonly previews = new Map<string, Promise<ReviewedListing>>();
   private listingQueue: Promise<void> = Promise.resolve();
 
   constructor(deps: BenchmarkLibraryDeps) {
     this.registry = deps.registry;
     this.self = deps.self;
+    this.paths = deps.paths;
     this.datasets = new DatasetRegistry(deps.paths.datasets);
     const { datasets } = this;
     this.pulls = new DatasetPulls({ ...deps, self: deps.self ?? [], datasets });
@@ -149,14 +162,25 @@ export class BenchmarkLibrary {
   }
 
   adapter(b: Benchmark): AdapterClient {
-    return new AdapterClient(b, this.self);
+    return new AdapterClient(b, this.self, undefined, this.paths);
+  }
+
+  /** Listing tasks can be done offline. Check the local runner only for a new submission. */
+  checkRuntime(b: Benchmark): void {
+    if (b.adapter !== "harbor" || b.config.runtime !== "official") return;
+    const python = b.config.harborPython;
+    if (!python?.startsWith("/") || !executable(python))
+      throw new UserError(
+        `${b.name}: harborPython must be an executable file on the daemon host. Check its permissions or register the benchmark again with -c harborPython=/absolute/path/to/python.`,
+      );
   }
 
   /** Tasks and metrics as the adapter lists them; adapter failures are the user's to fix. */
-  async infoOf(b: Benchmark): Promise<ReviewedListing> {
+  async infoOf(b: Benchmark, { pinInputs = true } = {}): Promise<ReviewedListing> {
     if (!existsSync(b.path)) throw new UserError(`benchmark path not found: ${b.path}`);
     try {
-      return await reviewContent(await this.adapter(b).tasks());
+      const listing = await this.adapter(b).tasks();
+      return pinInputs ? await reviewContent(listing) : listing;
     } catch (e) {
       throw new UserError((e as Error).message);
     }
@@ -166,9 +190,19 @@ export class BenchmarkLibrary {
     return (await this.infoOf(this.benchmark(name))).tasks;
   }
 
+  /** Share concurrent task and compatibility reads only. Planning and refreshes use infoOf directly. */
+  previewInfo(b: Benchmark): Promise<ReviewedListing> {
+    const key = contentDigest(b);
+    const pending = this.previews.get(key);
+    if (pending) return pending;
+    const result = this.infoOf(b).finally(() => this.previews.delete(key));
+    this.previews.set(key, result);
+    return result;
+  }
+
   async taskList(name: string): Promise<BenchTaskList> {
     const registration = this.benchmark(name);
-    const info = await this.infoOf(registration);
+    const info = await this.previewInfo(registration);
     const { benchmarkContent: _pins, ...publicInfo } = info;
     const listing = { ...publicInfo, ...contentReview(info), registration };
     const ids = info.tasks.map((task) => task.id);
@@ -259,25 +293,22 @@ export class BenchmarkLibrary {
         );
     }
     if (!existsSync(input.path)) throw new UserError(`benchmark path not found: ${input.path}`);
-    if (input.adapter.startsWith("/")) {
-      try {
-        if (!statSync(input.adapter).isFile()) throw new Error();
-        accessSync(input.adapter, constants.X_OK);
-      } catch {
-        throw new UserError(`adapter is not an executable file: ${input.adapter}`);
-      }
-    }
-    const info = await this.infoOf({ ...input, createdAt: "", updatedAt: "" });
+    if (input.adapter.startsWith("/") && !executable(input.adapter))
+      throw new UserError(`adapter is not an executable file: ${input.adapter}`);
+    const currentResources = input.resources ? checkResources(input.resources) : null;
+    const info = await this.infoOf(
+      { ...input, createdAt: "", updatedAt: "" },
+      { pinInputs: false },
+    );
     const { tasks } = info;
-    let resourceFile: BenchResources | null = null;
-    if (input.resources) {
-      try {
-        const ids = tasks.map((t) => t.id);
-        resourceFile = loadResources(input.resources);
-        resolveResources(resourceFile, ids, ids);
-      } catch (e) {
-        throw new UserError((e as Error).message);
-      }
+    if (input.adapter === "harbor" && !tasks.length)
+      throw new UserError(
+        `No Harbor tasks found in ${input.path}. Choose a directory containing task.toml or a collection of tasks. When tasks/ exists, only that subtree is searched, up to four levels deep.`,
+      );
+    const resourceFile = currentResources?.() ?? null;
+    if (resourceFile) {
+      const ids = tasks.map((t) => t.id);
+      resolveResources(resourceFile, ids, ids);
     }
     const labels = input.labels ?? this.registry.get(input.name)?.labels;
     return {

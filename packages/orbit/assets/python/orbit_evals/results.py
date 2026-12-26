@@ -2,12 +2,21 @@
 import json
 from pathlib import Path
 import tempfile
+from unicodedata import category
 
 from .client import EvaluationError
 
 EVIDENCE_KINDS = ("agent_trajectory", "environment_trajectory", "solve_feedback", "artifacts", "verification", "usage")
 _SOURCES = {"agent": "agent_trajectory", "environment": "environment_trajectory"}
 _DELIVERED = ("available", "truncated")
+
+
+def _task_line(task):
+    # The CLI splits on LF and applies JavaScript trim() to each task ID.
+    if not isinstance(task, str) or not task or "\n" in task or any(
+            c in "\t\v\f\r\ufeff" or category(c).startswith("Z") for c in (task[0], task[-1])):
+        raise ValueError("export task IDs must be nonempty strings without newlines or surrounding whitespace")
+    return task + "\n"
 
 
 class EvaluationResult(dict):
@@ -57,6 +66,7 @@ class EvaluationResult(dict):
                 raise EvaluationError("evidence page belongs to another report", job_id=self.job_id)
             yield from page["samples"]
             cursor = page.get("nextCursor")
+            del page  # Release inline evidence before decoding the next page.
             if not cursor:
                 return
 
@@ -115,7 +125,7 @@ class EvaluationResult(dict):
             return json.loads(self._client._call(*args).stdout)
         with tempfile.TemporaryDirectory(dir=self._client.work_root) as directory:
             tasks = Path(directory) / "tasks.txt"
-            tasks.write_text("".join(f"{task}\n" for task in s["tasks"]))
+            tasks.write_text("".join(_task_line(task) for task in s["tasks"]), encoding="utf-8")
             return json.loads(self._client._call(*args, "--tasks-file", str(tasks)).stdout)
 
     def _selection(self, *, tasks=None, methods=None, trials=None, samples=None, valid_only=False,
@@ -136,12 +146,21 @@ class EvaluationResult(dict):
         return body
 
 
-def revision_trials(samples, job_id):
+def add_artifacts(listings, sample):
+    for run in sample["evidence"]["artifacts"]["runs"]:
+        if run["run"] not in listings:
+            listings[run["run"]] = {"run_id": run["run"], "phase": run["phase"],
+                                    "files": run["files"], "truncated": run["truncated"]}
+
+
+def revision_trials(samples, job_id, listings=None):
     """Trial views of one report revision from its query rows: the adopted attempt and scoring.
 
     Revisions written before verdicts were frozen did not record raw scores; those stay None."""
     trials = []
     for s in samples:
+        if listings is not None:
+            add_artifacts(listings, s)
         verdict = s.get("verdict") or {}
         verification = s["evidence"].get("verification") or {}
         cleanup = {"missing": "failed"}.get(s.get("cleanup"), s.get("cleanup", "done"))

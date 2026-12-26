@@ -39,7 +39,7 @@ vi.mock("../src/executor/docker.ts", async (original) => ({
   }),
   stopContainer: vi.fn(async () => {}),
   removeContainer: vi.fn(async () => true),
-  followLogs: () => ({ proc: { kill: vi.fn() }, done: Promise.resolve() }),
+  followLogs: () => ({ stop: vi.fn(), done: Promise.resolve(true) }),
 }));
 afterEach(() => vi.clearAllMocks());
 

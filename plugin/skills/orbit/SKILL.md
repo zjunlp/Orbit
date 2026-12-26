@@ -17,7 +17,7 @@ Short checks (imports, a unit test, `--help`) can still run on the host.
 
 Use `orbit` when it is on PATH. Otherwise replace `orbit` in the commands below with
 `npx -y @zjunlp/orbit` (requires Node.js 24.18+ in the 24.x line). No clone, build or global install
-is needed. Run `doctor` before the first experiment and address any failed prerequisites.
+is needed. If startup fails, use `orbit doctor` to identify missing prerequisites.
 
 ## 1. Estimate resources before submitting
 
@@ -32,8 +32,8 @@ Pick the smallest request that fits; runs that cannot get resources **wait in th
 | `--mem GB` | Host RAM: dataset held in memory + model loading peak (≈ weights size) + headroom. Default 16. |
 | `--timeout MIN` | Set one for anything that could hang. |
 
-Run `orbit resources` first to see free GPUs, their memory, active leases and the queue, on this
-machine and on any worker nodes. State the estimate and its reasoning briefly to the user.
+When sizing a job or investigating a queue, `orbit resources` shows free GPUs, memory, active
+leases and queued work on the local machine and its workers. Briefly explain the estimate.
 Use `--gpu-reserve` when you can estimate the per-card peak and shared compute is acceptable. Otherwise keep exclusive allocation. Web Resources shows all lease holders, reservations and schedulable memory; do not bypass a queued reservation.
 Every finished run records its measured peak memory, CPU and GPU memory (`usage` in `orbit show`):
 size the next run of the same job from it instead of guessing again. A run killed for memory says

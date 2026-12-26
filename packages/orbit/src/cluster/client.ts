@@ -6,10 +6,11 @@ import {
   AtifSource,
   AtifTrajectory,
   CLUSTER_PREFIX,
+  MAX_EVENT_PAGE_SIZE,
   NodeInfo,
   type RemoteSubmit,
   Run,
-  RunEvent,
+  RunEvents,
 } from "../contracts/index.ts";
 
 /** `status` is the HTTP status when the node answered, null when it could not be reached. */
@@ -107,11 +108,13 @@ export class NodeClient {
     await this.request(`/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
   }
 
-  async events(id: string, after: number): Promise<RunEvent[]> {
-    const res = await this.request(`/runs/${encodeURIComponent(id)}/events?after=${after}`);
-    if (res.status === 404) return [];
-    const body = (await res.json()) as { events: unknown[] };
-    return body.events.map((e) => RunEvent.parse(e));
+  async events(id: string, after: number): Promise<RunEvents> {
+    const page = await this.json(
+      RunEvents,
+      `/runs/${encodeURIComponent(id)}/events?after=${after}&limit=${MAX_EVENT_PAGE_SIZE}`,
+    );
+    if (!page) throw new NodeError("worker events are no longer available", 404);
+    return page;
   }
 
   /** Raw bytes of the run's log or metrics file from `offset`, and the file's current size. */
@@ -125,20 +128,45 @@ export class NodeClient {
       `/runs/${encodeURIComponent(id)}/raw/${kind}?offset=${offset}&limit=${limit}`,
       { timeoutMs: 120_000 },
     );
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const header = res.headers.get("x-orbit-size");
     const size = Number(header);
     const present = res.headers.get("x-orbit-file-exists");
-    const data = Buffer.from(await res.arrayBuffer());
+    const invalid = () => new NodeError(`invalid ${kind} byte range from ${this.url}`, 502);
     if (
       header === null ||
       !/^\d+$/.test(header) ||
       !Number.isSafeInteger(size) ||
-      data.length > Math.min(limit, Math.max(0, size - offset)) ||
       (present !== null && present !== "0" && present !== "1") ||
-      (present === "0" && (size !== 0 || data.length !== 0))
-    )
-      throw new NodeError(`invalid ${kind} byte range from ${this.url}`, 502);
+      (present === "0" && size !== 0)
+    ) {
+      await res.body?.cancel().catch(() => {});
+      throw invalid();
+    }
+    const capacity = Math.min(limit, Math.max(0, size - offset));
+    const bytes = Buffer.allocUnsafe(capacity);
+    let length = 0;
+    if (res.body) {
+      const reader = res.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value.byteLength > capacity - length) {
+            await reader.cancel().catch(() => {});
+            throw invalid();
+          }
+          bytes.set(value, length);
+          length += value.byteLength;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const data = bytes.subarray(0, length);
     return { data, size, ...(present === null ? {} : { exists: present === "1" }) };
   }
 

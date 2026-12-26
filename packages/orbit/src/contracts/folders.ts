@@ -50,7 +50,7 @@ export const FolderExportResult = z.object({
   runs: z.number().int(),
   jobs: z.number().int(),
   bytes: z.number(),
-  /** Runs left out (outputs on another node) and files that could not be copied. */
+  /** Incomplete, missing, changed or remote records and copy failures. */
   skipped: z.array(z.string()),
 });
 export type FolderExportResult = z.infer<typeof FolderExportResult>;

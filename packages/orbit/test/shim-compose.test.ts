@@ -107,7 +107,11 @@ describe("compose override", () => {
     const o = composeOverride(model, lease);
     const y = parsed(o.text);
     for (const svc of ["db", "main"])
-      expect(y.services[svc].labels).toEqual({ "orbit.parent": "r1", "orbit.home": "h" });
+      expect(y.services[svc].labels).toEqual({
+        "orbit.parent": "r1",
+        "orbit.home": "h",
+        "orbit.run": "",
+      });
     expect(y.networks).toEqual({
       default: { labels: { "orbit.parent": "r1", "orbit.home": "h" } },
     });

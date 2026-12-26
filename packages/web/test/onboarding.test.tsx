@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 
-vi.mock("../src/lib/router.ts", () => ({ onLinkClick: vi.fn() }));
+vi.mock("../src/lib/router.ts", () => ({ onLinkClick: vi.fn(), useUnsavedChanges: vi.fn() }));
 
 import { OnboardingView, onboardingError, tutorialFiles } from "../src/pages/bench/Onboarding.tsx";
 

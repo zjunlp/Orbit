@@ -9,6 +9,7 @@ import {
 } from "../src/pages/bench/consolidate.ts";
 
 vi.mock("../src/components/ui.tsx", () => ({ toast: vi.fn() }));
+vi.mock("../src/lib/runs-store.ts", () => ({ removeRuns: vi.fn() }));
 
 const fields: MergeFields = {
   sources: "source  retry,source\n",

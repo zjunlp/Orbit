@@ -74,6 +74,12 @@ RLBench 等登记按单 episode 启动，使用普通作业验收，再选一个
 ```bash
 orbit bench run "$BENCHMARK" --method "model=policy,policyRef=$POLICY" \
   --sample-plan "$LOCAL_CONFIG/samples.json"
+```
+
+将提交返回的作业 ID 设为 `JOB`。报告发布后运行 `orbit bench report "$JOB" --latest`，
+按 `METHOD` 和 `SAMPLE` 找到目标行，把 `TRIAL` 列中的 ID 存入同名变量。
+
+```bash
 orbit bench rescore "$JOB" --trial "$TRIAL"
 ```
 

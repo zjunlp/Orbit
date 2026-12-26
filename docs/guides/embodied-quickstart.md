@@ -42,7 +42,8 @@ orbit bench run "$BENCHMARK" --method "model=policy,policyRef=$POLICY" \
 - 有轨迹索引时，**Episode timeline** 同步显示已保存的相机、动作和状态。RoboTwin、LIBERO、EB-Navigation、RoboDojo 与 RoboLab
   的时间轴字段及历史证据重查方式见 [Web 轨迹复盘](gui-bench-web.md#embodied-episodes)。
 
-要对保存的 episode 重评，可运行 `orbit bench rescore "$JOB" --trial "$TRIAL"`。
+将作业 ID 存入变量 `JOB`。报告发布后，运行 `orbit bench report "$JOB" --latest`，按 `METHOD` 和 `SAMPLE` 找到目标 episode。
+把该行 `TRIAL` 列中的 ID 存入同名变量，再运行 `orbit bench rescore "$JOB" --trial "$TRIAL"`。
 重评使用 Solve 保存的证据，保留历史分数，并生成报告版本。
 
 [接入自己的 Policy 或 benchmark](embodied-onboarding.md) · [开发验证和 Python 环境](embodied-development.md)

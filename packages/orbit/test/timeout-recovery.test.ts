@@ -1,12 +1,13 @@
 // Recovery fixtures use an explicit fake executor; real execution is covered by e2e.docker.test.ts.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import { DEFAULT_SAMPLING } from "../src/config/sampling.ts";
 import { NodeResources, Run } from "../src/contracts/index.ts";
-import { AGENT_SETUP_TIMEOUT } from "../src/executor/container/agent-setup.ts";
+import { AGENT_SETUP_BUDGET, AGENT_SETUP_TIMEOUT } from "../src/executor/container/agent-setup.ts";
 import { DOCKER_RETRY_MS } from "../src/executor/control.ts";
 import * as docker from "../src/executor/docker.ts";
 import * as group from "../src/executor/process/group.ts";
@@ -19,13 +20,13 @@ vi.mock("../src/executor/docker.ts", async (original) => ({
   ...(await original<typeof docker>()),
   inspectContainer: vi.fn(),
   waitContainer: vi.fn(),
-  followLogs: () => ({ proc: { kill: vi.fn() }, done: Promise.resolve() }),
+  followLogs: () => ({ stop: vi.fn(), done: Promise.resolve(true) }),
   removeContainer: vi.fn(async () => true),
   stopContainer: vi.fn(async () => true),
   containersWithLabel: vi.fn(async () => []),
   networksWithLabel: vi.fn(async () => []),
   volumesWithLabel: vi.fn(async () => []),
-  imagesWithLabel: vi.fn(async () => []),
+  snapshotImages: vi.fn(async (parents: string[]) => new Map(parents.map((id) => [id, []]))),
 }));
 vi.mock("../src/executor/process/group.ts", async (original) => ({
   ...(await original<typeof import("../src/executor/process/group.ts")>()),
@@ -38,6 +39,10 @@ vi.mock("../src/executor/process/group.ts", async (original) => ({
 }));
 
 const sampling = { ...DEFAULT_SAMPLING, historySec: 0 };
+const owner = (home: string, run: string) => ({
+  home: createHash("sha256").update(realpathSync(home)).digest("hex").slice(0, 12),
+  run,
+});
 
 function restartFixture() {
   const home = mkdtempSync(join(tmpdir(), "orbit-restart-"));
@@ -53,6 +58,8 @@ function restartFixture() {
   const old = new Date(Date.now() - 300_000).toISOString();
   const status = {
     id: "fixture-container",
+    owner: owner(home, ""),
+    createdAt: old,
     startedAt: old,
     running: true,
     exitCode: 0,
@@ -62,6 +69,7 @@ function restartFixture() {
     pid: 0,
   };
   function seed(id: string, startedAt: string | null = null, process = false) {
+    status.owner.run = id;
     const run = Run.parse({
       id,
       spec: {
@@ -106,8 +114,144 @@ function restartFixture() {
     store.close();
     rmSync(home, { recursive: true, force: true });
   }
-  return { runs, status, seed, close };
+  return { runs, status, seed, store, close };
 }
+
+it("keeps long Run deadlines beyond Node's single timer limit", async () => {
+  const { runs, status, store, seed, close } = restartFixture();
+  try {
+    const id = "long";
+    const startedAt = new Date().toISOString();
+    seed(id, startedAt);
+    const run = runs.get(id) as Run;
+    const minutes = 30 * 24 * 60;
+    store.putRun({ ...run, spec: { ...run.spec, timeoutMin: minutes } });
+    vi.mocked(docker.inspectContainer).mockResolvedValue({ ...status, startedAt });
+    await runs.start();
+    await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(runs.get(id)?.stopRequested).toBe("timeout");
+    expect(docker.stopContainer).toHaveBeenCalledExactlyOnceWith(status.id);
+  } finally {
+    await close();
+  }
+});
+
+it("retries a rejected timeout transaction and records its reason before stopping", async () => {
+  const { runs, status, store, seed, close } = restartFixture();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const id = "retry-deadline";
+    seed(id);
+    vi.mocked(docker.inspectContainer).mockResolvedValue(status);
+    store.db.exec(`CREATE TRIGGER block_timeout BEFORE INSERT ON events WHEN NEW.kind = 'timeout'
+      BEGIN SELECT RAISE(ABORT, 'event write unavailable'); END`);
+    await runs.start();
+    await vi.advanceTimersByTimeAsync(2 * DOCKER_RETRY_MS + 1);
+    expect(runs.get(id)?.stopRequested).toBeNull();
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+    store.db.exec("DROP TRIGGER block_timeout");
+    await vi.advanceTimersByTimeAsync(DOCKER_RETRY_MS);
+    expect(runs.get(id)?.stopRequested).toBe("timeout");
+    expect(runs.events(id).filter((event) => event.kind === "timeout")).toHaveLength(1);
+    expect(docker.stopContainer).toHaveBeenCalledExactlyOnceWith(status.id);
+  } finally {
+    log.mockRestore();
+    await close();
+  }
+});
+
+it("retries an installation deadline and disarms the later command timeout", async () => {
+  const { runs, status, store, seed, close } = restartFixture();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const id = "setup-deadline";
+    const startedAt = new Date().toISOString();
+    seed(id, startedAt);
+    vi.mocked(docker.inspectContainer).mockResolvedValue({ ...status, startedAt });
+    writeFileSync(join(runs.dirs(id).root, AGENT_SETUP_BUDGET), "2");
+    store.db.exec(`CREATE TRIGGER block_install BEFORE INSERT ON events WHEN NEW.kind = 'harness'
+      BEGIN SELECT RAISE(ABORT, 'event write unavailable'); END`);
+    await runs.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(log).toHaveBeenCalledTimes(1);
+    store.db.exec("DROP TRIGGER block_install");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runs.events(id).filter((event) => event.kind === "harness")).toHaveLength(1);
+    expect(runs.events(id).filter((event) => event.kind === "timeout")).toHaveLength(0);
+    expect(docker.stopContainer).toHaveBeenCalledExactlyOnceWith(status.id);
+  } finally {
+    log.mockRestore();
+    await close();
+  }
+});
+
+it("does not signal a container or retain an intent after rolling back cancellation", async () => {
+  const { runs, store, status, seed, close } = restartFixture();
+  try {
+    const id = "rollback-stop";
+    const startedAt = new Date().toISOString();
+    seed(id, startedAt);
+    vi.mocked(docker.inspectContainer).mockResolvedValue({ ...status, startedAt });
+    expect(() =>
+      store.tx(() => {
+        void runs.cancel(id);
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(runs.get(id)?.stopRequested).toBeNull();
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+    await runs.start();
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it("signals a committed cancellation even if a subscriber throws", async () => {
+  const { runs, status, seed, close } = restartFixture();
+  try {
+    const id = "observer-stop";
+    seed(id, new Date().toISOString());
+    runs.on("change", ({ event }) => {
+      if (event?.kind === "cancel") throw new Error("listener failed");
+    });
+    await expect(runs.cancel(id)).rejects.toThrow("after-commit callback failed");
+    expect(runs.get(id)?.stopRequested).toBe("cancel");
+    expect(docker.stopContainer).toHaveBeenCalledExactlyOnceWith(status.id);
+  } finally {
+    await close();
+  }
+});
+
+it("keeps cancellation and its event atomic, including during deadline retries", async () => {
+  const { runs, status, store, seed, close } = restartFixture();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const id = "repair-cancel";
+    seed(id);
+    vi.mocked(docker.inspectContainer).mockResolvedValue(status);
+    store.db.exec(`CREATE TRIGGER block_stop BEFORE INSERT ON events WHEN NEW.kind IN ('cancel', 'timeout')
+      BEGIN SELECT RAISE(ABORT, 'event write unavailable'); END`);
+    await runs.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(runs.cancel(id)).rejects.toThrow("event write unavailable");
+    expect(runs.get(id)?.stopRequested).toBeNull();
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+    store.db.exec("DROP TRIGGER block_stop");
+    await runs.cancel(id);
+    await vi.advanceTimersByTimeAsync(2 * DOCKER_RETRY_MS);
+    expect(runs.get(id)?.stopRequested).toBe("cancel");
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(runs.events(id).filter((event) => event.kind === "cancel")).toHaveLength(1);
+    expect(docker.stopContainer).toHaveBeenCalledExactlyOnceWith(status.id);
+  } finally {
+    log.mockRestore();
+    await close();
+  }
+});
 
 it("retries failed inspections together without starving other runs or losing a cancellation", async () => {
   const { runs, status, seed, close } = restartFixture();
@@ -126,7 +270,7 @@ it("retries failed inspections together without starving other runs or losing a 
       .mockImplementation(async (id) => {
         if (id === "orbit-d-broken" || (id === "orbit-c-delayed" && !ready))
           throw new Error("offline");
-        return { ...status, id };
+        return { ...status, id, owner: { ...status.owner, run: id.replace(/^orbit-/, "") } };
       });
     await runs.start();
     await vi.advanceTimersByTimeAsync(1);
@@ -295,8 +439,10 @@ it.each([
     store.putRun(run);
     if (backend === "docker")
       store.addEvent(run.id, "container_created", "already recorded", run.createdAt);
+    const fullHistory = vi.spyOn(store, "events");
     const status = {
       id: "fixture-container",
+      owner: owner(home, run.id),
       createdAt: "2020-01-01T00:00:00.000123456Z",
       startedAt: "2020-01-01T00:00:00.001234567Z",
       running: false,
@@ -347,6 +493,7 @@ it.each([
           state: code === 0 && !setupTimedOut ? "succeeded" : "failed",
           reason: setupTimedOut ? setupFailure : code === 0 ? null : "exit code 7",
         });
+      expect(fullHistory).not.toHaveBeenCalled();
       const events = store.events(run.id);
       expect(events.some((e) => e.kind === "timeout")).toBe(false);
       if (backend === "docker") {

@@ -35,14 +35,18 @@ describe("benchmark catalog CLI", () => {
   it("matches any integration while retaining the other routes and legacy data", () => {
     const both: SupportedBenchmark = {
       ...family,
+      registrationNames: ["my-setup"],
       integrations: family.integrations.flatMap((route) => [
-        { ...route, execution: "native" as const },
-        { ...route, execution: "policy" as const },
+        { ...route, execution: "native" as const, registrationNames: ["my-setup"] },
+        { ...route, execution: "policy" as const, registrationNames: [] },
       ]),
     };
     const sample = { supported: [both, { ...family, id: "older" }], entries: [] };
     expect(selectCatalog(sample, { execution: "policy" }).supported).toEqual([both]);
     expect(selectCatalog(sample, { execution: "native" }).supported).toEqual([both]);
+    const search = "MY-SETUP grader";
+    expect(selectCatalog(sample, { search, execution: "native" }).supported).toEqual([both]);
+    expect(selectCatalog(sample, { search, execution: "policy" }).supported).toEqual([]);
     expect(selectCatalog(sample, { execution: "harbor" }).supported).toEqual([]);
     expect(selectCatalog(sample, {}).supported).toHaveLength(2);
   });
@@ -173,10 +177,7 @@ it("applies global and per-task method restrictions without dropping tasks or ch
         name === "custom-cli" ? { ...registry.get("codex"), name } : registry.get(name),
     },
   });
-  const client = {
-    benchInfo: service.taskList.bind(service),
-    benchTasks: async () => tasks,
-  };
+  const client = { benchInfo: service.taskList.bind(service) };
   const run = async (command: string, ...flags: string[]) => {
     const program = new Command();
     const print = vi.fn();

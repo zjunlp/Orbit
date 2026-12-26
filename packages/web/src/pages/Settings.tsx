@@ -1,4 +1,4 @@
-import type { DoctorCheck, DoctorReport } from "@zjunlp/orbit/contracts";
+import type { DoctorCheck, DoctorReport, StorageStatus } from "@zjunlp/orbit/contracts";
 import { useState } from "react";
 import { IconBell, IconFolder, IconKey, IconLoader, IconRefresh } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
@@ -6,20 +6,12 @@ import { ReadStatus } from "../components/ReadStatus.tsx";
 import { CopyButton, Link, toast } from "../components/ui.tsx";
 import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
 import { browserNotify } from "../lib/browser-notify.ts";
-import { ago, dateTime, harnessLabel, runPath } from "../lib/format.ts";
+import { ago, dateTime, diskReading, harnessLabel, runPath } from "../lib/format.ts";
 import { type Async, useAsync } from "../lib/use.ts";
 import "./settings.css";
 
 // Secrets never reach the Web UI: profiles and targets are added with the CLI (stdin / env vars),
 // and listed here with masked hints.
-const ADD_PROFILE = [
-  "# Claude Code through a relay (reads ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN)",
-  "orbit auth add claude --harness claude-code --kind relay --from-env",
-  "# Codex with a separate ChatGPT login",
-  "orbit auth add codex --harness codex --kind login",
-  "# API key from stdin",
-  "orbit auth add oa --harness codex --kind api-key --key-stdin < key.txt",
-].join("\n");
 const ADD_TARGET = "orbit notify add team --kind feishu --url-env FEISHU_HOOK --on failed,group";
 
 export function Settings() {
@@ -51,7 +43,7 @@ export function Settings() {
           title="Settings"
           description="Local storage, system checks, credentials and notifications. Add secrets using the CLI."
         />
-        <Storage />
+        <Storage doctor={doctor} />
         <SystemChecks state={doctor} />
 
         <section className="card" aria-label="Auth profiles">
@@ -66,11 +58,25 @@ export function Settings() {
           {profiles.data && profiles.data.items.length > 0 && (
             <ul className="settings-config-list">
               {profiles.data.items.map((p) => (
-                <ProfileCard key={p.name} p={p} onChange={profiles.reload} />
+                <ProfileCard key={`${p.name}:${p.updatedAt}`} p={p} onChange={profiles.reload} />
               ))}
             </ul>
           )}
-          <Hint text={ADD_PROFILE} />
+          <div className="card-b col" style={{ borderTop: "1px solid var(--border)" }}>
+            <span className="muted">Choose one command. Reusing a name replaces that profile.</span>
+            <Hint
+              label="Claude Code relay (ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN)"
+              text="orbit auth add claude --harness claude-code --kind relay --from-env"
+            />
+            <Hint
+              label="Codex (separate ChatGPT login)"
+              text="orbit auth add codex --harness codex --kind login"
+            />
+            <Hint
+              label="Codex API key"
+              text="orbit auth add oa --harness codex --kind api-key --key-stdin"
+            />
+          </div>
         </section>
 
         <section className="card" aria-label="Notifications">
@@ -95,48 +101,99 @@ export function Settings() {
               ))}
             </ul>
           )}
-          <Hint text={ADD_TARGET} />
+          <div className="card-b" style={{ borderTop: "1px solid var(--border)" }}>
+            <Hint text={ADD_TARGET} />
+          </div>
         </section>
       </div>
     </div>
   );
 }
 
-function Storage() {
+type ChecksState = Async<{ report: DoctorReport; receivedAt: string }>;
+
+const dataSources: Record<StorageStatus["dataSource"], string> = {
+  env: "ORBIT_DATA environment variable",
+  config: "Saved setting in config.json",
+  default: "Default location under Orbit home",
+  legacy: "Existing flat layout in Orbit home",
+};
+
+function Storage({ doctor }: { doctor: ChecksState }) {
   const storage = useAsync(
     async (signal) => ({
-      disk: (await api.resources(signal)).disk,
+      report: await api.storage(signal),
       receivedAt: new Date().toISOString(),
     }),
     [],
   );
-  const disk = storage.data?.disk;
+  const report = storage.data?.report;
+  const configCommand = report ? "orbit config --json" : "orbit config";
+  const conflict =
+    report &&
+    !storage.error &&
+    !doctor.error &&
+    [report.stateCheck, report.dataCheck].some((disk) =>
+      doctor.data?.report.checks.some((check) => check.name === disk.name && check.ok !== disk.ok),
+    );
   return (
     <section className="card settings-storage" aria-label="Local storage">
       <div className="card-h settings-section-heading">
         <span className="row">
           <IconFolder size={15} /> Local storage
         </span>
-        <ReadStatus state={storage} label="storage" compact />
-      </div>
-      <div className="card-b col">
-        {disk && (
-          <div className="settings-disk">
-            <div>
-              <span className="muted">Active data directory</span>
-              <div className="row">
-                <code className="mono">{disk.path}</code>
-                <CopyButton text={disk.path} title="Copy data directory" />
-              </div>
-            </div>
-            <div>
-              <span className="muted">Free space on this disk</span>
-              <div className="num">
-                <strong>{disk.freeGB} GB</strong> of {disk.totalGB} GB
-              </div>
-            </div>
+        {report !== null && (
+          <div className="row settings-section-heading">
+            <span className="sub" role="status">
+              {storage.loading ? (
+                "Checking storage…"
+              ) : storage.data ? (
+                <time dateTime={storage.data.receivedAt}>{dateTime(storage.data.receivedAt)}</time>
+              ) : null}
+            </span>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={storage.loading}
+              aria-busy={storage.loading}
+              onClick={storage.reload}
+            >
+              <IconRefresh size={13} className={storage.loading ? "spin" : ""} />
+              {storage.error ? "Retry storage" : "Recheck storage"}
+            </button>
           </div>
         )}
+      </div>
+      <div className="card-b col">
+        {storage.error && (
+          <div role="alert" className="callout">
+            {storage.data
+              ? "Showing the last loaded storage report."
+              : "Could not load local storage."}{" "}
+            {storage.error}
+          </div>
+        )}
+        {conflict && (
+          <div className="callout row settings-section-heading">
+            <span role="status">Local storage and system checks show different disk results.</span>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={storage.loading || doctor.loading}
+              onClick={() => {
+                storage.reload();
+                doctor.reload();
+              }}
+            >
+              Recheck both
+            </button>
+          </div>
+        )}
+        {report === null ? (
+          <LegacyDisks doctor={doctor} />
+        ) : report ? (
+          <StorageDisks report={report} stale={Boolean(storage.error)} />
+        ) : null}
         <details>
           <summary>Where does Orbit store my data?</summary>
           <p>
@@ -145,14 +202,199 @@ function Storage() {
             outputs, benchmark files and caches. Docker manages its own image storage.
           </p>
           <p>
-            Run <code>orbit config --json</code> to see the paths for your next daemon start. The{" "}
+            Run <code>{configCommand}</code> to see the paths for your next daemon start. The{" "}
             <code>ORBIT_DATA</code> environment variable overrides the saved directory. Changing the
             setting leaves existing files in place.
           </p>
-          <CopyButton text="orbit config --json" label="Copy orbit config --json" />
+          <CopyButton text={configCommand} label={`Copy ${configCommand}`} />
         </details>
       </div>
     </section>
+  );
+}
+
+function Directory({ path, title }: { path: string; title: string }) {
+  return (
+    <div className="row settings-directory">
+      <code className="mono">{path}</code>
+      <CopyButton text={path} title={title} />
+    </div>
+  );
+}
+
+function DataDirectory({
+  path,
+  disk,
+  stale,
+  available,
+}: {
+  path: string;
+  disk: StorageStatus["disk"];
+  stale: boolean;
+  available?: boolean;
+}) {
+  const { capacity } = diskReading(disk);
+  return (
+    <div className="settings-disk">
+      <div>
+        <span className="muted">
+          {stale
+            ? "Last reported data directory"
+            : capacity && available !== false
+              ? "Active data directory"
+              : "Data directory"}
+        </span>
+        <Directory path={path} title="Copy data directory" />
+      </div>
+      <div>
+        <span className="muted">
+          {stale ? "Free space at last read" : "Free space on this disk"}
+        </span>
+        <div className="num">
+          {capacity ? (
+            <>
+              <strong>{capacity.freeGB} GB</strong> of {capacity.totalGB} GB
+            </>
+          ) : (
+            "Unavailable"
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StorageDisks({ report, stale }: { report: StorageStatus; stale: boolean }) {
+  const { home, data, dataSource, boundData, disk, stateCheck, dataCheck } = report;
+  // The directories are already shown above each diagnostic. Keep unfamiliar messages intact.
+  const stateDetail = stateCheck.detail.replace(`Orbit state disk (ORBIT_HOME: ${home}): `, "");
+  const dataDetail = dataCheck.detail.startsWith(`${data} `)
+    ? `${disk && dataCheck.ok ? "" : "Data path "}${dataCheck.detail.slice(data.length).trimStart()}`
+    : dataCheck.detail;
+  return (
+    <>
+      <section aria-label="Data disk">
+        <div className="row settings-section-heading">
+          <strong>Data disk</strong>
+          {!stale && <CheckStatus check={dataCheck} />}
+        </div>
+        <DataDirectory path={data} disk={disk} stale={stale} available={dataCheck.ok} />
+        <span className="muted">Source · {dataSources[dataSource]}</span>
+        {(!dataCheck.ok || dataCheck.warn) && (
+          <p
+            className="system-check-detail"
+            role={stale ? undefined : "status"}
+            title={dataCheck.detail}
+          >
+            {dataDetail}
+          </p>
+        )}
+        {boundData && (
+          <div className="settings-binding">
+            <strong>Data directory locked</strong>
+            {boundData !== data && (
+              <>
+                <div className="muted">Required physical directory</div>
+                <Directory path={boundData} title="Copy required data directory" />
+              </>
+            )}
+            <p>
+              Saved history or active leases require the original directory. To change disks, wait
+              for work and cleanup to finish, stop Orbit and mount the data at the same path.
+              Restore the original <code>ORBIT_DATA</code> or saved setting before restarting.
+            </p>
+          </div>
+        )}
+      </section>
+      <section aria-label="State disk">
+        <div className="row settings-section-heading">
+          <span className="row">
+            <strong>State disk</strong>
+            <CopyButton text={stateCheck.detail} title="Copy state disk check" />
+          </span>
+          {!stale && <CheckStatus check={stateCheck} />}
+        </div>
+        <span className="muted">{stale ? "Last reported Orbit home" : "Orbit home"}</span>
+        <Directory path={home} title="Copy Orbit home" />
+        <p
+          className="system-check-detail"
+          role={stale ? undefined : "status"}
+          title={stateCheck.detail}
+        >
+          {stateDetail}
+        </p>
+      </section>
+    </>
+  );
+}
+
+function LegacyDisks({ doctor }: { doctor: ChecksState }) {
+  const storage = useAsync(
+    async (signal) => ({
+      disk: (await api.resources(signal)).disk,
+      receivedAt: new Date().toISOString(),
+    }),
+    [],
+  );
+  const disk = storage.data?.disk;
+  const home = doctor.data?.report.checks.find((check) => check.name === "orbit home");
+  const dataCheck = doctor.data?.report.checks.find((check) => check.name === "orbit data");
+  return (
+    <>
+      <section aria-label="Data disk">
+        <div className="row settings-section-heading">
+          <strong>Data disk</strong>
+          <ReadStatus state={storage} label="data disk" compact />
+        </div>
+        {storage.error && <p>Check that the daemon can access the data directory, then retry.</p>}
+        {disk && !storage.error && doctor.data && !doctor.error && dataCheck && !dataCheck.ok && (
+          <div className="callout" role="status">
+            <div className="row settings-section-heading">
+              <span>Last system check at {dateTime(doctor.data.receivedAt)}</span>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={doctor.loading || storage.loading}
+                onClick={() => {
+                  doctor.reload();
+                  storage.reload();
+                }}
+              >
+                Recheck storage
+              </button>
+            </div>
+            <p className="system-check-detail">{dataCheck.detail}</p>
+          </div>
+        )}
+        {disk && (
+          <DataDirectory
+            path={disk.path}
+            disk={disk}
+            stale={Boolean(storage.error)}
+            available={doctor.error ? undefined : dataCheck?.ok}
+          />
+        )}
+      </section>
+      <section aria-label="State disk">
+        <div className="row settings-section-heading">
+          <span className="row">
+            <strong>State disk</strong>
+            {home && !doctor.error && <CheckStatus check={home} />}
+            {home && <CopyButton text={home.detail} title="Copy state disk check" />}
+          </span>
+          <ReadStatus state={doctor} label="state disk" compact />
+        </div>
+        {home ? (
+          <p className="system-check-detail">{home.detail}</p>
+        ) : doctor.data ? (
+          <p>The daemon did not report a state disk check.</p>
+        ) : null}
+        <span className="muted">
+          New runs need space for the database in <code>ORBIT_HOME</code>. This may be on a
+          different disk from the data directory.
+        </span>
+      </section>
+    </>
   );
 }
 
@@ -224,7 +466,7 @@ function ListStatus({ state, label }: { state: ListState; label: string }) {
   return null;
 }
 
-function SystemChecks({ state }: { state: Async<{ report: DoctorReport; receivedAt: string }> }) {
+function SystemChecks({ state }: { state: ChecksState }) {
   const checks = state.data?.report.checks ?? [];
   const attention = checks
     .filter((check) => !check.ok || check.warn)
@@ -315,6 +557,14 @@ function SystemChecks({ state }: { state: Async<{ report: DoctorReport; received
   );
 }
 
+function CheckStatus({ check }: { check: DoctorCheck }) {
+  return (
+    <span className={`chip ${check.ok ? (check.warn ? "warn" : "good") : "bad"}`}>
+      {check.ok ? (check.warn ? "Warning" : "Passed") : "Failed"}
+    </span>
+  );
+}
+
 function CheckList({ checks }: { checks: DoctorCheck[] }) {
   return (
     <ul className="system-check-list">
@@ -322,9 +572,7 @@ function CheckList({ checks }: { checks: DoctorCheck[] }) {
         <li className="system-check" key={check.name}>
           <div className="row system-checks-heading">
             <strong>{check.name}</strong>
-            <span className={`chip ${check.ok ? (check.warn ? "warn" : "good") : "bad"}`}>
-              {check.ok ? (check.warn ? "Warning" : "Passed") : "Failed"}
-            </span>
+            <CheckStatus check={check} />
           </div>
           <p className="system-check-detail">{check.detail}</p>
         </li>
@@ -333,25 +581,16 @@ function CheckList({ checks }: { checks: DoctorCheck[] }) {
   );
 }
 
-function Hint({ text }: { text: string }) {
+function Hint({ label, text }: { label?: string; text: string }) {
   return (
-    <div className="card-b" style={{ borderTop: "1px solid var(--border)" }}>
-      <div className="row" style={{ gap: 8, alignItems: "flex-start" }}>
-        <pre
-          className="mono faint"
-          style={{
-            margin: 0,
-            fontSize: 12,
-            flex: 1,
-            minWidth: 0,
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-          }}
-        >
+    <div className="row" style={{ gap: 8, alignItems: "flex-start" }}>
+      <div style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+        {label && <strong>{label}</strong>}
+        <pre className="mono faint" style={{ margin: 0, fontSize: 12, whiteSpace: "pre-wrap" }}>
           {text}
         </pre>
-        <CopyButton text={text} />
       </div>
+      <CopyButton text={text} title={label && `Copy ${label} command`} />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
-import { runDirs } from "../config/paths.ts";
+import { checkedDataTree, ensureDataTree, runDirs } from "../config/paths.ts";
 import type { RoleAllocation } from "../contracts/index.ts";
 import {
   isTerminal,
@@ -16,8 +16,10 @@ import { createWithId } from "../lib/creation.ts";
 import { UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { verifyInputs } from "../lib/input-pins.ts";
+import { holdDirectory } from "../lib/safe-fs.ts";
 import { safeJoin } from "../records/index.ts";
-import { bundleDir, isBundleHash } from "../workspace/bundle.ts";
+import { requireStateDisk } from "../resources/disk.ts";
+import { cachedBundle, treeHash } from "../workspace/bundle.ts";
 import type { RunContext } from "./context.ts";
 import {
   type DispatchResult,
@@ -39,13 +41,6 @@ export function refusal(ctx: Context, key: string): string | null {
   if (r && r.until > Date.now()) return r.why;
   ctx.refused.delete(key);
   return null;
-}
-
-export function mirrors(ctx: Context): Run[] {
-  return ctx.store.openSyncs().flatMap((sync) => {
-    const run = ctx.store.getRun(sync.runId);
-    return run?.remote && run.lease?.state === "active" ? [run] : [];
-  });
 }
 
 export function placeRemote(ctx: Context, run: Run, node: string, roles: RoleAllocation[]): Run {
@@ -79,10 +74,20 @@ export function placeRemote(ctx: Context, run: Run, node: string, roles: RoleAll
       "placed",
       `node ${node}${roles.length ? `, roles ${roles.map((x) => `${x.role}:${x.gpuIds.length}`).join(" ")}` : ""}`,
     );
+    ctx.store.afterCommit(() => {
+      if (ctx.stopped) return;
+      const pending = ctx.store.getSync(run.id);
+      if (!pending || pending.done || pending.confirmed || pending.node !== node) return;
+      // Only this initial handoff can prove no submission has left the primary.
+      if (pending.cancel) {
+        ctx.requeueRemote(run.id, "cancelled before remote dispatch");
+        return;
+      }
+      void dispatchRemote(ctx, run.id).catch((e) =>
+        console.error(`orbit: dispatch ${run.id}:`, (e as Error).message),
+      );
+    });
   });
-  void dispatchRemote(ctx, run.id).catch((e) =>
-    console.error(`orbit: dispatch ${run.id}:`, (e as Error).message),
-  );
   return run;
 }
 
@@ -94,8 +99,9 @@ export async function dispatchRemote(ctx: Context, id: string): Promise<void> {
         .dispatch({ ...run, spec: placementSpec(run) })
         .catch((e) => ({ ok: false, kind: "unknown", message: (e as Error).message }) as const)
     : { ok: false, kind: "unreachable", message: "cluster not running" };
+  if (ctx.stopped) return;
   const sync = ctx.store.getSync(id);
-  if (!sync || sync.done) return;
+  if (!sync || sync.done || sync.node !== run.node) return;
   if (r.ok) {
     ctx.store.putSync({ ...sync, confirmed: true });
     ctx.store.addEvent(id, "dispatched", `accepted by ${run.node}`);
@@ -157,7 +163,13 @@ export function loseRemote(ctx: Context, id: string, why: string): void {
   if (changed) void ctx.tick();
 }
 
-export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEvent[]): Run {
+export function applyRemote(
+  ctx: Context,
+  id: string,
+  remote: Run,
+  events: RunEvent[],
+  trajectoryAtRead?: Run["trajectory"],
+): Run {
   const run = ctx.mustGet(id);
   const sync = ctx.store.getSync(id);
   // Requeued or already synchronized: ignore a late worker response.
@@ -181,9 +193,15 @@ export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEv
   run.phases = remote.phases;
   run.usage = remote.usage;
   run.transcript = remote.transcript;
-  run.trajectory = remote.trajectory;
   run.feedback = remote.feedback;
-  run.tokens = remote.tokens;
+  // A direct trajectory read or rebuild can publish newer metadata while a page is in flight.
+  if (
+    trajectoryAtRead === undefined ||
+    JSON.stringify(trajectoryAtRead) === JSON.stringify(run.trajectory)
+  ) {
+    run.trajectory = remote.trajectory;
+    run.tokens = remote.tokens;
+  }
   // The worker's local node name may differ from its SSH alias on the primary.
   const lease = remote.lease ? { ...remote.lease, node: run.node } : run.lease;
   if (lease)
@@ -193,7 +211,12 @@ export function applyRemote(ctx: Context, id: string, remote: Run, events: RunEv
   const fresh = events.filter((e) => e.seq > (sync?.eventSeq ?? 0));
   const saved = ctx.store.tx(() => {
     ctx.store.putRun(run);
-    const out = fresh.map((e) => ctx.store.addEvent(id, e.kind, e.message, e.at));
+    const out: RunEvent[] = [];
+    for (const e of fresh) {
+      const event = ctx.store.addEvent(id, e.kind, e.message, e.at);
+      // Local samplers also record history without publishing a Run change per sample.
+      if (event.kind !== "resource_sample") out.push(event);
+    }
     ctx.store.putSync({
       ...sync,
       confirmed: true,
@@ -227,12 +250,13 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
   const spec = RunSpec.parse(input.spec);
   const blocker = remoteExecutionBlocker(spec, Boolean(ctx.staticChains));
   if (blocker) throw new UserError(blocker);
+  await requireStateDisk(ctx.paths);
   if (spec.project && !input.workspace)
     throw new UserError("a project run needs its code snapshot");
   const bundle = (hash: string) => {
-    if (!isBundleHash(hash)) throw new UserError(`bad bundle hash: ${hash}`);
-    const dir = bundleDir(ctx.paths.bundles, hash);
-    if (!existsSync(dir)) throw new UserError(`bundle ${hash.slice(0, 12)} not uploaded`);
+    checkedDataTree(ctx.paths, "runs");
+    const dir = cachedBundle(ctx.paths.bundles, hash);
+    if (!dir) throw new UserError(`bundle ${hash.slice(0, 12)} not uploaded`);
     return dir;
   };
   spec.resources.node = ctx.node;
@@ -243,6 +267,7 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
     spec.solveInputs = { path, digest: spec.solveInputs.digest };
     spec.inputPins = [spec.solveInputs];
     await verifyInputs(spec.inputPins);
+    checkedDataTree(ctx.paths, "runs");
     for (const [index, mount] of spec.mounts.entries()) {
       const file = join(path, String(index));
       if (mount.mode !== "ro" || mount.source !== `/inputs/${index}` || !existsSync(file))
@@ -267,15 +292,27 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
   }
   const checked = RunSpec.safeParse(spec);
   if (!checked.success) throw new UserError(checked.error.issues[0]?.message ?? "invalid run spec");
+  const workspace = input.workspace ? bundle(input.workspace) : null;
   const why = await ctx.localBlocker(checked.data);
   if (why) throw new UserError(why);
-  const workspace = input.workspace ? bundle(input.workspace) : null;
+  // A Dockerfile and its workspace may share a tree. Solve inputs have their own pin check.
+  for (const hash of new Set([input.dockerfile?.bundle, input.agentBundle, input.workspace])) {
+    if (!hash) continue;
+    const dir = bundle(hash);
+    using scope = new DisposableStack();
+    const verify = holdDirectory(scope, dir);
+    const actual = await treeHash(dir);
+    checkedDataTree(ctx.paths, "runs");
+    verify();
+    if (actual !== hash)
+      throw new UserError(`cached code bundle ${hash.slice(0, 12)} has changed on the worker`);
+  }
 
   return createWithId(
-    ctx.paths.runs,
-    async (id, keep) => {
+    ensureDataTree(ctx.paths, "runs"),
+    async (id, keep, reserved) => {
       const dirs = runDirs(ctx.paths, id);
-      initializeRun(dirs);
+      const log = initializeRun(dirs);
       // Asynchronously: a large snapshot must not stall heartbeats and other requests.
       if (workspace)
         await cp(workspace, dirs.workspace, { recursive: true, verbatimSymlinks: true });
@@ -310,7 +347,10 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
         startedAt: null,
         endedAt: null,
       };
-      ctx.store.tx(() => insertRun(ctx, run, keep, `from ${input.origin}`));
+      await requireStateDisk(ctx.paths);
+      ctx.store.tx(() =>
+        insertRun(ctx, run, keep, { root: reserved, log }, `from ${input.origin}`),
+      );
       void ctx.tick();
       return run;
     },

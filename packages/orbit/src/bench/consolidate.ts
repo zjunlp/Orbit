@@ -148,8 +148,8 @@ function pruneInvalidRuns(attempt: ExecutionAttempt) {
 }
 
 export function planConsolidation(input: {
-  target: BenchJobDetail;
-  donors: BenchJobDetail[];
+  target: Pick<BenchJobDetail, "job" | "trials">;
+  donors: Pick<BenchJobDetail, "job" | "trials">[];
   reportRevisions?: ReadonlyMap<string, number | null>;
   oldRuns: ReadonlyMap<string, Run>;
   failures: ReadonlyMap<string, AgentFailure>;

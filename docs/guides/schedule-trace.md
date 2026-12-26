@@ -99,6 +99,7 @@ with `Content-Type: application/json` and a body such as
 Responses use v3. Optional `fromMs` and `toMs` select whole Runs overlapping the
 half-open window from submission through release, cancellation or snapshot time. The job
 time range and original timestamps are preserved. The scan limit applies before filtering.
+A Run with a recorded lease release at or before the window start needs no event or Trial reads.
 The daemon limits concurrent exports to two. Each worker reads a consistent, read-only
 database snapshot, releases the transaction before reading optional files, and encodes JSON.
 Call files can still be changing while a job runs.

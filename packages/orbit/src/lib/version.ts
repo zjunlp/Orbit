@@ -1,16 +1,26 @@
-import { createRequire } from "node:module";
+import { join } from "node:path";
+import { packageLayout } from "./package.ts";
+import { readRegular } from "./safe-fs.ts";
 
-const require = createRequire(import.meta.url);
+declare const ORBIT_PACKAGE_VERSION: string | undefined;
 
-// src/lib/version.ts in development, dist/cli.js when bundled.
-function readVersion(): string {
-  for (const p of ["../../package.json", "../package.json"]) {
-    try {
-      const pkg = require(p) as { name?: string; version?: string };
-      if (pkg.name === "@zjunlp/orbit" && pkg.version) return pkg.version;
-    } catch {}
+export function readVersion(moduleFile?: string): string {
+  try {
+    const path = join(packageLayout(moduleFile).root, "package.json");
+    const pkg = JSON.parse(readRegular(path, 256 * 1024));
+    if (
+      pkg.name === "@zjunlp/orbit" &&
+      typeof pkg.version === "string" &&
+      (typeof ORBIT_PACKAGE_VERSION === "undefined" || pkg.version === ORBIT_PACKAGE_VERSION) &&
+      /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(pkg.version)
+    )
+      return pkg.version;
+  } catch {
+    // Do not include JSON excerpts or fall back to a neighbouring manifest.
   }
-  return "0.0.0";
+  throw new Error(
+    "Cannot read the Orbit package version. Reinstall Orbit or rebuild this checkout.",
+  );
 }
 
 declare const ORBIT_BUNDLED_VERSION: string | undefined;

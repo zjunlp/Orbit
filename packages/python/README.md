@@ -19,27 +19,34 @@ uv tool install zjunlp-orbit
 python -m pip install zjunlp-orbit
 ```
 
-Use a virtual environment for pip if your system Python is externally managed. Both installers
-provide the same `orbit` command:
+Use a virtual environment for pip if your system Python is externally managed.
+To review paths before first launch, run `orbit config`.
+
+The default home is `~/.orbit`. v0.3.0 stores large files there too. New installations from
+the current source use `~/.orbit/data`. To use a separate disk, set `ORBIT_DATA` to a dedicated
+absolute path in the shell that starts Orbit, or
+[save the directory before first launch](https://zjunlp.github.io/Orbit/guide/?lang=en#install-data).
+Keep the original path for existing histories. Changing the setting does not move files.
+
+Open the local Web UI. Orbit starts the daemon automatically.
 
 ```bash
-orbit config
-orbit doctor
-orbit resources
 orbit web --open
 ```
 
-The Web UI runs locally. Keep the printed login URL private.
+If no browser opens, use the printed login URL on the Orbit host. Keep it private.
+For [SSH access](https://zjunlp.github.io/Orbit/guide/?lang=en#workspace-open), forward the
+port in that URL. If startup fails, run `orbit doctor` to check the environment.
+Use `orbit resources` to inspect available capacity and the queue.
 
-`orbit config` shows storage paths without starting the daemon. Add `--json` for scripts.
-New installations keep state in `~/.orbit` and large files in `~/.orbit/data`.
-To use a separate disk, run `orbit config data /absolute/path/to/orbit-data` before your
-first evaluation. Changing this setting does not move files. If the daemon is already
-running, run `orbit daemon --stop` for the new path to take effect on the next start.
+Use `orbit config data` to print the data path. Builds from this checkout also support
+`orbit config --json`. Before upgrading or
+[uninstalling](https://zjunlp.github.io/Orbit/guide/?lang=en#install-uninstall), wait for jobs
+and cleanup to finish, then stop the daemon with `orbit daemon --stop`.
 The npm, pip and uv commands share this [local data](https://github.com/zjunlp/Orbit/blob/main/docs/guides/local-data.md)
 even when you replace the Python environment.
 
-For a one-off invocation, use `uvx --from zjunlp-orbit orbit doctor`.
+To open the Web UI without a permanent installation, run `uvx --from zjunlp-orbit orbit web --open`.
 The PyPI distribution is `zjunlp-orbit`. The package named `orbit` belongs to a different project.
 
 The wheel contains the existing JavaScript CLI, daemon, Web UI, skills, benchmark assets and
@@ -48,6 +55,9 @@ locked production dependencies. The separately maintained
 No system Node/npm installation or runtime npm download is required. Node wheel platform
 availability still applies; the launcher does not download or build a runtime on its own.
 The Python launcher starts the same CLI and daemon used by the npm package.
+The CPU tutorial's adapter uses `python3` on the daemon host. Builds from this checkout
+use the launcher's virtual environment if no `python3` is on the daemon's PATH.
+This fallback leaves your shell unchanged. Restart the daemon to pick up a new PATH.
 Agent CLIs and Docker remain separate prerequisites for the features that use them.
 
 To use the [evaluation SDK](https://github.com/zjunlp/Orbit/blob/main/docs/guides/rsi-evaluation.md)
@@ -59,11 +69,21 @@ report revision. The bundle also includes optional integrations for HarnessGrad 
 python -m pip install "$(orbit sdk-path)"
 ```
 
+For offline installs, put wheels for the build requirements in `[build-system].requires`
+of `$(orbit sdk-path)/pyproject.toml` and their dependencies in `WHEELHOUSE`.
+
+```bash
+python -m pip install --no-index --find-links "$WHEELHOUSE" "$(orbit sdk-path)"
+```
+
+If pip cannot write build metadata, copy the SDK directory printed by `orbit sdk-path`
+to a writable location and install from that copy.
+
 If you registered Harbor tasks on 0.2, [update those registrations](https://github.com/zjunlp/Orbit/blob/main/docs/guides/benchmark-resources.md#harbor-task-registrations)
 before starting new evaluations on 0.3.
 
 Upgrade with `uv tool upgrade zjunlp-orbit` or `python -m pip install --upgrade zjunlp-orbit`.
-Run `orbit daemon --stop` before upgrading, then `orbit doctor` afterwards to start the new daemon.
+After upgrading, confirm the original paths with `orbit config` and run `orbit doctor` to start the new daemon.
 
 ## Build from this repository
 

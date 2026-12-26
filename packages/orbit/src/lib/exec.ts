@@ -12,7 +12,13 @@ export interface ExecResult {
 export function exec(
   cmd: string,
   args: string[],
-  opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string } = {},
+  opts: {
+    timeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+    cwd?: string;
+    killSignal?: NodeJS.Signals;
+    maxBuffer?: number;
+  } = {},
 ): Promise<ExecResult> {
   return new Promise((resolve) => {
     execFile(
@@ -20,7 +26,8 @@ export function exec(
       args,
       {
         timeout: opts.timeoutMs ?? 15_000,
-        maxBuffer: 256 * 1024 * 1024,
+        killSignal: opts.killSignal ?? "SIGTERM",
+        maxBuffer: opts.maxBuffer ?? 256 * 1024 * 1024,
         encoding: "utf8",
         env: opts.env,
         cwd: opts.cwd,

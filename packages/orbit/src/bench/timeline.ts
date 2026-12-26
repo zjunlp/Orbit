@@ -68,7 +68,9 @@ function schedulingDecision(runId: string, events: RunEvent[]) {
   }
 }
 
-export function timelineRun(run: Run, events: RunEvent[], trials: Trial[]): TimelineRun {
+type Owner = Pick<Trial, "id" | "method" | "task">;
+
+export function timelineRun(run: Run, events: RunEvent[], trials: Owner[]): TimelineRun {
   const first = (kind: string, match?: (message: string) => boolean) =>
     events.find((e) => e.kind === kind && (!match || match(e.message)))?.at ?? null;
   const leased = run.lease?.createdAt ?? first("leased");
@@ -164,12 +166,47 @@ export function timelineRun(run: Run, events: RunEvent[], trials: Trial[]): Time
   };
 }
 
+function timelineTrial(t: Trial) {
+  return {
+    id: t.id,
+    task: t.task,
+    method: t.method,
+    runIds: trialRunIds(t),
+    sample: {
+      id: t.id,
+      state: t.state,
+      evaluation: t.outcome?.evaluation ?? null,
+      imported: Boolean(t.source),
+      solveRunId: t.solveRunId,
+      verifyRunId: t.verifyRunId,
+      priorAttempts: t.priorAttempts?.length ?? 0,
+      priorScorings: t.history.length,
+    },
+  };
+}
+
+type LatestReport = () => Pick<BenchReport, "revision" | "createdAt" | "deliverable"> | undefined;
+
+function lastTrialSeconds(trials: TimelineAnalysis["trials"]) {
+  let last = -Infinity;
+  let previous = -Infinity;
+  for (const { releasedAt } of trials) {
+    if (!releasedAt) return null;
+    const end = Date.parse(releasedAt);
+    if (end >= last) {
+      previous = last;
+      last = end;
+    } else if (end > previous) previous = end;
+  }
+  return Number.isFinite(previous) ? (last - previous) / 1000 : null;
+}
+
 // Integrate half-open lease intervals, not sums of per-trial wall times.
 function analyze(
   job: BenchJob,
   runs: TimelineRun[],
-  trials: Trial[],
-  report: BenchReport | null,
+  trials: ReturnType<typeof timelineTrial>[],
+  latestReport: LatestReport,
 ): TimelineAnalysis {
   const releases = new Map<string, string>();
   const changes = new Map<number, number>();
@@ -197,9 +234,9 @@ function analyze(
     held += r.measurement.seconds.lease;
     if (!last || Date.parse(last) < Date.parse(released)) last = released;
   }
-  const samples = trials.map((t) => {
+  const samples = trials.map(({ runIds, sample }) => {
     let releasedAt: string | null = null;
-    for (const id of trialRunIds(t)) {
+    for (const id of runIds) {
       const at = releases.get(id);
       if (!at) {
         releasedAt = null;
@@ -207,50 +244,36 @@ function analyze(
       }
       if (!releasedAt || Date.parse(at) > Date.parse(releasedAt)) releasedAt = at;
     }
-    return {
-      id: t.id,
-      state: t.state,
-      evaluation: t.outcome?.evaluation ?? null,
-      imported: Boolean(t.source),
-      solveRunId: t.solveRunId,
-      verifyRunId: t.verifyRunId,
-      priorAttempts: t.priorAttempts?.length ?? 0,
-      priorScorings: t.history.length,
-      releasedAt,
-    };
+    return { ...sample, releasedAt };
   });
   const validExecuted = samples.filter(
     (t) => t.evaluation === "valid" && !t.imported && t.solveRunId && t.releasedAt,
   ).length;
+  const finished = job.state !== "running" && samples.every((t) => t.state === "done");
   const complete = Boolean(
     job.endedAt &&
-      job.state !== "running" &&
+      finished &&
       runs.length &&
       releases.size === runs.length &&
       samples.length &&
-      samples.every((t) => !t.imported && t.state === "done" && t.releasedAt) &&
+      samples.every((t) => !t.imported && t.releasedAt) &&
       runs.every((r) => r.trials.length),
   );
   const executionSeconds = complete && runs[0] ? secondsBetween(runs[0].at.submitted, last) : null;
-  const ends = complete
-    ? samples
-        .flatMap((s) => (s.releasedAt ? [s.releasedAt] : []))
-        .sort((a, b) => Date.parse(a) - Date.parse(b))
-    : [];
   let active = 0;
   let peak = 0;
   for (const [, delta] of [...changes].sort(([a], [b]) => a - b)) {
     active += delta;
     peak = Math.max(peak, active);
   }
-  const publication =
-    report && !job.reportDue && job.state !== "running"
-      ? {
-          revision: report.revision,
-          createdAt: report.createdAt,
-          deliverable: report.deliverable ?? null,
-        }
-      : null;
+  const report = finished && !job.reportDue ? latestReport() : undefined;
+  const publication = report
+    ? {
+        revision: report.revision,
+        createdAt: report.createdAt,
+        deliverable: report.deliverable ?? null,
+      }
+    : null;
   const publicationSeconds =
     complete && publication ? secondsBetween(last, publication.createdAt) : null;
   const elapsed = publication ? secondsBetween(job.createdAt, publication.createdAt) : null;
@@ -272,7 +295,7 @@ function analyze(
     peakLeases: complete ? peak : null,
     meanLeases: executionSeconds ? held / executionSeconds : null,
     executionSeconds,
-    lastTrialSeconds: secondsBetween(ends.at(-2) ?? null, ends.at(-1) ?? null),
+    lastTrialSeconds: complete ? lastTrialSeconds(samples) : null,
     publicationSeconds,
     validPerHour:
       elapsed && publication?.deliverable && publicationSeconds !== null
@@ -284,31 +307,32 @@ function analyze(
 
 export function jobTimeline(
   job: BenchJob,
-  runs: Run[],
+  runs: Iterable<Run>,
   events: (id: string) => RunEvent[],
-  trials: Trial[],
-  report: BenchReport | null,
+  trials: Iterable<Trial>,
+  latestReport: LatestReport,
 ): BenchTimeline {
-  const owners = new Map<string, Trial[]>();
-  for (const trial of trials) {
-    for (const id of new Set(trialRunIds(trial))) {
+  const samples = Array.from(trials, timelineTrial);
+  const owners = new Map<string, Owner[]>();
+  for (const trial of samples) {
+    for (const id of new Set(trial.runIds)) {
       const group = owners.get(id) ?? [];
       group.push(trial);
       owners.set(id, group);
     }
   }
-  const rows = runs
-    .map((run) => timelineRun(run, events(run.id), owners.get(run.id) ?? []))
-    .sort(
-      (a, b) =>
-        Date.parse(a.at.submitted) - Date.parse(b.at.submitted) || a.runId.localeCompare(b.runId),
-    );
+  const rows = Array.from(runs, (run) =>
+    timelineRun(run, events(run.id), owners.get(run.id) ?? []),
+  ).sort(
+    (a, b) =>
+      Date.parse(a.at.submitted) - Date.parse(b.at.submitted) || a.runId.localeCompare(b.runId),
+  );
   return {
     schemaVersion: 2,
     jobId: job.id,
     createdAt: job.createdAt,
     endedAt: job.endedAt,
     runs: rows,
-    analysis: analyze(job, rows, trials, report),
+    analysis: analyze(job, rows, samples, latestReport),
   };
 }

@@ -1,20 +1,22 @@
 import {
   type AdaptiveWindow,
+  type DatasetPullStatus,
   type DoctorReport,
   type FolderStat,
   type GpuProcess,
-  inFolder,
   isTerminal,
   type Lease,
   type Ledger,
   type Metrics,
   type NodeResources,
+  type PreparationStatus,
   type Run,
   type RunTokens,
   runDisplayName,
   type TokenUsage,
 } from "../contracts/index.ts";
-import { resourceReadings } from "../contracts/metrics.ts";
+import { checkpointRemainingMin, resourceReadings } from "../contracts/metrics.ts";
+import { folderTree, shellQuote } from "../contracts/naming.ts";
 
 export function duration(ms: number): string {
   if (ms < 0) ms = 0;
@@ -33,13 +35,23 @@ export function runDuration(r: Run, now = Date.now()): string {
 }
 
 export function table(rows: string[][], trim = false): string {
-  const widths = rows[0]?.map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length))) ?? [];
+  const widths =
+    rows[0]?.map((_, i) => rows.reduce((max, row) => Math.max(max, row[i]?.length ?? 0), 0)) ?? [];
   return rows
     .map((r) => {
       const line = r.map((c, i) => (i === r.length - 1 ? c : c.padEnd(widths[i] ?? 0))).join("  ");
       return trim ? line.trimEnd() : line;
     })
     .join("\n");
+}
+
+export function cancellationStatus(r: Run): string {
+  if (
+    r.stopRequested === "cancel" &&
+    (r.state === "lost" ? r.cleanup !== "done" : !isTerminal(r.state))
+  )
+    return `cancellation requested${r.remote ? `; waiting for ${r.node}` : ""}`;
+  return "";
 }
 
 export function formatRuns(runs: Run[]): string {
@@ -54,6 +66,7 @@ export function formatRuns(runs: Run[]): string {
     const gpus = r.lease?.gpuIds.length
       ? String(r.lease.gpuIds.length)
       : String(r.spec.resources.gpus);
+    const cleanup = isTerminal(r.state) && r.cleanup !== "done" ? `cleanup ${r.cleanup}` : "";
     const row = [
       r.id,
       r.state,
@@ -62,7 +75,7 @@ export function formatRuns(runs: Run[]): string {
       gpus,
       runDuration(r),
       code,
-      r.reason ?? "",
+      [cancellationStatus(r), cleanup, r.reason].filter(Boolean).join("; "),
     ];
     const target = r.placement?.mode === "target" ? r.placement.node : "-";
     if (multi) row.splice(5, 0, r.state === "queued" ? target : r.node);
@@ -71,11 +84,18 @@ export function formatRuns(runs: Run[]): string {
   return table(rows);
 }
 
+export function registrationStatus({ state, run }: DatasetPullStatus | PreparationStatus): string {
+  if (!isTerminal(run.state)) return run.state;
+  if (run.cleanup === "pending") return `Run ${run.state} · waiting for cleanup`;
+  if (run.cleanup === "failed") return `Run ${run.state} · cleanup failed (orbit show ${run.id})`;
+  return state;
+}
+
 export function formatRun(r: Run, summary?: Record<string, number>, metrics?: Metrics): string {
   const lines = [
     `${r.id}  ${r.state}${r.reason ? ` (${r.reason})` : ""}`,
     `  name     ${r.spec.name ?? `${runDisplayName(r.spec)} (from the command)`}   group ${r.spec.group ?? "-"}   folder ${r.folder || "-"}`,
-    `  command  ${r.spec.command.join(" ")}`,
+    `  command  ${shellQuote(r.spec.command)}`,
     `  image    ${r.image ?? r.spec.dockerfile ?? "-"}${r.imageId ? `  (${r.imageId.slice(0, 19)})` : ""}`,
     `  request  ${r.spec.resources.gpus} GPU, ${r.spec.resources.cpus} CPU, ${r.spec.resources.memGB} GB`,
     `  node     ${r.node}${r.remote ? " (remote; outputs stay there)" : ""}${r.origin ? ` (from ${r.origin})` : ""}`,
@@ -101,11 +121,8 @@ export function formatRun(r: Run, summary?: Record<string, number>, metrics?: Me
     lines.push(
       `  warning  cleanup unconfirmed on ${r.node}; resources may still be in use. Reconnect the original worker to confirm cleanup.`,
     );
-  if (
-    r.stopRequested === "cancel" &&
-    (r.state === "lost" ? r.cleanup !== "done" : !isTerminal(r.state))
-  )
-    lines.push(`  stopping cancellation requested${r.remote ? `; waiting for ${r.node}` : ""}`);
+  const stopping = cancellationStatus(r);
+  if (stopping) lines.push(`  stopping ${stopping}`);
   if (r.remote && isTerminal(r.state) && r.recordSync !== "complete")
     lines.push(
       r.recordSync === "pending"
@@ -114,11 +131,24 @@ export function formatRun(r: Run, summary?: Record<string, number>, metrics?: Me
     );
   if (r.usage) lines.push(`  usage    ${formatUsage(r)}`);
   lines.push(`  tokens   ${formatTokens(r.tokens)}`);
-  if (r.checkpoint)
+  if (r.checkpoint) {
+    const { state, sizeBytes, reason, session } = r.checkpoint;
+    let hint = reason ? `: ${reason}` : "";
+    if (state === "ready") {
+      const remaining = checkpointRemainingMin(r);
+      if (r.cleanup !== "done") hint = "; resume requires confirmed cleanup";
+      else if (remaining !== undefined && remaining <= 0)
+        hint = "; execution time budget exhausted";
+      else if (session) hint = `; orbit resume ${r.id}`;
+      else
+        hint = `; supply your own command\n  example  orbit resume ${r.id} --command 'ls "$ORBIT_OUTPUT"'`;
+    }
     lines.push(
-      `  checkpoint ${r.checkpoint.state}${r.checkpoint.sizeBytes === null ? "" : ` ${fmtBytes(r.checkpoint.sizeBytes)}`}${r.checkpoint.reason ? `: ${r.checkpoint.reason}` : `; orbit resume ${r.id}`}`,
+      `  checkpoint ${state}${sizeBytes === null ? "" : ` ${fmtBytes(sizeBytes)}`}${hint}`,
     );
-  if (r.sizeBytes !== null) lines.push(`  disk     ${fmtBytes(r.sizeBytes)}`);
+  }
+  if (r.sizeBytes !== null)
+    lines.push(`  disk     ${fmtBytes(r.sizeBytes)}${r.remote ? " (local mirror)" : ""}`);
   if (r.code) {
     const c = r.code;
     lines.push(
@@ -127,6 +157,12 @@ export function formatRun(r: Run, summary?: Record<string, number>, metrics?: Me
     if (c.skippedSubmodules.length)
       lines.push(
         `  warning  submodule contents are not snapshotted: ${c.skippedSubmodules.join(", ")}`,
+      );
+    if (r.spec.dockerfile && c.dockerfile !== undefined)
+      lines.push(
+        c.dockerfile
+          ? `  recipe   ${c.dockerfile} (snapshot)`
+          : `  recipe   ${r.spec.dockerfile} (external)`,
       );
   }
   lines.push(
@@ -314,7 +350,10 @@ function formatNode(r: NodeResources, leases: Lease[], head: string, observe = f
     lines.push(
       `        ${(Math.floor(memory.freeGB * 100) / 100).toFixed(2)} GB schedulable; ${memory.pendingGB.toFixed(2)} GB reserved ahead; container readings for ${memory.measuredRuns}/${memory.totalRuns} active runs`,
     );
-  lines.push(`disk    ${r.disk.freeGB}/${r.disk.totalGB} GB free (${r.disk.path})`);
+  const disk =
+    r.disk.totalGB > 0 ? `${r.disk.freeGB}/${r.disk.totalGB} GB free` : "capacity unavailable";
+  const inodes = r.disk.freeInodes === 0 ? ", no free inodes for new files" : "";
+  lines.push(`disk    ${disk}${inodes} (${r.disk.path})`);
   if (observe) return lines;
   lines.push(
     r.admission
@@ -443,22 +482,14 @@ export function fmtBytes(n: number): string {
 /** Folders with totals over their subfolders, as an indented tree. */
 export function formatFolders(fs: FolderStat[]): string {
   if (fs.length === 0) return "no folders; file runs with `orbit mv <id...> <folder>` or --folder";
-  const paths = new Set<string>();
-  for (const f of fs) {
-    const parts = f.path.split("/");
-    for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join("/"));
-  }
   const rows = [["FOLDER", "RUNS", "JOBS", "ACTIVE", "SIZE"]];
-  for (const p of [...paths].sort()) {
-    const sub = fs.filter((f) => inFolder(f.path, p));
-    const sum = (k: "runs" | "jobs" | "active" | "sizeBytes") => sub.reduce((a, f) => a + f[k], 0);
-    const depth = p.split("/").length - 1;
+  for (const f of folderTree(fs)) {
     rows.push([
-      `${"  ".repeat(depth)}${p.split("/").at(-1)}/`,
-      String(sum("runs")),
-      String(sum("jobs")),
-      String(sum("active")),
-      fmtBytes(sum("sizeBytes")),
+      `${"  ".repeat(f.depth)}${f.name}/`,
+      String(f.runs),
+      String(f.jobs),
+      String(f.active),
+      fmtBytes(f.sizeBytes),
     ]);
   }
   return table(rows);

@@ -265,6 +265,8 @@ export const NodeResources = z.object({
     path: z.string(),
     totalGB: z.number(),
     freeGB: z.number(),
+    /** Absent if this filesystem does not report an inode limit. */
+    freeInodes: z.int().nonnegative().optional(),
   }),
 });
 export type NodeResources = z.infer<typeof NodeResources>;
@@ -277,6 +279,18 @@ export const DoctorCheck = z.object({
   warn: z.boolean().default(false),
 });
 export type DoctorCheck = z.infer<typeof DoctorCheck>;
+
+/** The active daemon's paths. A retained history pins the physical data root across restarts. */
+export const StorageStatus = z.object({
+  home: z.string(),
+  data: z.string(),
+  dataSource: z.enum(["env", "config", "default", "legacy"]),
+  boundData: z.string().nullable(),
+  disk: NodeResources.shape.disk.nullable(),
+  stateCheck: DoctorCheck,
+  dataCheck: DoctorCheck,
+});
+export type StorageStatus = z.infer<typeof StorageStatus>;
 
 /** One reconciliation round (`orbit reconcile`): leftovers of finished runs removed, leaks released. */
 export const ReconcileReport = z.object({

@@ -7,7 +7,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,16 +18,36 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ServerType, serve } from "@hono/node-server";
 import { afterEach, expect, it, vi } from "vitest";
+import { DatasetPulls } from "../src/bench/library/dataset-pull.ts";
+import { BenchmarkPreparation } from "../src/bench/library/preparation.ts";
+import { savedPlanFile } from "../src/bench/library/preparation-plan.ts";
 import { BenchmarkRegistry } from "../src/bench/library/registry.ts";
 import { BenchService } from "../src/bench/service.ts";
+import { buildReport } from "../src/bench/summary.ts";
 import { createProgram } from "../src/cli/program.ts";
 import { OrbitClient, RunSubmissionProtocolError } from "../src/client/index.ts";
-import { ensureHome, orbitPaths } from "../src/config/paths.ts";
-import { type DoctorCheck, Run, RunSpec, type RunSpecInput } from "../src/contracts/index.ts";
+import { bindDataDirectory, ensureDataTree, ensureHome, orbitPaths } from "../src/config/paths.ts";
+import {
+  BenchJob,
+  BenchmarkInput,
+  BenchReportVersion,
+  benchCoverage,
+  type DoctorCheck,
+  Run,
+  RunSpec,
+  type RunSpecInput,
+  Trial,
+} from "../src/contracts/index.ts";
+import { AgentVersionService } from "../src/daemon/agent-versions.ts";
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
+import * as docker from "../src/executor/docker.ts";
+import { AgentRegistry } from "../src/harness/registry.ts";
 import * as ids from "../src/lib/ids.ts";
+import { acquireProcessLock } from "../src/lib/lock.ts";
 import { RunService } from "../src/runs/service.ts";
+import { prepareRunOutput } from "../src/runs/submission.ts";
 import { Store } from "../src/store/index.ts";
+import { DatasetRegistry } from "../src/workspace/datasets.ts";
 
 const cleanup: (() => void | Promise<void>)[] = [];
 const exitCode = process.exitCode;
@@ -40,15 +63,18 @@ const spec: RunSpecInput = {
 };
 const request = (input: RunSpecInput = spec) => ({ requestId: randomUUID(), spec: input });
 const token = "submission-fixture-token";
-async function fixture() {
+async function fixture(bindStorage = false) {
   const root = mkdtempSync(join(tmpdir(), "orbit-run-submission-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const paths = orbitPaths({ ORBIT_HOME: join(root, "home") });
   ensureHome(paths);
+  if (bindStorage) Object.assign(paths, bindDataDirectory(paths));
+  cleanup.push(acquireProcessLock(paths.daemonLock));
   async function boot() {
     const store = new Store(paths.db);
     const runs = new RunService({ paths, store, probe: vi.fn() });
-    await runs.stop();
+    // Disable dispatch only. The HTTP fixture needs a live service for cancellation and cleanup.
+    vi.spyOn(runs, "tick").mockResolvedValue();
     const admission = vi
       .spyOn(runs as unknown as { preflight(spec: RunSpec): Promise<DoctorCheck[]> }, "preflight")
       .mockResolvedValue([]);
@@ -197,7 +223,7 @@ it("coalesces matching concurrent submissions before admission and binds raw inp
 it("recovers after a lost HTTP response, moved folder, SQLite restart and removed source", async () => {
   const f = await fixture();
   const source = project(f.root);
-  const input = request({ ...spec, project: source });
+  const input = request(RunSpec.parse({ ...spec, project: source }));
   const abort = new AbortController();
   f.withholdResponse();
   const sent = post(f.url, input, "original", abort.signal);
@@ -224,7 +250,14 @@ it("recovers after a lost HTTP response, moved folder, SQLite restart and remove
     id: saved.id,
     folder: "moved/later",
   });
-  expect((await restarted.client.submit(input, "original")).id).toBe(saved.id);
+  const file = join(f.root, "retry.json");
+  writeFileSync(file, JSON.stringify(input.spec));
+  const output = vi.spyOn(console, "log").mockImplementation(() => {});
+  await createProgram({ runDaemon: vi.fn() }, f.paths).parseAsync(
+    ["submit", file, "--request-id", input.requestId, "--folder", "original", "--json"],
+    { from: "user" },
+  );
+  expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({ id: saved.id });
   expect(restarted.admission).not.toHaveBeenCalled();
   expect(restarted.store.listRuns()).toHaveLength(1);
   expect(readdirSync(f.paths.runs)).toEqual([saved.id]);
@@ -287,12 +320,89 @@ it("keeps unkeyed submissions independent and treats omitted and empty folders i
   expect(f.store.listRuns()).toHaveLength(4);
 });
 
+it("rejects stale Run notes and makes a retry after a lost reply idempotent", async () => {
+  const f = await fixture();
+  const run = await f.client.submit(spec);
+  const before = run.note;
+  const latest = "Line one\n第二行\n";
+  expect((await f.client.note(run.id, latest, before)).note).toBe(latest);
+  await expect(f.client.note(run.id, "older draft", before)).rejects.toMatchObject({ status: 409 });
+  expect((await f.client.note(run.id, latest, before)).note).toBe(latest);
+  expect(f.runs.events(run.id).filter((e) => e.kind === "note")).toHaveLength(1);
+  const url = `${f.url}/api/v1/runs/${run.id}/note`;
+  for (const body of [
+    { note: "unguarded", expected: latest },
+    { replacement: "missing previous" },
+    { expected: latest, replacement: "a".repeat(100_001) },
+    { note: "a".repeat(100_001) },
+  ]) {
+    const result = await fetch(url, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(result.status).toBe(400);
+  }
+  expect((await f.client.get(run.id)).note).toBe(latest);
+  await f.stop();
+  const restarted = await f.boot();
+  await expect(restarted.client.note(run.id, "", latest.trimEnd())).rejects.toMatchObject({
+    status: 409,
+  });
+  expect((await restarted.client.note(run.id, "", latest)).note).toBe("");
+});
+
+it("keeps explicit CLI replacement and supports an exact note precondition", async () => {
+  const f = await fixture();
+  const { id } = await f.client.submit(spec);
+  const output = vi.spyOn(console, "log").mockImplementation(() => {});
+  const note = (...args: string[]) =>
+    createProgram({ runDaemon: vi.fn() }, f.paths)
+      .exitOverride()
+      .parseAsync(["note", id, ...args], {
+        from: "user",
+      });
+  await note("first", "--if-current", "");
+  await note("second");
+  await expect(note("conflicting", "--if-current", "first")).rejects.toMatchObject({ status: 409 });
+  expect((await f.client.get(id)).note).toBe("second");
+  await note("third", "--if-current", "second");
+  expect((await f.client.get(id)).note).toBe("third");
+  expect(output.mock.calls.filter(([line]) => line === `noted ${id}`)).toHaveLength(3);
+});
+
+it("keeps empty output off disk through queue reads, restart and cancellation", async () => {
+  const f = await fixture(true);
+  const input = request({ ...spec, manual: true });
+  const { id } = await f.client.submit(input);
+  const dirs = f.runs.dirs(id);
+  expect(readdirSync(dirs.root)).toEqual(["log.txt"]);
+  const log = await f.client.logs(id, 0);
+  expect(log).toMatchObject({ text: "", size: 0, eof: false });
+  await f.stop();
+  const { client, url } = await f.boot();
+  expect((await client.submit(input)).id).toBe(id);
+  const download = await fetch(`${url}/api/v1/runs/${id}/log.txt?download=1`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(download.status).toBe(200);
+  expect(download.headers.get("content-disposition")).toContain("attachment");
+  expect(await download.text()).toBe("");
+  expect(await client.metrics(id)).toMatchObject({ series: [], summary: {}, invalidLines: 0 });
+  expect((await client.artifacts(id)).files).toEqual([]);
+  expect(readdirSync(dirs.root)).toEqual(["log.txt"]);
+  expect(await client.cancel(id)).toMatchObject({ state: "cancelled", cleanup: "done" });
+  expect(await client.logs(id, 0)).toMatchObject({ revision: log.revision, eof: true });
+  expect(readdirSync(dirs.root)).toEqual(["log.txt"]);
+});
+
 it("retries directory and database ID collisions without touching prior Runs", async () => {
   const f = await fixture();
   const input = request();
   const first = await f.runs.submit(input);
   expect(first.id).toMatch(/^\d{8}-\d{6}-[a-z0-9]{16}$/);
   const dirs = f.runs.dirs(first.id);
+  prepareRunOutput(dirs);
   writeFileSync(dirs.log, "original log");
   writeFileSync(dirs.metrics, "original metrics");
   const events = f.store.events(first.id);
@@ -313,6 +423,313 @@ it("retries directory and database ID collisions without touching prior Runs", a
   await expect(f.runs.submit(request())).rejects.toThrow(/unused ID/);
   expect(readFileSync(dirs.log, "utf8")).toBe("original log");
   expect(f.store.listRuns()).toHaveLength(3);
+});
+
+it("rejects redirected record trees while keeping unrelated evidence available", async () => {
+  const f = await fixture(true);
+  const runs = [await f.runs.submit(spec), await f.runs.submit(spec)] as const;
+  for (const run of runs) f.store.putRun({ ...run, state: "succeeded", cleanup: "done" });
+  const ids = runs.map((run) => run.id);
+  const id = runs[1].id;
+  const dirs = f.runs.dirs(id);
+  prepareRunOutput(dirs);
+  writeFileSync(dirs.log, "original log\n");
+  const outside = join(f.root, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "log.txt"), "unrelated");
+  renameSync(dirs.orbit, join(f.root, "original-orbit"));
+  symlinkSync(outside, dirs.orbit);
+  await expect(f.client.artifacts(id)).rejects.toThrow(/without symlinks/);
+  await expect(f.client.metrics(id)).rejects.toThrow(/without symlinks/);
+  expect((await f.client.logs(id, 0)).text).toBe("original log\n");
+  renameSync(dirs.root, join(f.root, "original-run"));
+  symlinkSync(outside, dirs.root);
+  await expect(f.client.logs(id, 0)).rejects.toThrow(/without symlinks/);
+  await expect(f.client.diff(id)).rejects.toThrow(/without symlinks/);
+  await expect(f.client.deleteRuns(ids)).rejects.toThrow(/without symlinks/);
+  expect(f.store.listRuns()).toHaveLength(2);
+  expect(existsSync(f.runs.dirs(runs[0].id).root)).toBe(true);
+  expect(readFileSync(join(outside, "log.txt"), "utf8")).toBe("unrelated");
+});
+
+it.each(["existing", "missing", "recreated"])(
+  "preserves a replacement of a previously %s Run directory during batch deletion",
+  async (initial) => {
+    const f = await fixture(true);
+    const first = await f.runs.submit(spec);
+    const second = await f.runs.submit(spec);
+    for (const run of [first, second])
+      f.store.putRun({ ...run, state: "succeeded", cleanup: "done" });
+    const dir = f.runs.dirs(second.id).root;
+    const saved = join(f.root, "original");
+    if (initial === "missing") renameSync(dir, saved);
+    const ids = [first.id, second.id];
+    const pending = f.runs.delete(ids);
+    // The transaction has committed, and deletion yields between the two directories.
+    expect(f.runs.get(second.id)).toBeNull();
+    if (initial === "existing") renameSync(dir, saved);
+    if (initial === "recreated") rmSync(dir, { recursive: true });
+    mkdirSync(dir);
+    writeFileSync(join(dir, "keep"), "unrelated");
+    expect(await pending).toEqual({ deleted: ids, leftovers: [dir] });
+    expect(readFileSync(join(dir, "keep"), "utf8")).toBe("unrelated");
+    expect(existsSync(f.runs.dirs(first.id).root)).toBe(false);
+  },
+);
+
+it.each(["moved", "removed"])(
+  "preserves a replacement Job directory after the original is %s",
+  async (action) => {
+    const f = await fixture(true);
+    const id = "test-removal";
+    const at = new Date().toISOString();
+    f.store.putJob(
+      BenchJob.parse({
+        id,
+        spec: { benchmark: "b", tasks: ["a"], methods: [{ name: "empty", agent: "empty" }] },
+        state: "done",
+        createdAt: at,
+        endedAt: at,
+      }),
+    );
+    const dir = join(ensureDataTree(f.paths, "bench"), id);
+    mkdirSync(dir);
+    const remove = f.runs.delete.bind(f.runs);
+    vi.spyOn(f.runs, "delete").mockImplementationOnce(async (...args) => {
+      const result = await remove(...args);
+      if (action === "moved") renameSync(dir, join(f.root, "original"));
+      else rmSync(dir, { recursive: true });
+      mkdirSync(dir);
+      writeFileSync(join(dir, "keep"), "unrelated");
+      return result;
+    });
+    expect(await f.client.benchDeleteJob(id)).toEqual({ deleted: [], leftovers: [dir] });
+    expect(f.store.getJob(id)).toBeNull();
+    expect(readFileSync(join(dir, "keep"), "utf8")).toBe("unrelated");
+  },
+);
+
+it("keeps an unavailable checkpoint lookup distinct from a missing image on resume", async () => {
+  const f = await fixture(true);
+  const run = await f.runs.submit(spec);
+  f.store.putRun({
+    ...run,
+    state: "failed",
+    cleanup: "done",
+    checkpoint: {
+      state: "ready",
+      imageId: `sha256:${"a".repeat(64)}`,
+      sizeBytes: 10,
+      session: null,
+      createdAt: run.createdAt,
+      reason: null,
+    },
+  });
+  const lookup = vi
+    .spyOn(docker, "imageExists")
+    .mockRejectedValueOnce(new Error("private endpoint"));
+  const resume = () => f.client.resume(run.id, { command: ["true"] });
+  await expect(resume()).rejects.toMatchObject({
+    status: 400,
+    message: expect.stringContaining("Check Docker and retry"),
+  });
+  lookup.mockResolvedValueOnce(false);
+  await expect(resume()).rejects.toThrow("checkpoint image is no longer available");
+  expect((await f.client.list()).map((r) => r.id)).toEqual([run.id]);
+});
+
+it("does not retry a changed output tree with a fresh path or a Docker helper", async () => {
+  const f = await fixture(true);
+  const run = await f.runs.submit(spec);
+  f.store.putRun({ ...run, state: "succeeded", cleanup: "done" });
+  const dir = f.runs.dirs(run.id).root;
+  const output = join(dir, "results");
+  mkdirSync(output);
+  for (let i = 0; i < 384; i++) writeFileSync(join(output, String(i)), "sample");
+  const lookup = vi.spyOn(docker, "imageExists").mockResolvedValue(false);
+  const pending = f.runs.delete([run.id]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const remaining = readdirSync(output).length;
+  expect(remaining).toBeGreaterThan(0);
+  expect(remaining).toBeLessThan(384);
+  renameSync(output, join(f.root, "old-results"));
+  mkdirSync(output);
+  writeFileSync(join(output, "keep"), "unrelated");
+  expect(await pending).toEqual({ deleted: [run.id], leftovers: [dir] });
+  expect(readFileSync(join(output, "keep"), "utf8")).toBe("unrelated");
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it("yields during Run cleanup without following links inside the output", async () => {
+  const f = await fixture(true);
+  const run = await f.runs.submit(spec);
+  f.store.putRun({ ...run, state: "succeeded", cleanup: "done" });
+  const dir = f.runs.dirs(run.id).root;
+  const log = join(f.root, "keep");
+  writeFileSync(log, "unrelated");
+  const output = join(dir, "results");
+  mkdirSync(output);
+  for (let i = 0; i < 256; i++) writeFileSync(join(output, String(i)), "sample");
+  writeFileSync(Buffer.concat([Buffer.from(`${output}/`), Buffer.from([0xff, 0x80])]), "bytes");
+  symlinkSync(f.root, join(output, "link"));
+  let finished = false;
+  const tick = new Promise<boolean>((resolve) => setImmediate(() => resolve(!finished)));
+  const pending = f.runs.delete([run.id]);
+  expect(f.runs.get(run.id)).toBeNull();
+  const result = await pending;
+  finished = true;
+  expect(await tick).toBe(true);
+  expect(result).toEqual({ deleted: [run.id], leftovers: [] });
+  expect(existsSync(dir)).toBe(false);
+  expect(readFileSync(log, "utf8")).toBe("unrelated");
+});
+
+it("keeps an installation plan private to the accepted Run through collisions, restart and deletion", async () => {
+  const f = await fixture();
+  const agents = new AgentRegistry(f.paths.agents, {}, f.paths.agentVersions);
+  const installs = new AgentVersionService({
+    agents,
+    runs: f.runs,
+    paths: f.paths,
+    self: ["fixture"],
+  });
+  const existing = await f.runs.submit(spec);
+  f.store.putRun({ ...existing, id: "db-collision" });
+  vi.spyOn(ids, "newId").mockReturnValueOnce("db-collision");
+  const run = await installs.install("codex", { version: "1.2.3" });
+  const { processPlan } = f.runs.dirs(run.id);
+  expect(run.spec.command).toEqual(["fixture", "__agent-install", processPlan]);
+  expect(statSync(processPlan).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(processPlan, "utf8"))).toMatchObject({
+    agent: "codex",
+    version: "1.2.3",
+  });
+  expect(existsSync(f.runs.dirs("db-collision").root)).toBe(false);
+  expect(existsSync(f.paths.bench)).toBe(false);
+  f.store.putRun({
+    ...run,
+    state: "cancelled",
+    cleanup: "done",
+    endedAt: new Date().toISOString(),
+  });
+  await f.stop();
+  const reopened = await f.boot();
+  expect(reopened.runs.get(run.id)?.spec.command.at(-1)).toBe(processPlan);
+  expect(await reopened.client.deleteRuns([run.id])).toEqual({ deleted: [run.id], leftovers: [] });
+  expect(existsSync(processPlan)).toBe(false);
+  expect(readdirSync(f.paths.runs)).toEqual([existing.id]);
+});
+
+it("does not keep a private process plan if acceptance fails", async () => {
+  const f = await fixture();
+  const input = { ...spec, image: undefined, backend: "process" as const };
+  vi.spyOn(f.store, "putRun").mockImplementationOnce(() => {
+    throw new Error("fixture write failure");
+  });
+  await expect(f.runs.submit(input, { processPlan: { operation: "fixture" } })).rejects.toThrow(
+    /fixture write failure/,
+  );
+  expect(f.store.listRuns()).toEqual([]);
+  expect(readdirSync(f.paths.runs)).toEqual([]);
+  expect(existsSync(f.paths.bench)).toBe(false);
+  const plain = await post(f.url, { ...input, processPlan: { injected: true } });
+  const run = Run.parse(await plain.json());
+  expect(run.spec.command).toEqual(["true"]);
+  expect(existsSync(f.runs.dirs(run.id).processPlan)).toBe(false);
+});
+
+it.each(["pull", "preparation"] as const)(
+  "reads a legacy %s plan only inside its original directory",
+  async (kind) => {
+    const f = await fixture();
+    const run = await f.runs.submit(spec);
+    mkdirSync(f.paths.bench);
+    const file = join(f.paths.bench, `${kind}-legacy.json`);
+    writeFileSync(file, "{}");
+    run.spec.command = ["fixture", file];
+    expect(savedPlanFile(f.paths, run, kind)).toBe(file);
+    const link = join(f.paths.bench, `${kind}-alias.json`);
+    symlinkSync(file, link);
+    run.spec.command[1] = link;
+    expect(savedPlanFile(f.paths, run, kind)).toBeUndefined();
+    run.spec.command[1] = `${f.paths.bench}/${kind}-legacy/../${kind}-legacy.json`;
+    expect(savedPlanFile(f.paths, run, kind)).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe("{}");
+  },
+);
+
+it("retries dataset registration after a temporary loss of the Run directory", async () => {
+  const f = await fixture(true);
+  const datasets = new DatasetRegistry(f.paths.datasets);
+  const pulls = new DatasetPulls({ ...f, datasets, self: ["fixture"] });
+  const directory = join(f.root, "download");
+  const run = await pulls.submit("hf:org/demo", { directory });
+  mkdirSync(directory);
+  prepareRunOutput(f.runs.dirs(run.id));
+  const output = join(f.runs.dirs(run.id).output, "pull.json");
+  writeFileSync(
+    output,
+    JSON.stringify({
+      resources: { data: { path: directory, resolved: "a".repeat(40) } },
+      files: 1,
+      bytes: 1,
+    }),
+  );
+  f.store.putRun({ ...run, state: "succeeded", cleanup: "done" });
+  const original = join(f.root, "original");
+  renameSync(f.paths.runs, original);
+  mkdirSync(f.paths.runs);
+  await expect(pulls.status(run.id)).rejects.toThrow(/unavailable/);
+  expect(f.store.events(run.id).some((e) => e.kind === "dataset_pull")).toBe(false);
+  expect(datasets.list()).toEqual([]);
+  renameSync(f.paths.runs, join(f.root, "other"));
+  renameSync(original, f.paths.runs);
+  expect(await pulls.status(run.id)).toMatchObject({ state: "pulled", dataset: { name: "demo" } });
+  expect(datasets.list()).toHaveLength(1);
+});
+
+it("checks storage again after asynchronous preparation validation before registering", async () => {
+  const f = await fixture(true);
+  const datasets = new DatasetRegistry(f.paths.datasets);
+  const run = await f.runs.submit({ ...spec, group: "benchmark-preparation" });
+  const definition = BenchmarkInput.parse({ name: "fixture", path: f.root, adapter: "manifest" });
+  prepareRunOutput(f.runs.dirs(run.id));
+  const result = join(f.runs.dirs(run.id).output, "preparation.json");
+  writeFileSync(
+    result,
+    JSON.stringify({
+      resources: {},
+      definitions: [definition],
+      datasets: [{ name: "demo", path: f.root }],
+      pending: [],
+    }),
+  );
+  f.store.putRun({ ...run, state: "succeeded", cleanup: "done" });
+  const original = join(f.root, "original");
+  const checked = { definition, coverage: benchCoverage([]), metrics: [] };
+  const validate = vi
+    .fn(async () => checked)
+    .mockImplementationOnce(async () => {
+      renameSync(f.paths.runs, original);
+      return checked;
+    });
+  const commit = vi.fn(() => ({ ...definition, createdAt: "fixture", updatedAt: "fixture" }));
+  const preparation = new BenchmarkPreparation({
+    ...f,
+    datasets,
+    self: ["fixture"],
+    validate,
+    commit,
+    registrations: () => [],
+  });
+  await expect(preparation.status(run.id)).rejects.toThrow(/unavailable/);
+  expect(f.store.events(run.id).some((e) => e.kind === "benchmark_preparation")).toBe(false);
+  expect(datasets.list()).toEqual([]);
+  expect(commit).not.toHaveBeenCalled();
+  renameSync(original, f.paths.runs);
+  expect(await preparation.status(run.id)).toMatchObject({ state: "registered" });
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(datasets.list()).toHaveLength(1);
 });
 
 it("cleans unpublished staging after persistence failure and allows an explicit retry", async () => {
@@ -412,6 +829,67 @@ it("fails closed against the legacy flat RunSpec-only admission boundary", async
   expect(f.store.listRuns()).toEqual([]);
   expect(existsSync(f.paths.runs)).toBe(false);
   expect((await f.client.submit(spec)).spec.command).toEqual(["true"]);
+});
+
+it("lists compact report versions over HTTP and preserves full CLI JSON and old servers", async () => {
+  const f = await fixture();
+  const at = new Date().toISOString();
+  const job = BenchJob.parse({
+    id: "test-report",
+    spec: { benchmark: "b", tasks: ["a"], methods: [{ name: "empty", agent: "empty" }] },
+    state: "done",
+    createdAt: at,
+    endedAt: at,
+  });
+  f.store.putJob(job);
+  const trial = Trial.parse({
+    id: "test-report.1",
+    jobId: job.id,
+    task: "a",
+    method: "empty",
+    seed: 1,
+    state: "done",
+    solveRunId: "fixture",
+    verifyRunId: null,
+    outcome: null,
+    createdAt: at,
+    endedAt: at,
+  });
+  f.store.putTrial(trial);
+  const report = buildReport(job, [trial], "finished", 1, at);
+  const versions = [BenchReportVersion.parse(report)];
+  f.store.addReport(report);
+  const full = vi.spyOn(f.store, "reports");
+  const paths: string[] = [];
+  f.rewriteResponse(async (request, response) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/reports")) paths.push(url.search);
+    return response;
+  });
+  const output = vi.spyOn(console, "log").mockImplementation(() => {});
+  const invoke = async (...flags: string[]) => {
+    output.mockClear();
+    await createProgram({ runDaemon: vi.fn() }, f.paths)
+      .exitOverride()
+      .parseAsync(["bench", "report", job.id, ...flags], { from: "user" });
+    return String(output.mock.calls.at(-1)?.[0]);
+  };
+  expect(await invoke()).toMatch(/empty 0\/1 valid/);
+  expect(paths).toEqual(["?view=versions"]);
+  expect(full).not.toHaveBeenCalled();
+  expect(JSON.parse(await invoke("--json"))).toEqual([report]);
+  expect(JSON.parse(await invoke("--revision", "1", "--json"))).toEqual(report);
+  expect(paths).toEqual(["?view=versions", "", "?revision=1"]);
+  expect(await f.client.benchReportVersions(job.id)).toEqual(versions);
+  await expect(f.client.benchReportVersions("missing")).rejects.toThrow(/not found/);
+  for (const query of ["view=versions&revision=latest", "view=unknown"]) {
+    const result = await fetch(`${f.url}/api/v1/bench/jobs/${job.id}/reports?${query}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(result.status).toBe(400);
+  }
+  f.rewriteResponse(async () => Response.json({ reports: [report] }));
+  expect(await f.client.benchReportVersions(job.id)).toEqual(versions);
 });
 
 it("uses real HTTP from run CLI and exact lookup, without bypassing body conflicts", async () => {
@@ -635,7 +1113,7 @@ it("migrates the persistent unique identity index with an intact backup and ordi
   await f.stop();
   const legacy = new DatabaseSync(f.paths.db);
   legacy.exec(
-    "DROP INDEX bench_jobs_created; DROP INDEX runs_submission; PRAGMA user_version = 12",
+    "DROP TABLE storage_root; DROP INDEX runs_pending_cleanup; DROP INDEX bench_jobs_created; DROP INDEX runs_submission; PRAGMA user_version = 12",
   );
   legacy.close();
   const migrated = await f.boot();

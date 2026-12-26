@@ -812,9 +812,29 @@ describe("bench jobs", () => {
       if (runs.every((x) => x.cleanup !== "pending")) break;
       await new Promise((res) => setTimeout(res, 100));
     }
-    const out = await client.benchDeleteJob(job.id);
-    expect(out.deleted.sort()).toEqual(
-      [before.solveRunId, before.verifyRunId, after?.verifyRunId as string].sort(),
-    );
+    const earlier = [before.solveRunId, before.verifyRunId];
+    const current = [...earlier, after?.verifyRunId as string];
+    for (const expected of [
+      { expectedRuns: earlier },
+      { expectedRuns: [...earlier, "different"] },
+      { expectedRuns: [...earlier, before.solveRunId] },
+      { expectedRuns: [...current, "extra"] },
+      { expectedRuns: current, expectedTrials: d.trials.length + 1 },
+    ]) {
+      await expect(client.benchDeleteJob(job.id, expected)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining("changed since confirmation"),
+      });
+    }
+    await expect(client.benchDeleteJob(job.id, { expectedRuns: [""] })).rejects.toMatchObject({
+      status: 400,
+    });
+    expect((await client.benchJob(job.id)).trials).toEqual(d.trials);
+    for (const id of current) expect(existsSync(join(paths.runs, id))).toBe(true);
+    const out = await client.benchDeleteJob(job.id, {
+      expectedRuns: [current[2] as string, ...earlier],
+      expectedTrials: d.trials.length,
+    });
+    expect(out.deleted.sort()).toEqual(current.sort());
   }, 30_000);
 });

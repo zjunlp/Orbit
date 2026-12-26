@@ -4,6 +4,7 @@ import type {
   AuthProfile,
   BenchCapabilities,
   BenchJob,
+  BenchJobMethodsList,
   BenchJobSubmissionInput,
   Benchmark,
   BenchTaskList,
@@ -11,14 +12,14 @@ import type {
   PolicyDefinition,
   SamplePlan,
 } from "@zjunlp/orbit/contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconCheck } from "../../components/icons.tsx";
 import { PageHeader } from "../../components/PageHeader.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { jobPath } from "../../lib/format.ts";
-import { useLocation } from "../../lib/router.ts";
+import { useLocation, useUnsavedChanges } from "../../lib/router.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
 import { CompatibilityRefresh, CompatibilityStatus } from "./CompatibilityStatus.tsx";
 import { jobLabel } from "./common.tsx";
@@ -38,6 +39,7 @@ import {
   METHOD_TYPES,
   type MethodDraft,
   methodDraft,
+  methodHistory,
   methodTypes,
   parseSamplePlan,
   policyRegistrationChanged,
@@ -78,15 +80,57 @@ const amount = (count: number, singular: string, plural = `${singular}s`) =>
   `${count} ${count === 1 ? singular : plural}`;
 type ReviewedPolicy = { definition: PolicyDefinition; digest: string };
 
+// The guard and React must agree about which links replace the form.
+function formRoute(query: URLSearchParams, hash: string) {
+  return {
+    from: query.get("from") ?? "",
+    preset: query.get("benchmark") ?? "",
+    preferredAgent: query.get("agent") ?? "",
+    subset: taskSubset(query, hash),
+    derive: {
+      parent: query.get("parent") ?? "",
+      method: query.get("method") ?? "",
+      informedBy: (query.get("informedBy") ?? "").split(",").filter(Boolean),
+    },
+    retiredDraft: [
+      "candidateBundle",
+      "candidateDigest",
+      "candidateRun",
+      "candidateStep",
+      "candidateCapturedAt",
+      "scenarioDigest",
+    ].some((key) => query.has(key)),
+  };
+}
+
+function sameSetups(current: MethodDraft[], initial: MethodDraft[]) {
+  return (
+    current === initial ||
+    (current.length === initial.length &&
+      current.every((draft, index) => {
+        const previous = initial[index];
+        // Importing an identical configuration gives it a new UI key.
+        return (
+          draft === previous ||
+          JSON.stringify({ ...draft, id: undefined }) ===
+            JSON.stringify({ ...previous, id: undefined })
+        );
+      }))
+  );
+}
+
 export function NewBenchJob() {
   const loc = useLocation();
   const request = submissionQuery(loc.query);
   const recovering = loc.query.has("requestId") || loc.query.has("requestJob");
   const submission = useSubmissionFlow();
-  const from = loc.query.get("from") ?? "";
+  const route = formRoute(loc.query, loc.hash);
+  const { from, preset, preferredAgent, subset, derive, retiredDraft } = route;
+  const sourceId = recovering ? "" : from;
   const source = useAsync(
-    () => (from && !recovering ? api.benchJob(from) : Promise.resolve(null)),
-    [from, recovering],
+    (signal) => (sourceId ? api.benchJobOnly(sourceId, signal) : Promise.resolve(null)),
+    [],
+    { resetKey: sourceId },
   );
   const benchmarks = useAsync(
     (signal) => (recovering ? Promise.resolve([]) : api.benchmarks(signal)),
@@ -96,17 +140,11 @@ export function NewBenchJob() {
     (signal) => (recovering ? Promise.resolve([]) : api.authProfiles(signal)),
     [recovering],
   );
-  const agents = useAsync(() => (recovering ? Promise.resolve([]) : api.agents()), [recovering]);
-  const preset = loc.query.get("benchmark") ?? "";
-  const preferredAgent = loc.query.get("agent") ?? "";
-  const subset = taskSubset(loc.query);
-  // Reuse a trial configuration while retaining its source version and supporting trials.
-  const derive = {
-    parent: loc.query.get("parent") ?? "",
-    method: loc.query.get("method") ?? "",
-    informedBy: (loc.query.get("informedBy") ?? "").split(",").filter(Boolean),
-  };
-  const loadedSource = source.data?.job.id === from ? source.data.job : undefined;
+  const agents = useAsync(
+    (signal) => (recovering ? Promise.resolve([]) : api.agents(signal)),
+    [recovering],
+  );
+  const loadedSource = source.data ?? undefined;
   let sourceMethods: Method[] = [];
   let copyError = source.error;
   if (loadedSource && !recovering) {
@@ -116,14 +154,6 @@ export function NewBenchJob() {
       copyError = (error as Error).message;
     }
   }
-  const retiredDraft = [
-    "candidateBundle",
-    "candidateDigest",
-    "candidateRun",
-    "candidateStep",
-    "candidateCapturedAt",
-    "scenarioDigest",
-  ].some((key) => loc.query.has(key));
 
   return (
     <>
@@ -145,6 +175,13 @@ export function NewBenchJob() {
               progress={submission.progress}
               onRetry={submission.retry}
             />
+          ) : loc.query.has("taskSubset") && !subset?.length ? (
+            <Empty title="Task selection is incomplete">
+              <p role="alert">
+                Reopen the full link or select tasks again in the source evaluation.
+              </p>
+              {from && <Link href={jobPath(from)}>Back to evaluation</Link>}
+            </Empty>
           ) : retiredDraft ? (
             <Empty title="This evaluation draft uses a retired workflow">
               <p role="alert">
@@ -166,6 +203,16 @@ export function NewBenchJob() {
           ) : from && copyError ? (
             <Empty title="Could not copy this evaluation">
               <p role="alert">{copyError}</p>
+              {source.error && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={source.loading}
+                  onClick={source.reload}
+                >
+                  {source.loading ? "Retrying…" : "Retry"}
+                </button>
+              )}
               <p>
                 <Link href="/bench/new">Create a new evaluation</Link>
               </p>
@@ -186,7 +233,7 @@ export function NewBenchJob() {
             </Empty>
           ) : (
             <NewJobForm
-              key={JSON.stringify([from, preset, subset, derive, preferredAgent])}
+              key={JSON.stringify(route)}
               onSubmit={submission.begin}
               derive={derive}
               benchmarks={benchmarks.data}
@@ -277,46 +324,70 @@ function NewJobForm({
       ?.focus({ preventScroll: true });
   }, [stage]);
   const changeStage = (nextStage: number) => {
+    invalidateCheck();
     setStage(nextStage);
-    setChecked(null);
-    setError(null);
   };
-  const taskDraftKey = `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset])}`;
+  const [taskDraftKey] = useState(
+    () => `orbit.evaluation-task-file.v1:${JSON.stringify([source?.id ?? "new", preset, subset])}`,
+  );
+  const linkedBenchmark = source?.spec.benchmark ?? (subset ? preset : "");
+  const changeablePreset = Boolean(preset && !linkedBenchmark);
+  const copyFile = Boolean(source?.taskFile && !subset);
   const [taskDraft] = useState(() => {
     const query =
       typeof window === "undefined"
         ? new URLSearchParams()
         : new URLSearchParams(window.location.search);
     const marker = query.get("tasksFile") === "required";
-    return restoreTaskFileDraft(taskDraftKey, {
-      benchmark: source?.spec.benchmark ?? (preset || query.get("tasksBenchmark") || ""),
+    const selected = marker || changeablePreset ? query.get("tasksBenchmark") : null;
+    const benchmark = selected ?? source?.spec.benchmark ?? preset;
+    const originalFile = copyFile && benchmark === linkedBenchmark;
+    const fallback = {
+      benchmark,
       selection: {
-        required: Boolean(source?.taskFile && !subset) || marker,
-        ...(marker && !source?.taskFile
+        required: originalFile || marker,
+        ...(marker && !originalFile
           ? {
               error:
                 "Restore the selected task file by importing it again, or explicitly switch to manual task selection.",
             }
           : {}),
       },
-    });
+    };
+    // Reuse links specify the tasks. A link without an environment may remember the last one.
+    if (linkedBenchmark && !marker) return fallback;
+    const saved = restoreTaskFileDraft(taskDraftKey, fallback);
+    if (benchmark && saved.benchmark !== benchmark) return fallback;
+    return (marker || subset) && saved.selection.required !== marker
+      ? { benchmark: benchmark || saved.benchmark, selection: fallback.selection }
+      : saved;
   });
+  function taskDefaults(name: string) {
+    const spec = source?.spec.benchmark === name ? source.spec : undefined;
+    return {
+      chosen: !linkedBenchmark || name === linkedBenchmark ? (subset ?? spec?.tasks ?? null) : null,
+      samplePlan: spec?.samplePlan,
+      batchSize: String(spec?.batchSize ?? ""),
+    };
+  }
+  const defaults = taskDefaults(taskDraft.benchmark);
   const [benchmark, setBenchmark] = useState(taskDraft.benchmark);
-  const [chosen, setChosen] = useState<string[] | null>(subset ?? source?.spec.tasks ?? null);
+  const [chosen, setChosen] = useState(defaults.chosen);
   const [taskSelection, setTaskSelection] = useState<TaskFileSelection>(taskDraft.selection);
   const [taskDraftSaved, setTaskDraftSaved] = useState(true);
   useEffect(() => {
-    setTaskDraftSaved(persistTaskFileDraft(taskDraftKey, { benchmark, selection: taskSelection }));
+    if (benchmark !== taskDraft.benchmark || taskSelection !== taskDraft.selection)
+      setTaskDraftSaved(
+        persistTaskFileDraft(taskDraftKey, { benchmark, selection: taskSelection }),
+      );
     const url = new URL(window.location.href);
-    if (taskSelection.required) {
-      url.searchParams.set("tasksFile", "required");
+    if (taskSelection.required) url.searchParams.set("tasksFile", "required");
+    else url.searchParams.delete("tasksFile");
+    if (taskSelection.required || (changeablePreset && benchmark !== preset))
       url.searchParams.set("tasksBenchmark", benchmark);
-    } else {
-      url.searchParams.delete("tasksFile");
-      url.searchParams.delete("tasksBenchmark");
-    }
+    else url.searchParams.delete("tasksBenchmark");
     window.history.replaceState(window.history.state, "", url);
-  }, [taskDraftKey, benchmark, taskSelection]);
+  }, [taskDraftKey, taskDraft, benchmark, taskSelection, changeablePreset, preset]);
   const [search, setSearch] = useState("");
   const [taskPage, setTaskPage] = useState(0);
   const [legacyDrafts, setLegacyDrafts] = useState(() =>
@@ -335,12 +406,12 @@ function NewJobForm({
   const [informedBy, setInformedBy] = useState(derive.informedBy.join(", "));
   const [name, setName] = useState(source ? `${jobLabel(source)} copy`.slice(0, 200) : "");
   const [seeds, setSeeds] = useState(String(source?.spec.seeds ?? 1));
-  const [samplePlan, setSamplePlan] = useState<SamplePlan | undefined>(source?.spec.samplePlan);
+  const [samplePlan, setSamplePlan] = useState<SamplePlan | undefined>(defaults.samplePlan);
   const [planFile, setPlanFile] = useState("");
   const [planError, setPlanError] = useState<string | null>(null);
   const planInput = useRef<HTMLInputElement>(null);
   const planChooser = useRef<HTMLButtonElement>(null);
-  const [batchSize, setBatchSize] = useState(String(source?.spec.batchSize ?? ""));
+  const [batchSize, setBatchSize] = useState(defaults.batchSize);
   const [batchSizeError, setBatchSizeError] = useState<string | null>(null);
   const [readingPlan, setReadingPlan] = useState(false);
   const planRead = useRef(0);
@@ -354,7 +425,7 @@ function NewJobForm({
     source?.spec.timeoutMin === undefined ? "" : String(source.spec.timeoutMin),
   );
   const [folder, setFolder] = useState(source?.folder ?? "");
-  const [options, setOptions] = useState(JSON.stringify(source?.spec.options ?? {}, null, 2));
+  const [options, setOptions] = useState(() => JSON.stringify(source?.spec.options ?? {}, null, 2));
   const [importText, setImportText] = useState("");
   const [copyNotice, setCopyNotice] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -362,17 +433,33 @@ function NewJobForm({
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState<number | null>(null);
   const submissionPending = useRef(false);
+  const checkRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => checkRequest.current?.abort(), []);
+  const invalidateCheck = () => {
+    setChecked(null);
+    setError(null);
+    if (!checkRequest.current) return;
+    checkRequest.current.abort();
+    checkRequest.current = null;
+    setChecking(false);
+    setSubmitting(false);
+    submissionPending.current = false;
+  };
   const [reviewedPolicies, setReviewedPolicies] = useState<Map<string, ReviewedPolicy> | null>(
     null,
   );
   const [policyBaselines, setPolicyBaselines] = useState(() => new Map<string, ReviewedPolicy>());
   const [environmentBaseline, setEnvironmentBaseline] = useState<BenchTaskList | null>(null);
-  const info = useAsync(async () => {
-    if (!benchmark) return null;
-    const value = await api.benchInfo(benchmark);
-    if (value.resourceError) throw new Error(value.resourceError);
-    return { benchmark, value };
-  }, [benchmark]);
+  const info = useAsync(
+    async (signal) => {
+      if (!benchmark) return null;
+      const value = await api.benchInfo(benchmark, signal);
+      if (value.resourceError) throw new Error(value.resourceError);
+      return { benchmark, value };
+    },
+    [],
+    { resetKey: benchmark },
+  );
   const compatibility = useAsync(
     async (signal) =>
       benchmark ? { benchmark, value: await api.benchCompatibility(benchmark, signal) } : null,
@@ -407,9 +494,15 @@ function NewJobForm({
     "Options & review",
   ];
   const copying = !planned && stage === 1;
-  const jobs = useAsync(
-    (signal) => (copying ? api.benchJobs(signal) : Promise.resolve([])),
-    [copying],
+  const [historyRequest, setHistoryRequest] = useState(0);
+  if (copying && !historyRequest) setHistoryRequest(1);
+  const jobs = useAsync<BenchJobMethodsList>(
+    async (signal, previous) => {
+      const page = await api.benchJobMethods({ before: previous?.next ?? undefined }, signal);
+      return methodHistory(previous, page);
+    },
+    [],
+    { enabled: historyRequest > 0, resetKey: historyRequest },
   );
   const policies = useAsync(
     (signal) => (configuringPolicies ? api.policies(signal) : Promise.resolve(null)),
@@ -424,14 +517,93 @@ function NewJobForm({
   const lineageMethod = lineageMethods.find((m) => m.id === lineageTarget) ?? lineageMethods[0];
   const setDrafts = planned ? setPolicyDrafts : setLegacyDrafts;
   const planTasks = useMemo(() => (samplePlan ? samplePlanTasks(samplePlan) : []), [samplePlan]);
-  const supported = tasks.filter((t) => t.supported);
-  const selected = planned
-    ? planTasks
-    : taskSelection.required
-      ? (taskSelection.tasks ?? [])
-      : (chosen ?? supported.map((t) => t.id));
-  const selectedTaskIds = new Set(selected);
-  const needle = search.trim().toLowerCase();
+  const supported = useMemo(
+    () => new Set(current?.tasks.filter((task) => task.supported).map((task) => task.id)),
+    [current],
+  );
+  const [initial, setInitial] = useState(() => ({
+    chosen,
+    legacyDrafts,
+    policyDrafts,
+    samplePlan,
+    batchSize,
+    name,
+    seeds,
+    timeout,
+    folder,
+    options,
+    parent,
+    informedBy,
+  }));
+  const tasksEdited = useMemo(() => {
+    if (planned || taskSelection.required || chosen === initial.chosen) return false;
+    const original = initial.chosen ? new Set(initial.chosen) : supported;
+    const selected = chosen ?? [...supported];
+    return original.size !== selected.length || selected.some((id) => !original.has(id));
+  }, [chosen, initial.chosen, planned, supported, taskSelection.required]);
+  const setupsEdited = useMemo(
+    () =>
+      !sameSetups(legacyDrafts, initial.legacyDrafts) ||
+      !sameSetups(policyDrafts, initial.policyDrafts),
+    [legacyDrafts, policyDrafts, initial],
+  );
+  const planEdited = useMemo(
+    () =>
+      samplePlan !== initial.samplePlan &&
+      (samplePlan?.digest !== initial.samplePlan?.digest ||
+        JSON.stringify(samplePlan) !== JSON.stringify(initial.samplePlan)),
+    [samplePlan, initial.samplePlan],
+  );
+  const unsaved =
+    tasksEdited ||
+    (!taskSelection.required && linkedBenchmark && benchmark !== linkedBenchmark) ||
+    (!taskDraftSaved &&
+      (benchmark !== taskDraft.benchmark ||
+        (taskSelection.input && taskSelection.input.sha256 !== source?.taskFile?.sha256))) ||
+    planEdited ||
+    batchSize !== initial.batchSize ||
+    setupsEdited ||
+    Boolean(importText || note) ||
+    lineageMethod !== lineageMethods[0] ||
+    parent !== initial.parent ||
+    informedBy !== initial.informedBy ||
+    name !== initial.name ||
+    seeds !== initial.seeds ||
+    timeout !== initial.timeout ||
+    folder !== initial.folder ||
+    options !== initial.options;
+  const keepsForm = useCallback((current: URL, next: URL) => {
+    if (current.pathname !== next.pathname) return false;
+    // Starting a submission synchronously hands the draft to request recovery.
+    if (next.searchParams.has("requestId"))
+      return submissionPending.current && !checkRequest.current;
+    if (next.searchParams.has("requestJob")) return false;
+    return (
+      JSON.stringify(formRoute(current.searchParams, current.hash.slice(1))) ===
+      JSON.stringify(formRoute(next.searchParams, next.hash.slice(1)))
+    );
+  }, []);
+  useUnsavedChanges(
+    unsaved ? "Leave this page and discard unsaved evaluation changes?" : null,
+    keepsForm,
+  );
+  const { selected, selectedTaskIds, unavailable, limitedTasks } = useMemo(() => {
+    const ids = planned ? planTasks : taskSelection.required ? (taskSelection.tasks ?? []) : chosen;
+    const selectedTaskIds = ids ? new Set(ids) : supported;
+    return {
+      selected: ids ?? [...supported],
+      selectedTaskIds,
+      unavailable:
+        chosen && !planned && !samplePlan && !taskSelection.required
+          ? chosen.filter((id) => !supported.has(id))
+          : [],
+      limitedTasks: tasks.filter((task) => task.methodLimit && selectedTaskIds.has(task.id)),
+    };
+  }, [planned, planTasks, taskSelection, chosen, supported, samplePlan, tasks]);
+  const tasksBlocked = unavailable.length > 0 || Boolean(taskSelectionError(taskSelection));
+  const taskQuery = stage === 0 ? search.trim() : "";
+  const exactTask = !taskSelection.required && supported.has(taskQuery);
+  const needle = taskQuery.toLowerCase();
   const visibleTasks = needle
     ? tasks.filter((t) => `${t.id} ${t.title ?? ""}`.toLowerCase().includes(needle))
     : tasks;
@@ -496,10 +668,10 @@ function NewJobForm({
   const methodAllowed = capabilities
     ? types.filter((a) => capabilityAllows(capabilities.methods, a))
     : types;
-  const copyReady = definitions !== undefined && !jobs.loading && !jobs.error;
+  const copyReady = definitions !== undefined && !!jobs.data;
   const copySources =
-    stage === 1 && !planned && copyReady
-      ? (jobs.data ?? []).flatMap((job) => {
+    copying && copyReady
+      ? (jobs.data?.jobs ?? []).flatMap((job) => {
           const methods: Method[] = [];
           const skipped: Method[] = [];
           for (const method of job.spec.methods) {
@@ -511,7 +683,6 @@ function NewJobForm({
   const updateMethod = (index: number, patch: Partial<MethodDraft>) =>
     setDrafts((all) => all.map((m, i) => (i === index ? { ...m, ...patch } : m)));
 
-  const limitedTasks = tasks.filter((task) => task.methodLimit && selectedTaskIds.has(task.id));
   const blocker = (draft: MethodDraft) => {
     if (draft.agent && capabilities && !capabilityAllows(capabilities.methods, draft.agent))
       return `${typeLabel(draft.agent)} is unavailable in this environment. Choose another type.`;
@@ -525,6 +696,8 @@ function NewJobForm({
     (configuringPolicies &&
       drafts.some((d) => !availablePolicies?.some((policy) => policy.name === d.policyRef)));
   const refreshChecks = () => {
+    invalidateCheck();
+    if (!chosen && !taskSelection.required) setChosen(selected);
     info.reload();
     compatibility.reload();
     onRefresh();
@@ -542,26 +715,28 @@ function NewJobForm({
       />
     );
   const selectBenchmark = (name: string) => {
+    const next = taskDefaults(name);
     planRead.current++;
     setReadingPlan(false);
     setBenchmark(name);
-    setTaskSelection({ required: false });
+    setTaskSelection({ required: copyFile && name === linkedBenchmark });
     setEnvironmentBaseline(null);
     setReviewedPolicies(null);
     setPolicyBaselines(new Map());
-    setChosen(null);
     setSearch("");
     setTaskPage(0);
     setError(null);
     setCopyNotice(
-      taskSelection.required
-        ? "The task file was removed after changing environments. Select or import tasks for this environment."
+      taskSelection.required && !next.chosen && !next.samplePlan
+        ? "The task file from the previous environment was not carried over."
         : "",
     );
     setPlanFile("");
     setPlanError(null);
-    setSamplePlan(source?.spec.benchmark === name ? source.spec.samplePlan : undefined);
-    setBatchSize(String(source?.spec.benchmark === name ? (source.spec.batchSize ?? "") : ""));
+    setChosen(next.chosen);
+    setSamplePlan(next.samplePlan);
+    setBatchSize(next.batchSize);
+    setInitial((value) => ({ ...value, ...next }));
     setBatchSizeError(null);
   };
 
@@ -626,7 +801,9 @@ function NewJobForm({
           methodAllowed.every((a) => a === "empty" || a === "oracle")
         ) {
           const agent = methodAllowed[0] ?? "empty";
-          setDrafts([methodDraft({ agent, name: agent })]);
+          const automatic = [methodDraft({ agent, name: agent })];
+          setInitial((value) => ({ ...value, legacyDrafts: automatic }));
+          setDrafts(automatic);
         }
       } else {
         const methods = buildMethods(drafts, capabilities, profiles, definitions, cells);
@@ -651,7 +828,7 @@ function NewJobForm({
   };
   const cannotSubmit =
     submitting ||
-    Boolean(taskSelectionError(taskSelection)) ||
+    tasksBlocked ||
     blocked ||
     info.loading ||
     Boolean(info.error) ||
@@ -705,14 +882,21 @@ function NewJobForm({
         }),
       };
       if (checkOnly) {
+        const controller = new AbortController();
+        checkRequest.current = controller;
         setChecking(true);
         try {
-          const result = await api.benchCheck(input, folder.trim());
-          setChecked(result.tasks.length);
+          const result = await api.benchCheck(input, folder.trim(), controller.signal);
+          if (!controller.signal.aborted) setChecked(result.tasks.length);
+        } catch (error) {
+          if (!controller.signal.aborted) setError((error as Error).message);
         } finally {
-          setChecking(false);
-          setSubmitting(false);
-          submissionPending.current = false;
+          if (!controller.signal.aborted) {
+            checkRequest.current = null;
+            setChecking(false);
+            setSubmitting(false);
+            submissionPending.current = false;
+          }
         }
         return;
       }
@@ -739,6 +923,29 @@ function NewJobForm({
     }
   };
 
+  const taskWarning = unavailable.length > 0 && (
+    <div className="callout" role="alert">
+      <span className="scroll" style={{ maxHeight: "6em", overflowWrap: "anywhere" }}>
+        {amount(unavailable.length, "missing or unsupported task")} · {unavailable.join(", ")}
+      </span>
+      <button
+        className="btn sm"
+        type="button"
+        onClick={() =>
+          stage === 0 ? setChosen(selected.filter((id) => supported.has(id))) : changeStage(0)
+        }
+      >
+        {stage === 0 ? "Remove unavailable tasks" : "Review task selection"}
+      </button>
+    </div>
+  );
+  const refresh = (
+    <>
+      <CompatibilityRefresh loading={refreshing} onRefresh={refreshChecks} />
+      {taskWarning}
+    </>
+  );
+
   return (
     <>
       <PageHeader title={calibration ? "New policy calibration" : "New evaluation"} />
@@ -749,7 +956,7 @@ function NewJobForm({
             type="button"
             className={stage > i ? "complete" : undefined}
             aria-current={stage === i ? "step" : undefined}
-            disabled={i > stage || submitting}
+            disabled={i > stage || (submitting && (!checking || i === stage))}
             onClick={() => changeStage(i)}
           >
             <span>{stage > i ? <IconCheck size={14} /> : i + 1}</span>
@@ -791,7 +998,7 @@ function NewJobForm({
         </div>
       )}
       <div className="bench-launch-grid">
-        <div className="col" style={{ gap: 16 }}>
+        <div className="col" style={{ gap: 16 }} onChange={invalidateCheck}>
           {stage === 0 && (
             <section className="card">
               <div className="card-b col" style={{ gap: 16 }}>
@@ -942,7 +1149,10 @@ function NewJobForm({
                             source?.spec.benchmark === benchmark && !subset ? source : undefined
                           }
                           selection={taskSelection}
-                          onChange={setTaskSelection}
+                          onChange={(selection) => {
+                            setError(null);
+                            setTaskSelection(selection);
+                          }}
                           disabled={submitting}
                         />
                         {!taskDraftSaved && taskSelection.required && (
@@ -953,16 +1163,17 @@ function NewJobForm({
                             other tasks.
                           </p>
                         )}
-                        {subset && source?.taskFile && (
+                        {subset && original?.taskFile && (
                           <p className="muted">
                             This copy uses an explicit task subset; the source's frozen partition is
                             not applied.
                           </p>
                         )}
                         <div className="row bench-wrap bench-task-tools">
-                          <label className="bench-field grow">
-                            Find tasks
+                          <div className="bench-field grow">
+                            <label htmlFor="evaluation-task-search">Find tasks</label>
                             <input
+                              id="evaluation-task-search"
                               className="input"
                               type="search"
                               value={search}
@@ -972,7 +1183,20 @@ function NewJobForm({
                               }}
                               placeholder="Task ID or title"
                             />
-                          </label>
+                            <button
+                              type="button"
+                              className="chip link"
+                              style={{ visibility: exactTask ? "visible" : "hidden" }}
+                              title={`Select only the task with ID ${taskQuery}`}
+                              disabled={
+                                !exactTask ||
+                                (selected.length === 1 && selectedTaskIds.has(taskQuery))
+                              }
+                              onClick={() => setChosen([taskQuery])}
+                            >
+                              Only this ID
+                            </button>
+                          </div>
                           <button
                             type="button"
                             className="btn"
@@ -992,10 +1216,9 @@ function NewJobForm({
                             title="Select all supported tasks, including those outside the search"
                             disabled={
                               taskSelection.required ||
-                              (selectedTaskIds.size === supported.length &&
-                                supported.every((t) => selectedTaskIds.has(t.id)))
+                              (selectedTaskIds.size === supported.size && !unavailable.length)
                             }
-                            onClick={() => setChosen(supported.map((t) => t.id))}
+                            onClick={() => setChosen([...supported])}
                           >
                             Select all supported
                           </button>
@@ -1012,7 +1235,7 @@ function NewJobForm({
                         <p className="bench-task-counts" role="status">
                           <strong>{selected.length} selected</strong>
                           <span>
-                            {supported.length} supported / {tasks.length} listed
+                            {supported.size} supported / {tasks.length} listed
                           </span>
                           {needle && (
                             <span className="bench-task-match-count">
@@ -1021,6 +1244,7 @@ function NewJobForm({
                             </span>
                           )}
                         </p>
+                        {taskWarning}
                         <div className="bench-task-picker" key={`${needle}:${page}`}>
                           {visibleTasks.slice(page * TASK_PAGE, (page + 1) * TASK_PAGE).map((t) => (
                             <label
@@ -1116,7 +1340,7 @@ function NewJobForm({
                   )}
                 </>
               ) : (
-                <CompatibilityRefresh loading={refreshing} onRefresh={refreshChecks} />
+                refresh
               )}
               {!methodAllowed.length && (
                 <div role="alert" className="callout">
@@ -1201,15 +1425,18 @@ function NewJobForm({
                         }}
                       >
                         <option value="">
-                          {jobs.loading
+                          {jobs.loading && !jobs.data
                             ? "Loading previous evaluations…"
                             : copySources.length
                               ? "Choose an evaluation…"
-                              : "No compatible setups found"}
+                              : jobs.data?.next
+                                ? "No compatible setups loaded yet"
+                                : "No compatible setups found"}
                         </option>
                         {copySources.map(({ job, methods, skipped }) => (
                           <option key={job.id} value={job.id}>
-                            {jobLabel(job)} · {job.spec.benchmark}
+                            {job.spec.name && job.spec.name !== job.id && `${job.spec.name} · `}
+                            {job.id} · {job.spec.benchmark}
                             {skipped.length
                               ? ` · ${methods.length}/${job.spec.methods.length} configurations can be copied`
                               : ""}
@@ -1217,10 +1444,36 @@ function NewJobForm({
                         ))}
                       </select>
                     </label>
+                    {jobs.data && (
+                      <div className="row">
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          onClick={() => setHistoryRequest((n) => n + 1)}
+                        >
+                          Refresh evaluations
+                        </button>
+                        {jobs.data.next && !jobs.error && (
+                          <button
+                            type="button"
+                            className="btn sm"
+                            disabled={jobs.loading}
+                            onClick={jobs.reload}
+                          >
+                            {jobs.loading ? "Loading older evaluations…" : "Load older evaluations"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {jobs.error && (
                       <div className="callout" role="alert">
                         Could not load previous evaluations. {jobs.error}
-                        <button type="button" className="btn sm" onClick={jobs.reload}>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={jobs.loading}
+                          onClick={jobs.reload}
+                        >
                           Retry
                         </button>
                       </div>
@@ -1284,7 +1537,7 @@ function NewJobForm({
             </>
           )}
           {stage === 2 && (
-            <section className="card" onChange={() => setChecked(null)}>
+            <section className="card">
               <div className="card-b col" style={{ gap: 16 }}>
                 {calibration && (
                   <dl className="kv">
@@ -1386,9 +1639,7 @@ function NewJobForm({
                   />
                 </label>
                 <PresetConditions capabilities={capabilities} values={environmentRows} />
-                {!planned && (
-                  <CompatibilityRefresh loading={refreshing} onRefresh={refreshChecks} />
-                )}
+                {!planned && refresh}
                 <TaskFileSummary selection={taskSelection} />
                 <div className="bench-review-methods">
                   {drafts.map((d) => {
@@ -1569,25 +1820,21 @@ function NewJobForm({
                     )}
                   </div>
                 </details>
-                <p className="muted">
-                  Orbit uses the environment’s resource settings and checks model connectivity
-                  during execution.
-                </p>
               </div>
             </section>
           )}
-          {checked !== null && !error && (
-            <div className="callout" role="status">
-              Last check passed for {amount(checked, "task")}. No job was created. Starting the
-              evaluation will check the current settings again.
-            </div>
-          )}
-          {error && (
-            <div className="callout" role="alert">
-              {error}
-            </div>
-          )}
           <div className="row bench-wrap bench-launch-actions">
+            {checked !== null && !error && (
+              <div className="callout" role="status">
+                Last check passed for {amount(checked, "task")}. No job was created. Starting the
+                evaluation will check the current settings again.
+              </div>
+            )}
+            {error && (
+              <div className="callout" role="alert">
+                {error}
+              </div>
+            )}
             <Link className="btn ghost" href="/bench">
               Cancel
             </Link>
@@ -1598,7 +1845,7 @@ function NewJobForm({
                 className="btn"
                 disabled={submitting || info.loading}
                 onClick={() => {
-                  setError(null);
+                  invalidateCheck();
                   info.reload();
                 }}
               >
@@ -1619,7 +1866,7 @@ function NewJobForm({
               <button
                 type="button"
                 className="btn"
-                disabled={submitting}
+                disabled={submitting && !checking}
                 onClick={() => {
                   changeStage(stage - 1);
                 }}
@@ -1648,7 +1895,7 @@ function NewJobForm({
                   !registered ||
                   readingPlan ||
                   (stage === 0 && (planned ? !samplePlan : !selected.length)) ||
-                  Boolean(taskSelectionError(taskSelection)) ||
+                  tasksBlocked ||
                   (configuringPolicies && policies.loading) ||
                   (stage === 1 && (blocked || !drafts.length || !methodAllowed.length))
                 }
@@ -1827,7 +2074,10 @@ function MethodEditor({
 }) {
   const cli = isCliAgent(d.agent);
   const params = runParameters(d);
-  const defaultModel = profiles?.find((p) => p.name === d.auth && p.harness === d.agent)?.model;
+  const availableProfiles = cli
+    ? profiles?.filter((p) => profileAllowed(p, d.agent, definition))
+    : undefined;
+  const selectedProfile = availableProfiles?.find((p) => p.name === d.auth);
   const policy = policies?.find((p) => p.name === d.policyRef);
   const policyChanged =
     policy && originalPolicy && policyRegistrationChanged(policy, originalPolicy);
@@ -1926,8 +2176,8 @@ function MethodEditor({
                 value={d.model}
                 onChange={(e) => onChange({ model: e.target.value })}
                 placeholder={
-                  defaultModel
-                    ? `${defaultModel} (profile default)`
+                  selectedProfile?.model
+                    ? `${selectedProfile.model} (profile default)`
                     : d.agent === "external"
                       ? "Policy default"
                       : "Agent default"
@@ -1944,22 +2194,19 @@ function MethodEditor({
                 value={d.auth}
                 onChange={(e) => onChange({ auth: e.target.value })}
               >
-                <option value="">Select a profile</option>
-                {d.auth &&
-                  !(profiles ?? []).some(
-                    (p) => p.name === d.auth && profileAllowed(p, d.agent, definition),
-                  ) && (
-                    <option value={d.auth} disabled>
-                      {d.auth} ({profiles ? "unavailable or incompatible" : "not verified"})
-                    </option>
-                  )}
-                {(profiles ?? [])
-                  .filter((p) => profileAllowed(p, d.agent, definition))
-                  .map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name} · {p.kind}
-                    </option>
-                  ))}
+                <option value="">
+                  {availableProfiles?.length === 0 ? "No compatible profiles" : "Select a profile"}
+                </option>
+                {d.auth && !selectedProfile && (
+                  <option value={d.auth} disabled>
+                    {d.auth} ({profiles ? "unavailable or incompatible" : "not verified"})
+                  </option>
+                )}
+                {availableProfiles?.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name} · {p.kind}
+                  </option>
+                ))}
               </select>
             </label>
           )}

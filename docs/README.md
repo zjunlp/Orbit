@@ -1,13 +1,17 @@
 # Orbit documentation map
 
-Start with the [Orbit user guide](https://zjunlp.github.io/Orbit/guide/?lang=en)
-or [中文使用手册](https://zjunlp.github.io/Orbit/guide/). The guide covers installation, benchmark setup,
-agent evaluation, report inspection, resource scheduling and troubleshooting.
-This index also links engineering references and project records.
+Read the [Orbit user guide](https://zjunlp.github.io/Orbit/guide/?lang=en)
+or [中文使用手册](https://zjunlp.github.io/Orbit/guide/).
 
-The [project homepage](index.html) runs directly in a browser. To preview it over HTTP, run
-`python3 -m http.server 8179 --bind 127.0.0.1 --directory docs` from the repository root and open
-[localhost](http://127.0.0.1:8179/). Use [the English view](http://127.0.0.1:8179/?lang=en) or switch languages in the header.
+| Goal | Start here |
+| --- | --- |
+| Install and run the CPU example | [Quickstart](../README.md#quickstart) · [中文快速开始](../README.zh-CN.md#quickstart) · [Troubleshooting](https://zjunlp.github.io/Orbit/guide/?lang=en#faq) |
+| Choose a disk before the first launch | [Check the installed version and paths](https://zjunlp.github.io/Orbit/guide/?lang=en#install-data) · [Storage and backups for this checkout](guides/local-data.md) |
+| Upgrade an existing installation | [Upgrade by installer](https://zjunlp.github.io/Orbit/guide/?lang=en#install-upgrade) · [升级已有安装](https://zjunlp.github.io/Orbit/guide/#install-upgrade) · [Migrate Harbor registrations](guides/benchmark-resources.md#harbor-task-registrations) |
+| Run your own evaluation | [Find a benchmark](catalog.md) · [Prepare resources](guides/benchmark-resources.md) · [Choose an agent](../README.md#agent-integration) |
+| Verify a score | [Inspect the example report](https://zjunlp.github.io/Orbit/?lang=en#report) · [Query evidence](guides/evidence.md) |
+
+## Engineering references
 
 Orbit has two mainlines: **(A) onboard benchmarks and evaluate agents**, Harbor-style, and
 **(B) schedule resources to speed up agent evaluation and large-scale RSI experiments**.
@@ -47,3 +51,9 @@ Every benchmark is described by three things (design §7.7):
 | B. Resources and machines | [Scheduling measurement and replay](guides/scheduling-measurement.md) · [GPU memory sharing](guides/gpu-memory-sharing.md) · [CPU scheduling](guides/cpu-scheduling.md) · [Sampling intervals and history](guides/sampling.md) · [Schedule traces](guides/schedule-trace.md) · [Feedback scheduling](guides/feedback-scheduling.md) · [Checkpoints](guides/checkpoints.md) · [Multi-node](guides/multi-node.md) · [Docker userns-remap](guides/docker-userns-remap.md) |
 | Local storage | [Directories, upgrades and backups](guides/local-data.md) |
 | Distribution & plugins | [Agent plugins](../plugin/README.md) · [pip / uv](../packages/python/README.md) · [Releasing](guides/releasing.md) |
+
+## Preview the website locally
+
+Open the [homepage](index.html) or [manual](guide/index.html) from a checkout. To test navigation
+over HTTP, run `python3 -m http.server 8179 --bind 127.0.0.1 --directory docs` from the repository
+root and open [English](http://127.0.0.1:8179/?lang=en) or [中文](http://127.0.0.1:8179/).

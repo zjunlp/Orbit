@@ -1,6 +1,6 @@
 // Feishu self-built app over the plain OpenAPI (no SDK): tenant token, sending and Card 2.0 layouts.
 // The long connection that receives commands lives in the `feishu` module.
-import type { Ledger, Metrics, Run } from "../contracts/index.ts";
+import type { GroupRun, Ledger, Metrics, Run } from "../contracts/index.ts";
 import { resourceReadings } from "../contracts/metrics.ts";
 
 const API = "https://open.feishu.cn/open-apis";
@@ -119,7 +119,7 @@ export function duration(a: string | null, b: string | null): string {
   return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`;
 }
 
-const label = (r: Run) => r.spec.name ?? r.id;
+const label = (r: GroupRun) => r.spec.name ?? r.id;
 
 const STATE_ICON: Record<Run["state"], string> = {
   queued: "⏳",
@@ -200,7 +200,7 @@ export function runCard(run: Run, metrics: Metrics | null, logTail = ""): Card {
 }
 
 /** A finished group: counts and the runs that did not succeed. */
-export function groupCard(group: string, runs: Run[]): Card {
+export function groupCard(group: string, runs: GroupRun[]): Card {
   const count = (s: Run["state"]) => runs.filter((r) => r.state === s).length;
   const bad = runs.filter((r) => r.state !== "succeeded");
   const cells = [`**${count("succeeded")}**\nsucceeded`, `**${count("failed")}**\nfailed`];

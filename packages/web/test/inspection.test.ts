@@ -4,11 +4,15 @@ import {
   binaryResult,
   evidenceHref,
   filterRows,
+  matrixListHref,
   pageSize,
+  reportSelection,
   reportSummary,
   resultPage,
   reviewHref,
   reviewRows,
+  sampleChoices,
+  samplePageSize,
 } from "../src/pages/bench/inspection.ts";
 import { conversationJob } from "./fixtures/conversation.ts";
 
@@ -192,6 +196,26 @@ test("partial, unsolved and invalid are distinct result filters", () => {
   expect(filterRows(invalid, job, new URLSearchParams("result=invalid"))).toHaveLength(1);
 });
 
+test("only a single positive safe revision pins the review to a report", () => {
+  const select = (search: string) => reportSelection(new URLSearchParams(search));
+  expect(select("")).toEqual({ requested: null, invalid: false, revision: null });
+  for (const valid of ["1", String(Number.MAX_SAFE_INTEGER)]) {
+    expect(select(`report=${valid}`)).toEqual({
+      requested: valid,
+      invalid: false,
+      revision: valid,
+    });
+  }
+  for (const value of ["", "0", "01", "-1", "1e2", "1&report=1", "9007199254740992"]) {
+    expect(select(`report=${value}`)).toMatchObject({ invalid: true, revision: null });
+  }
+});
+
+test("return links never narrow an ambiguous report selection to its first revision", () => {
+  const query = new URLSearchParams("report=1&q=task&report=3&tab=artifacts");
+  expect(reviewHref("demo", query)).toBe("/bench/demo?report=1&report=3&q=task");
+});
+
 test("matrix pagination keeps all method pairs and the back link keeps the review subset", () => {
   const { job, trial, report } = savedTrial();
   const [sample] = reviewRows(job, [trial], report.metric);
@@ -210,4 +234,64 @@ test("matrix pagination keeps all method pairs and the back link keeps the revie
   expect(tab.get("tab")).toBe("f2");
   expect(tab.get("report")).toBe("1");
   expect(tab.has("file")).toBe(false);
+});
+
+test("a dense matrix cell opens every matching trial in a paginated, pinned list", () => {
+  const { job, trial, report } = savedTrial();
+  const task = "alpha#1 + β",
+    method = "left & right";
+  const rows = reviewRows(
+    job,
+    Array.from({ length: 101 }, (_, i) => ({
+      ...trial,
+      task,
+      method: i < 100 ? method : "other",
+      sampleRef: undefined,
+      seed: i + 1,
+      id: String(i),
+    })),
+    report.metric,
+  );
+  const matrix = new URLSearchParams("report=7&q=alpha&view=matrix&page=3&result=all&metric=score");
+  const url = new URL(matrixListHref(job.id, matrix, task, method), "http://localhost");
+  expect(matrix.get("page")).toBe("3");
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    report: "7",
+    q: "alpha",
+    view: "list",
+    result: "all",
+    metric: "score",
+    task,
+    method,
+  });
+  const matches = filterRows(rows, job, url.searchParams);
+  expect(matches).toHaveLength(100);
+  expect(resultPage(matches, url.searchParams).pages).toBe(2);
+  url.searchParams.set("page", "2");
+  expect(resultPage(matches, url.searchParams).rows.at(-1)?.id).toBe("99");
+});
+
+test("large sample choices preserve selected identities outside the visible search and page", () => {
+  const items = Array.from({ length: 100_000 }, (_, i) => ({
+    sampleId: `sha256:${String(i).padStart(64, "0")}`,
+    taskId: `Task-${i}`,
+    initialStateId: String(i),
+    initialStateDigest: `sha256:${"a".repeat(64)}`,
+    environmentSeed: 0,
+    policySeed: 0 as const,
+    benchmarkProfile: "fixture",
+    repetition: 0,
+  }));
+  const last = items.at(-1);
+  if (!last) throw new Error("Missing last sample");
+  const first = sampleChoices(items, last.sampleId, "", 0);
+  expect(first.choices).toHaveLength(samplePageSize + 1);
+  expect(first.choices[0]).toBe(last);
+  const end = sampleChoices(items, last.sampleId, "", first.pages);
+  expect(end.choices).toHaveLength(samplePageSize);
+  expect(end.choices.at(-1)).toBe(last);
+  expect(sampleChoices(items, "", "TASK-99999", 0).choices).toEqual([last]);
+  const missing = sampleChoices(items, last.sampleId, "unknown", 7);
+  expect(missing.count).toBe(0);
+  expect(missing.choices).toEqual([last]);
 });

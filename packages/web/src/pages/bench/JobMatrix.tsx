@@ -1,9 +1,11 @@
 import { fmtCi, type MetricDef } from "@zjunlp/orbit/metrics";
 import { useMemo } from "react";
 import { ciTitle, ScoreCell } from "../../components/BenchMetrics.tsx";
+import { Link } from "../../components/ui.tsx";
 import type { BenchJob, MethodSummary } from "../../lib/api.ts";
-
-import type { ReviewRow } from "./inspection.ts";
+import { onLinkClick, useLocation } from "../../lib/router.ts";
+import { useHorizontalScroll } from "../../lib/scroll.ts";
+import { matrixListHref, type ReviewRow, reviewHref } from "./inspection.ts";
 import { TrialCell } from "./TrialCell.tsx";
 
 /** Solve resources a task ran with when the benchmark has a resources file. */
@@ -21,13 +23,17 @@ export function JobMatrix({
   summary,
   metric,
   href,
+  onViewAll,
 }: {
   job: BenchJob;
   trials: ReviewRow[];
   summary: MethodSummary[];
   metric: MetricDef;
   href: (row: ReviewRow) => string;
+  onViewAll: () => void;
 }) {
+  const { query } = useLocation();
+  const scroll = useHorizontalScroll<HTMLDivElement>(reviewHref(job.id, query));
   const methods = summary.map((s) => s.method);
   const tasks = useMemo(() => [...new Set(trials.map((t) => t.task))], [trials]);
   const cells = useMemo(() => {
@@ -40,17 +46,20 @@ export function JobMatrix({
     }
     return m;
   }, [trials]);
+  // Limit repeated scores without splitting a task and its configurations across matrix pages.
+  const preview = Math.max(1, Math.min(6, Math.floor(500 / cells.size)));
+  const truncated = [...cells.values()].some((samples) => samples.length > preview);
   return (
     <section className="card">
       <div className="card-h">
         {metric.label}{" "}
         <span className="sub">
-          per trial{metric.description ? ` · ${metric.description}` : ""} · click a cell for the
-          trial
+          per trial{metric.description ? ` · ${metric.description}` : ""}
+          {truncated ? ` · Showing the first ${preview} per cell` : " · click a cell for the trial"}
         </span>
         <div className="spacer" />
       </div>
-      <div style={{ overflowX: "auto" }}>
+      <div {...scroll} style={{ overflowX: "auto" }}>
         <table className="table matrix">
           <thead>
             <tr>
@@ -66,24 +75,40 @@ export function JobMatrix({
                 <td className="mono" title={resourceTitle(job.resources?.[task])}>
                   {task}
                 </td>
-                {methods.map((m) => (
-                  <td key={m}>
-                    <div
-                      className="row"
-                      style={{ gap: 4, justifyContent: "center", flexWrap: "wrap" }}
-                    >
-                      {(cells.get(`${task}\u0000${m}`) ?? []).map((t) => (
-                        <TrialCell
-                          key={t.id}
-                          row={t}
-                          href={href(t)}
-                          showSeed={!!t.sampleRef || (job.spec.seeds ?? 1) > 1}
-                          metric={metric}
-                        />
-                      ))}
-                    </div>
-                  </td>
-                ))}
+                {methods.map((m) => {
+                  const samples = cells.get(`${task}\u0000${m}`) ?? [];
+                  return (
+                    <td key={m}>
+                      <div
+                        className="row"
+                        style={{ gap: 4, justifyContent: "center", flexWrap: "wrap" }}
+                      >
+                        {samples.slice(0, preview).map((t) => (
+                          <TrialCell
+                            key={t.id}
+                            row={t}
+                            href={href(t)}
+                            showSeed={!!t.sampleRef || (job.spec.seeds ?? 1) > 1}
+                            metric={metric}
+                          />
+                        ))}
+                        {samples.length > preview && (
+                          <Link
+                            className="link"
+                            href={matrixListHref(job.id, query, task, m)}
+                            aria-label={`View all ${samples.length} trials for ${task} · ${m}`}
+                            onClick={(event) => {
+                              onLinkClick(event);
+                              if (event.defaultPrevented) onViewAll();
+                            }}
+                          >
+                            View all {samples.length}
+                          </Link>
+                        )}
+                      </div>
+                    </td>
+                  );
+                })}
               </tr>
             ))}
             <tr className="mean">

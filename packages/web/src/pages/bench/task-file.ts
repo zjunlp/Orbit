@@ -1,4 +1,5 @@
 import type { BenchSplitManifest, TaskFileInput, TaskPartition } from "@zjunlp/orbit/contracts";
+import { hasAsciiControl } from "@zjunlp/orbit/naming";
 
 export const TASK_FILE_LIMIT = 8 * 1024 * 1024;
 export const PARTITIONS: TaskPartition[] = ["evolve", "gate", "final"];
@@ -24,13 +25,7 @@ export function taskFileTasks(content: string): string[] {
     .filter(Boolean);
   if (!tasks.length) throw new Error("The task file is empty.");
   if (tasks.length > 100_000) throw new Error("The task file has more than 100,000 task IDs.");
-  if (
-    tasks.some(
-      (id) =>
-        id.length > 4096 ||
-        Array.from(id).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127),
-    )
-  )
+  if (tasks.some((id) => id.length > 4096 || hasAsciiControl(id)))
     throw new Error("Each task ID must fit on one line without control characters.");
   if (new Set(tasks).size !== tasks.length)
     throw new Error("The task file contains duplicate task IDs.");
@@ -41,7 +36,7 @@ export async function taskFileInput(
   bytes: Uint8Array,
   manifestText?: string,
   partition?: TaskPartition,
-): Promise<TaskFileInput> {
+): Promise<{ input: TaskFileInput; tasks: string[] }> {
   if (bytes.byteLength > TASK_FILE_LIMIT) throw new Error("The task file exceeds 8 MiB.");
   let content: string;
   try {
@@ -58,7 +53,8 @@ export async function taskFileInput(
     new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))),
     (b) => b.toString(16).padStart(2, "0"),
   ).join("");
-  if (!manifestText) return { content, sha256 };
+  const input: TaskFileInput = { content, sha256 };
+  if (manifestText === undefined) return { input, tasks };
   let value: unknown;
   try {
     value = JSON.parse(manifestText);
@@ -81,7 +77,8 @@ export async function taskFileInput(
   if (manifest.files[selected].count !== tasks.length)
     throw new Error("The task count does not match the frozen partition.");
   // The daemon checks the complete schema, population, benchmark and split algorithm on submission.
-  return { content, sha256, frozen: { partition: selected, manifest } };
+  input.frozen = { partition: selected, manifest };
+  return { input, tasks };
 }
 
 export function taskSelectionError(selection: TaskFileSelection): string | undefined {

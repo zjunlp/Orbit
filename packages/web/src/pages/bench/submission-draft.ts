@@ -142,7 +142,7 @@ export function restoreSubmission(
       typeof value.createdAt !== "string" ||
       !Number.isFinite(Date.parse(value.createdAt)) ||
       typeof value.returnHref !== "string" ||
-      !/^\/(?:bench\/new|benchmarks)(?:\?|$)/.test(value.returnHref) ||
+      !/^\/(?:bench\/new|benchmarks)(?:[?#]|$)/.test(value.returnHref) ||
       (value.jobId !== undefined && !jobPattern.test(value.jobId))
     )
       return;

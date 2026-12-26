@@ -636,6 +636,55 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "relative path"):
             harnessgrad.create_provider({**options, "bundle_from": "../outside"})
 
+    def test_bundle_preflight_failures_clean_only_the_failed_snapshot(self):
+        opts = {**self.provider.options, "harness": {"name": "h0", "agent": "custom"},
+                "bundle_from": "instructions"}
+        provider = harnessgrad.create_provider(opts)
+        provider.catalog(self.context["dataset"])
+        directory = self.source / "instructions" / "nested"
+        directory.mkdir(parents=True)
+        file = directory / "AGENTS.md"
+        file.write_text("fixture")
+        args = (self.candidate, ["one"], 1, self.context)
+        with patch.object(provider.client, "check", side_effect=EvaluationError("offline")):
+            for _ in range(2):
+                with self.assertRaisesRegex(EvaluationError, "offline"):
+                    provider.evaluate(*args)
+                self.assertEqual(list(provider.client.work_root.iterdir()), [])
+        provider.evaluate(*args)
+        frozen = Path(provider.client.body["methods"][0]["bundle"])
+        other = {**self.context, "artifacts_dir": str(self.root / "other-round")}
+        changed = {"revisions": {"h0": {"identity": {"exact": True, "digest": "changed"}}}}
+        with patch.object(provider.client, "check", return_value=changed):
+            with self.assertRaisesRegex(ValueError, "Harness changed"):
+                provider.evaluate(self.candidate, ["one"], 1, other)
+        self.assertEqual(list(provider.client.work_root.glob("harness-*")), [frozen.parent])
+        self.assertEqual((frozen / "nested/AGENTS.md").read_text(), "fixture")
+        self.assertEqual(file.read_text(), "fixture")
+        provider.evaluate(*args)
+        self.assertEqual((provider.client.submissions, provider.client.resumes), (1, 1))
+
+    def test_bundle_cleanup_leaves_replaced_files_alone(self):
+        opts = {**self.provider.options, "harness": {"name": "h0", "agent": "custom"},
+                "bundle_from": "instructions"}
+        provider = harnessgrad.create_provider(opts)
+        provider.catalog(self.context["dataset"])
+        directory = self.source / "instructions"
+        directory.mkdir()
+        (directory / "AGENTS.md").write_text("fixture")
+
+        def exchange(body):
+            path = Path(body["methods"][0]["bundle"]) / "AGENTS.md"
+            path.unlink()
+            path.write_text("changed")
+            raise EvaluationError("offline")
+
+        with patch.object(provider.client, "check", side_effect=exchange):
+            with self.assertRaisesRegex(EvaluationError, "offline"):
+                provider.evaluate(self.candidate, ["one"], 1, self.context)
+        frozen, = provider.client.work_root.glob("harness-*")
+        self.assertEqual((frozen / "bundle/AGENTS.md").read_text(), "changed")
+
     def test_candidate_protocol_is_required(self):
         original = self.provider.client.catalog('fixture')
         original['capabilities'] = {}
@@ -656,6 +705,57 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'dependencies are not prepared'):
             self.provider.evaluate(self.candidate, ['one'], 1, self.context)
         self.assertIsNone(self.provider.client.body)
+
+    def test_source_preparation_rollback_and_retry(self):
+        artifacts = Path(self.context['artifacts_dir'])
+        args = (self.candidate, ['one'], 1, self.context)
+        for _ in range(3):
+            with self.assertRaisesRegex(ValueError, 'unknown or unsupported'):
+                self.provider.evaluate(self.candidate, ['missing'], 1, self.context)
+        # The input fits, but adding both reserved files takes it over the limit.
+        with patch('orbit_evals.protocol.MAX_SOURCE_FILES', 3):
+            with self.assertRaisesRegex(ValueError, 'file limit'):
+                self.provider.evaluate(*args)
+        write = os.write
+        with patch('orbit_rsi._binding.os.write', side_effect=lambda fd, data: write(fd, data[:1])):
+            with self.assertRaisesRegex(OSError, 'short write'):
+                self.provider.evaluate(*args)
+        self.assertFalse(list(artifacts.iterdir()))
+        self.assertEqual(self.provider.client.submissions, 0)
+        self.provider.evaluate(*args)
+        source, = artifacts.glob('orbit-source-*')
+        self.assertEqual((source / 'candidate/agent.py').read_bytes(), (self.source / 'agent.py').read_bytes())
+
+    def test_failed_source_preparation_keeps_replaced_files(self):
+        def reject(path):
+            if Path(path) == self.source:
+                return source_digest(path)
+            target = Path(path) / '_orbit_harnessgrad_config.json'
+            target.rename(target.with_suffix('.old'))
+            target.write_text('replacement')
+            raise ValueError('fixture rejection')
+
+        with patch.object(harnessgrad, 'source_digest', side_effect=reject):
+            with self.assertRaisesRegex(ValueError, 'fixture rejection'):
+                self.provider.evaluate(self.candidate, ['one'], 1, self.context)
+        source, = Path(self.context['artifacts_dir']).glob('orbit-source-*')
+        self.assertEqual((source / 'candidate/_orbit_harnessgrad_config.json').read_text(), 'replacement')
+
+    def test_uncertain_submission_keeps_source_for_recovery(self):
+        args = (self.candidate, ['one'], 1, self.context)
+        client = self.provider.client
+        submit = client.evaluate
+        def uncertain(*args, **kwargs):
+            submit(*args, **kwargs)
+            raise EvaluationError('submission uncertain')
+
+        with patch.object(client, 'evaluate', side_effect=uncertain):
+            with self.assertRaisesRegex(EvaluationError, 'submission uncertain'):
+                self.provider.evaluate(*args)
+        frozen = client.body['methods'][0]['candidate']
+        self.assertEqual(source_digest(frozen['source']), frozen['digest'])
+        self.provider.evaluate(*args)
+        self.assertEqual((client.submissions, client.resumes), (1, 1))
 
     def test_effective_agent_settings_cannot_be_silently_overridden(self):
         self.provider.options['env'] = {'HG_AGENT_MODEL': 'different-model'}
@@ -682,12 +782,13 @@ class ProviderTests(unittest.TestCase):
         self.candidate['configuration']['env']['HG_AGENT_API_KEY'] = 'synthetic-literal-secret'
         with self.assertRaisesRegex(ValueError, 'credential references'):
             self.provider.evaluate(self.candidate, ['one'], 1, self.context)
-        self.assertFalse(list(Path(self.context['artifacts_dir']).rglob('_orbit_harnessgrad_config.json')))
+        self.assertFalse(list(Path(self.context['artifacts_dir']).iterdir()))
 
     def test_candidate_cannot_supply_the_reserved_configuration(self):
         (self.source / '_orbit_harnessgrad_config.json').write_text('{}')
         with self.assertRaisesRegex(ValueError, 'reserved Orbit shim filename'):
             self.provider.evaluate(self.candidate, ['one'], 1, self.context)
+        self.assertFalse(list(Path(self.context['artifacts_dir']).iterdir()))
 
     def _configured_shim(self, assertion, worker_environment):
         (self.source / 'agent.py').write_text('import os\n' + assertion + '\n')

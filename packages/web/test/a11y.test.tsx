@@ -1,12 +1,14 @@
 import type { Run } from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { utcOffset } from "../src/lib/format.ts";
-import { useAsync } from "../src/lib/use.ts";
 import { EventsTab } from "../src/pages/run/Events.tsx";
 import { LogsTab } from "../src/pages/run/Logs.tsx";
 
-vi.mock("../src/lib/use.ts", () => ({ useAsync: vi.fn(), usePageVisible: () => true }));
+vi.mock("../src/lib/use.ts", async (original) => ({
+  ...(await original<typeof import("../src/lib/use.ts")>()),
+  usePageVisible: () => true,
+}));
 vi.mock("../src/lib/router.ts", () => ({
   useLocation: () => ({ hash: "", query: new URLSearchParams() }),
   safeDecode: (s: string) => s,
@@ -24,10 +26,8 @@ vi.mock("../src/lib/api.ts", async (importOriginal) => {
     },
   };
 });
-beforeEach(() => vi.mocked(useAsync).mockReturnValue(loaded([])));
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.mocked(useAsync).mockReset();
 });
 
 const run = {
@@ -37,9 +37,28 @@ const run = {
   createdAt: "2026-11-16T00:00:00Z",
 } as unknown as Run;
 
-const event = (seq: number, at: string) => ({ seq, at, kind: "state", message: "queued" });
-// The hook returns a reload callback as well; the static markup tests never call it.
-const loaded = (data: unknown) => ({ data, loading: false, error: null, reload: vi.fn() });
+function eventTable() {
+  const events = [0, 1].map((i) => ({
+    runId: run.id,
+    seq: i + 1,
+    at: `2026-11-16T12:00:0${i}Z`,
+    kind: "state",
+    message: "queued",
+  }));
+  const data = {
+    events,
+    total: events.length,
+    samples: 0,
+    steps: events,
+    stepCount: events.length,
+    through: 2,
+    paged: true,
+    receivedAt: "2026-11-16T12:01:00Z",
+  };
+  return renderToStaticMarkup(
+    <EventsTab run={run} read={{ data, loading: false, error: null, reload: vi.fn() }} />,
+  );
+}
 
 it("exposes the state of each log toolbar toggle to assistive tech", () => {
   vi.stubGlobal("localStorage", { getItem: () => null });
@@ -69,10 +88,7 @@ it("labels a local event time with its UTC offset", () => {
 
 it("shows the time zone once in the event header instead of every row", () => {
   const offset = vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-480);
-  vi.mocked(useAsync).mockReturnValue(
-    loaded([event(1, "2026-11-16T12:00:00Z"), event(2, "2026-11-16T12:00:01Z")]),
-  );
-  const html = renderToStaticMarkup(<EventsTab run={run} />);
+  const html = eventTable();
   // One label in the header keeps the column narrow enough for a 480px window.
   expect(html.match(/UTC\+8/g)?.length).toBe(1);
   expect(html).toContain("Time<span");
@@ -88,10 +104,7 @@ it("falls back to a per-row label when the event times span two zones", () => {
   ) {
     return this.getUTCSeconds() === 0 ? 0 : -480;
   });
-  vi.mocked(useAsync).mockReturnValue(
-    loaded([event(1, "2026-11-16T12:00:00Z"), event(2, "2026-11-16T12:00:01Z")]),
-  );
-  const html = renderToStaticMarkup(<EventsTab run={run} />);
+  const html = eventTable();
   expect(html).toContain("UTC+0");
   expect(html).toContain("UTC+8");
   offset.mockRestore();

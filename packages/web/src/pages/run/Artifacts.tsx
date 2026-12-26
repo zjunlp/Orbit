@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { memo, useContext, useMemo, useState } from "react";
 import {
   IconDownload,
   IconExternal,
@@ -11,12 +11,29 @@ import { type Artifacts, fileUrl, type Run } from "../../lib/api.ts";
 import { parseDelimited } from "../../lib/csv.ts";
 import { ago, bytes, isActive } from "../../lib/format.ts";
 import { safeDecode, setHash, useLocation } from "../../lib/router.ts";
+import { readRunFile } from "../../lib/run-file.ts";
+import { useAsync } from "../../lib/use.ts";
 import { RunReportQuery } from "./ReportLink.tsx";
 import "./artifacts.css";
 
 const IMG = /\.(png|jpe?g|gif|svg|webp)$/i;
 const TEXT = /\.(txt|log|json|jsonl|csv|tsv|md|py|sh|ya?ml|toml|cfg|ini|out|err|html|xml)$/i;
 const MAX_PREVIEW = 2 * 1024 * 1024;
+
+// A capped ancestor listing may not contain any entries from the linked file's directory.
+function linkedDirectory(path: string): string | null {
+  const parts = path.split("/");
+  if (
+    parts.length < 2 ||
+    path.includes("\\") ||
+    path.includes("\0") ||
+    /^[a-z]:/i.test(path) ||
+    parts.some((part) => !part || part === "." || part === "..")
+  )
+    return null;
+  const directory = parts.slice(0, -1).join("/");
+  return directory.length <= 4096 ? directory : null;
+}
 
 export function artifactDirectoryHref(
   runId: string,
@@ -31,7 +48,7 @@ export function artifactDirectoryHref(
   return `/runs/${encodeURIComponent(runId)}?${next}${hash ? `#${hash}` : ""}`;
 }
 
-export function ArtifactsTab({
+export const ArtifactsTab = memo(function ArtifactsTab({
   run,
   artifacts,
   error,
@@ -55,6 +72,7 @@ export function ArtifactsTab({
     files.find((f) => IMG.test(f.path) || /result|summary|metrics/i.test(f.path))?.path ||
     files[0]?.path;
   const file = sel ? byPath.get(sel) : undefined;
+  const target = !file && sel && loc.hash && artifacts?.truncated ? linkedDirectory(sel) : null;
 
   const tree = useMemo(() => {
     const rows: { path: string; depth: number; dir: boolean; name: string }[] = [];
@@ -122,8 +140,13 @@ export function ArtifactsTab({
       )}
       {artifacts?.truncated && (
         <p className="artifact-notice">
-          This listing reached a file or traversal limit. Open a narrower directory to see its
-          outputs; a file missing here may still exist.
+          This listing reached a file or traversal limit, so a file missing here may still exist.
+          Open a narrower directory to see its outputs.
+          {target && target !== scope && (
+            <Link href={artifactDirectoryHref(run.id, directoryQuery, target, loc.hash)}>
+              Open containing directory
+            </Link>
+          )}
         </p>
       )}
       {!artifacts ? (
@@ -212,11 +235,20 @@ export function ArtifactsTab({
                   >
                     <IconExternal size={13} /> Open
                   </a>
-                  <a className="btn sm" href={fileUrl(run.id, file.path, true)}>
+                  <a
+                    className="btn sm"
+                    href={fileUrl(run.id, file.path, true)}
+                    download={file.path.split(/[\\/]/).at(-1)}
+                  >
                     <IconDownload size={13} /> Download
                   </a>
                 </div>
-                <Preview runId={run.id} path={file.path} size={file.bytes} mtime={file.mtime} />
+                <Preview
+                  key={JSON.stringify([run.id, file.path, file.bytes, file.mtime])}
+                  runId={run.id}
+                  path={file.path}
+                  size={file.bytes}
+                />
               </>
             ) : (
               <Empty title={loc.hash ? "File not in this listing" : "Select a file"}>
@@ -233,56 +265,56 @@ export function ArtifactsTab({
       )}
     </section>
   );
-}
+});
 
-function Preview({
+const Preview = memo(function Preview({
   runId,
   path,
   size,
-  mtime,
 }: {
   runId: string;
   path: string;
   size: number;
-  mtime: string;
 }) {
-  const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  if (IMG.test(path)) {
+    return failed ? (
+      <PreviewError message="Could not load the image." retry={() => setFailed(false)} />
+    ) : (
+      <img src={fileUrl(runId, path)} alt={path} onError={() => setFailed(true)} />
+    );
+  }
   const isText = TEXT.test(path) || !/\.[a-z0-9]+$/i.test(path);
-  // A new file starts from a blank preview; a polled change to the same file refreshes in place.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the file changes
-  useEffect(() => {
-    setText(null);
-    setError(null);
-  }, [runId, path]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: size and mtime mark new content
-  useEffect(() => {
-    if (!isText || size > MAX_PREVIEW || IMG.test(path)) return;
-    let live = true;
-    fetch(fileUrl(runId, path))
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-        return r.text();
-      })
-      .then(
-        (t) => {
-          if (!live) return;
-          setText(t);
-          setError(null);
-        },
-        (e: Error) => live && setError(e.message),
-      );
-    return () => {
-      live = false;
-    };
-  }, [runId, path, size, mtime, isText]);
-
-  if (IMG.test(path)) return <img src={fileUrl(runId, path)} alt={path} />;
   if (!isText) return <Empty title="No preview for this file type">Use Open or Download.</Empty>;
   if (size > MAX_PREVIEW)
     return <Empty title="File too large to preview">{bytes(size)} — use Download.</Empty>;
-  if (text === null)
-    return error ? <Empty title="Could not load the file">{error}</Empty> : <Loading />;
+  return <TextPreview runId={runId} path={path} />;
+});
+
+function PreviewError({ message, retry }: { message: string; retry: () => void }) {
+  return (
+    <Empty title="Could not load the file">
+      <p role="alert">{message}</p>
+      <button type="button" className="btn sm" onClick={retry}>
+        Retry preview
+      </button>
+    </Empty>
+  );
+}
+
+function TextPreview({ runId, path }: { runId: string; path: string }) {
+  const {
+    data: text,
+    error,
+    reload,
+    loading,
+  } = useAsync(
+    (signal) => readRunFile(runId, path, "the file", MAX_PREVIEW, signal),
+    [runId, path],
+  );
+  if (loading) return <Loading />;
+  if (error || text === undefined)
+    return <PreviewError message={error || "Preview unavailable."} retry={reload} />;
   if (/\.json$/i.test(path)) {
     try {
       return <pre>{JSON.stringify(JSON.parse(text), null, 2)}</pre>;
@@ -297,12 +329,25 @@ function Preview({
 
 export function Csv({ text, sep }: { text: string; sep: string }) {
   const [head = [], ...body] = parseDelimited(text, sep);
+  // A very wide header can turn a few kilobytes of short rows into millions of padded cells.
+  const cells = body.reduce((count, row) => count + Math.max(head.length, row.length), head.length);
+  if (cells > 25_000) {
+    return (
+      <div>
+        <p className="artifact-notice">Large table. Showing the file as plain text.</p>
+        <pre>{text}</pre>
+      </div>
+    );
+  }
   // Ragged rows are common in generated reports; padding keeps the columns under their headers.
   const rows = body.map((r) =>
     r.length < head.length ? [...r, ...head.slice(r.length).fill("")] : r,
   );
   return (
     <div style={{ overflow: "auto" }}>
+      {body.length === 1000 && (
+        <p className="artifact-notice">Table preview is limited to the first 1,000 rows.</p>
+      )}
       <table className="table compact csv">
         <thead>
           <tr>

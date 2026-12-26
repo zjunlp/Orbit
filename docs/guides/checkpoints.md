@@ -30,6 +30,13 @@ the original run records. Large outputs still need disk space; checkpoints are n
 expired. Deleting the original run or its bench job commits the record deletion before removing
 its checkpoint and files. Check `leftovers` for any remaining directories or image tags.
 
+Leave the Run's `checkpoint/` path and the Docker tag `orbit-checkpoint/<run>:saved` free.
+Orbit reports a failed capture if either is already in use. If a tag points to another
+image at deletion time, Orbit keeps it and reports it in `leftovers`. Verify the image ID
+before removing any leftover manually. If a disk or directory changed during capture,
+restore the original storage before trying to resume a saved checkpoint. A normal daemon stop
+waits for an in-progress capture to finish. A forced shutdown may leave incomplete files.
+
 On failure Orbit stops the container, saves its writable layer and the `/orbit` files (including
 outputs and the native Agent home), and saves a project workspace when present. It removes copied
 credential files and clears injected secret variables from the checkpoint image configuration.

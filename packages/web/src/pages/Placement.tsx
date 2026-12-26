@@ -11,13 +11,17 @@ import {
 } from "react";
 import { api, type Ledger, type Run } from "../lib/api.ts";
 import { overlayOpen, useHotkeys } from "../lib/hotkeys.ts";
-import { reloadRuns, upsertRun } from "../lib/runs-store.ts";
+import { loadRun, reloadRuns, upsertRun } from "../lib/runs-store.ts";
 import { useAsync } from "../lib/use.ts";
 
 const dragType = "application/x-orbit-queued-run";
 
 function assignable(run: Run) {
   return run.state === "queued" && !run.remote && !run.origin && !run.lease && !run.stopRequested;
+}
+
+function samePlacement(a: Run, b: Run) {
+  return JSON.stringify(a.placement) === JSON.stringify(b.placement);
 }
 
 function targetLabel(target: RunPlacement, ledger: Ledger) {
@@ -172,7 +176,7 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
   const [notice, setNotice] = useState("");
   const run = selected ? byId.get(selected.id) : undefined;
   const queued = run && assignable(run) && ledger.queued.some((row) => row.runId === run.id);
-  const changed = selected && JSON.stringify(selected.placement) !== JSON.stringify(run?.placement);
+  const changed = selected && run && !samePlacement(selected, run);
   const count = run?.spec.resources.gpus ?? 0;
   const ids = target?.mode === "target" ? target.gpuIds : undefined;
   const node = target?.mode === "target" ? target.node : undefined;
@@ -276,9 +280,27 @@ function usePlacement(ledger: Ledger, byId: Map<string, Run>, reload: () => void
     setError("");
     try {
       const updated = await api.place(run.id, target);
-      upsertRun(updated, run);
+      let current = upsertRun(updated, run);
+      // A reconnect can replace the selected row while a placement is being saved.
+      if (current && assignable(current) && !samePlacement(current, updated)) {
+        try {
+          current = await loadRun(run.id, AbortSignal.timeout(15_000));
+        } catch (e) {
+          select(null);
+          setNotice(
+            `${run.id} · Assignment accepted. Could not verify the current assignment: ${(e as Error).message}`,
+          );
+          return;
+        }
+      }
       select(null);
-      setNotice(`${run.id} · ${targetLabel(target, ledger)}`);
+      const status =
+        !current || !assignable(current)
+          ? "This run has left the queue."
+          : samePlacement(current, updated)
+            ? targetLabel(target, ledger)
+            : `Assignment changed. Now ${targetLabel(current.placement ?? { mode: "auto" }, ledger)}`;
+      setNotice(`${run.id} · ${status}`);
     } catch (e) {
       setError((e as Error).message);
       void reloadRuns();

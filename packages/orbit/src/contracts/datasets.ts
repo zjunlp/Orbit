@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BenchIdentity } from "./benchmark.ts";
-import { EnvName, ProfileName } from "./common.ts";
+import { DownloadProxy, EnvName, ProfileName } from "./common.ts";
 import { PreparationResource } from "./preparation.ts";
 import { Run } from "./runs.ts";
 
@@ -96,16 +96,10 @@ export const DatasetPullInput = z.strictObject({
   directory: AbsolutePath.optional(),
   /** Local dataset name to register (default: the catalog ID). */
   name: ProfileName.optional(),
-  proxy: z
-    .url()
-    .refine((value) => {
-      const url = new URL(value);
-      return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
-    }, "use an HTTP proxy without embedded credentials")
-    .optional(),
+  proxy: DownloadProxy.optional(),
   /** Hugging Face endpoint or mirror (default: the daemon's HF_ENDPOINT, else huggingface.co). */
   hfEndpoint: z
-    .url()
+    .url({ abort: true })
     .refine((value) => {
       const url = new URL(value);
       const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);

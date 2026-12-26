@@ -8,7 +8,6 @@ import {
   restoreTaskFileDraft,
   TASK_FILE_LIMIT,
   taskFileInput,
-  taskFileTasks,
   taskSelectionError,
 } from "../src/pages/bench/task-file.ts";
 
@@ -37,16 +36,16 @@ const manifest = (content: string): BenchSplitManifest => ({
 
 it("hashes exact imported UTF-8 bytes while parsing BOM, CRLF and whitespace only for selection", async () => {
   const content = "\uFEFF  click  \r\n\r\n";
-  const input = await taskFileInput(bytes(content));
+  const { input, tasks } = await taskFileInput(bytes(content));
   expect(input).toEqual({ content, sha256: sha(content) });
-  expect(taskFileTasks(input.content)).toEqual(["click"]);
+  expect(tasks).toEqual(["click"]);
   expect(input.sha256).not.toBe(sha("click\n"));
 });
 
 it("preserves imported frozen provenance and refuses hash or count mismatches", async () => {
   const content = "click\n";
   const frozen = manifest(content);
-  const input = await taskFileInput(bytes(content), JSON.stringify(frozen));
+  const { input } = await taskFileInput(bytes(content), JSON.stringify(frozen));
   expect(input.frozen).toEqual({ partition: "gate", manifest: frozen });
   await expect(taskFileInput(bytes("click\r\n"), JSON.stringify(frozen))).rejects.toThrow(
     /SHA-256/,
@@ -56,6 +55,7 @@ it("preserves imported frozen provenance and refuses hash or count mismatches", 
   );
   frozen.files.gate.count = 2;
   await expect(taskFileInput(bytes(content), JSON.stringify(frozen))).rejects.toThrow(/task count/);
+  await expect(taskFileInput(bytes(content), "")).rejects.toThrow(/valid JSON/);
   await expect(taskFileInput(bytes(content), "{}")).rejects.toThrow(/version 1/);
 });
 
@@ -70,7 +70,7 @@ it("rejects invalid UTF-8, oversized files, duplicate task IDs and empty selecti
 });
 
 it("explains frozen partition purpose and distinguishes a plain imported task file", async () => {
-  const input = await taskFileInput(bytes("click\n"), JSON.stringify(manifest("click\n")));
+  const { input } = await taskFileInput(bytes("click\n"), JSON.stringify(manifest("click\n")));
   const html = renderToStaticMarkup(<TaskFileSummary selection={{ required: true, input }} />);
   expect(html).toContain("Frozen gate partition");
   expect(html).toContain("Held-out tasks");
@@ -95,7 +95,7 @@ it("restores exact frozen drafts and requires reimport when storage cannot hold 
       saved.delete(key);
     },
   };
-  const input = await taskFileInput(bytes("\uFEFFclick\r\n"));
+  const { input } = await taskFileInput(bytes("\uFEFFclick\r\n"));
   const draft = { benchmark: "fixture", selection: { required: true, input } };
   const fallback = { benchmark: "", selection: { required: false } };
   expect(persistTaskFileDraft("draft", draft, storage)).toBe(true);

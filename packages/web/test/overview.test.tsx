@@ -1,16 +1,50 @@
+import { BenchJobSummaryList } from "@zjunlp/orbit/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
+import { api } from "../src/lib/api.ts";
 import { matchesTaxonomy, readTaxonomyFilters } from "../src/lib/taxonomy.ts";
 import { useAsync } from "../src/lib/use.ts";
 import {
   Overview,
   OverviewTaxonomy,
   overviewDimensions,
+  overviewJobs,
   taxonomyOverviewHref,
 } from "../src/pages/Overview.tsx";
+import { conversationJob } from "./fixtures/conversation.ts";
+
+it("checks only remaining activity slots for running and verifying jobs beyond recent history", async () => {
+  const job = { ...conversationJob().job, summary: [] };
+  const recent = Array.from({ length: 4 }, (_, i) => ({
+    ...job,
+    id: `running-${i}`,
+    state: "running" as const,
+  }));
+  const before = { id: "recent", createdAt: job.createdAt };
+  const fetch = vi
+    .spyOn(api, "benchJobSummaries")
+    .mockResolvedValueOnce({ jobs: recent, next: before })
+    .mockResolvedValueOnce({ jobs: [{ ...job, id: "old-running", state: "running" }], next: null })
+    .mockResolvedValueOnce({ jobs: [], next: null });
+  try {
+    const list = await overviewJobs(new AbortController().signal);
+    expect(list.at(-1)?.id).toBe("old-running");
+    expect(fetch.mock.calls.map(([filter]) => filter)).toEqual([
+      {},
+      { state: "running", before, limit: 1 },
+      { state: "verifying", before, limit: 1 },
+    ]);
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 vi.mock("../src/lib/use.ts", () => ({ useAsync: vi.fn(), usePageVisible: () => true }));
-vi.mock("../src/lib/runs-store.ts", () => ({ useRuns: () => [] }));
+vi.mock("../src/lib/runs-store.ts", () => ({
+  useRuns: () => [],
+  useRunsState: () => ({ loaded: true, connected: true, refreshing: false, error: null }),
+  reloadRuns: vi.fn(),
+}));
 vi.mock("../src/lib/router.ts", () => ({
   useLocation: () => ({ query: new URLSearchParams(), path: "/" }),
   setQuery: vi.fn(),
@@ -25,20 +59,40 @@ const loaded = (data: unknown, error: string | null = null) => ({
 });
 beforeEach(() => vi.mocked(useAsync).mockReset());
 const emptyCatalog = { entries: [], supported: [] };
-function render(catalog = loaded(emptyCatalog), methods = loaded([])) {
+function render(catalog = loaded(emptyCatalog), methods = loaded([]), jobs = loaded([])) {
   vi.mocked(useAsync)
     .mockReturnValueOnce(catalog)
     .mockReturnValueOnce(loaded({ agents: [], external: [] }))
     .mockReturnValueOnce(methods)
-    .mockReturnValueOnce(loaded([]));
+    .mockReturnValueOnce(jobs);
   return renderToStaticMarkup(<Overview />);
 }
-it("shows an actionable error when the first overview request fails", () => {
+it("uses summary method types and excludes calibrations from evaluation progress and review", () => {
+  const { job } = conversationJob();
+  const summary = [
+    { method: "test", trials: 1, invalid: 1, unknown: 0, valid: 0, pending: 0, metrics: {} },
+  ];
+  const spec = { ...job.spec, methods: [{ name: "test", agent: "custom" }] };
+  const { jobs } = BenchJobSummaryList.parse({
+    jobs: [
+      { ...job, id: "calibration", spec: { ...spec, calibration: { noOracle: ["one"] } }, summary },
+      { ...job, id: "evaluation", spec, summary },
+    ],
+  });
+  const calibration = render(undefined, undefined, loaded(jobs.slice(0, 1)));
+  expect(calibration).toContain("0/4 complete");
+  expect(calibration).not.toContain("calibration?result=issues");
+  const withEvaluation = render(undefined, undefined, loaded(jobs));
+  expect(withEvaluation).toContain("1/4 complete");
+  expect(withEvaluation).toContain("evaluation?result=issues");
+});
+
+it("keeps activity visible when the catalog fails without inventing an empty library", () => {
   const html = render(loaded(undefined, "Catalog unavailable"));
   expect(html).toContain("Catalog unavailable");
   expect(html).toContain("Retry");
-  expect(html).not.toContain("Loading overview");
-  expect(html).not.toContain("Nothing running.");
+  expect(html).toContain("Nothing running.");
+  expect(html).not.toContain("0</b> local setups");
 });
 it("keeps loaded data visible with a stale-data warning on refresh failure", () => {
   const html = render(loaded(emptyCatalog, "Connection lost"));
@@ -47,8 +101,15 @@ it("keeps loaded data visible with a stale-data warning on refresh failure", () 
 });
 it("does not present pending configurations as zero versions", () => {
   const html = render(loaded(emptyCatalog), { ...loaded(undefined), loading: true });
-  expect(html).toContain("Loading overview");
+  expect(html).toContain("Activity on this node");
   expect(html).not.toContain("0 named configurations");
+});
+
+it("waits for evaluations before treating the workspace as idle or free of issues", () => {
+  const html = render(undefined, undefined, { ...loaded(undefined), loading: true });
+  expect(html).toContain("Loading evaluations");
+  expect(html).not.toContain("Nothing running.");
+  expect(html).not.toContain("No invalid or unknown trials");
 });
 
 it("uses each comparison's metric unit and improvement direction", () => {

@@ -7,7 +7,6 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -22,32 +21,36 @@ import {
 } from "../../contracts/index.ts";
 import { fileSha256 } from "../../lib/content-digest.ts";
 import { exec } from "../../lib/exec.ts";
+import { packageLayout } from "../../lib/package.ts";
 import { matchesIntegration } from "./benchmarks/index.ts";
+import { checkDestination, DestinationGuard, partialPath } from "./download-path.ts";
+import { DownloadMismatch, downloadFile } from "./http-download.ts";
 import { hfCheck, hfDownload, hfEndpoint } from "./huggingface.ts";
 import {
   checkPreparationSettings,
   preparationIntegrations,
   resourceStep,
 } from "./preparation-plan.ts";
-import { preparationBundle, preparationDefinition } from "./preparation-recipes.ts";
+import { preparationAsset, preparationDefinition } from "./preparation-recipes.ts";
 
 export const PreparationPlan = z.object({
   family: z.string(),
   directory: z.string(),
+  destinationGuard: DestinationGuard.optional(),
   input: PreparationInput,
 });
 export type PreparationPlan = z.infer<typeof PreparationPlan>;
 
 async function command(
   argv: string[],
-  opts: { cwd?: string; stdin?: string; env?: NodeJS.ProcessEnv; capture?: boolean } = {},
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; capture?: boolean } = {},
 ): Promise<string> {
   return await new Promise<string>((ok, fail) => {
     let output = "";
     const child = spawn(argv[0] as string, argv.slice(1), {
       cwd: opts.cwd,
       env: opts.env ?? process.env,
-      stdio: [opts.stdin ? "pipe" : "ignore", opts.capture ? "pipe" : "inherit", "inherit"],
+      stdio: ["ignore", opts.capture ? "pipe" : "inherit", "inherit"],
     });
     child.on("error", (e) => fail(new Error(`${argv[0]} could not start: ${e.message}`)));
     child.on("close", (code, signal) =>
@@ -55,7 +58,6 @@ async function command(
         ? ok(output.trim())
         : fail(new Error(`${argv[0]} failed (${signal ?? code}); see the preparation log above.`)),
     );
-    child.stdin?.end(opts.stdin);
     child.stdout?.on("data", (chunk: Buffer) => {
       output += chunk.toString();
       if (output.length > 1024 * 1024) child.kill();
@@ -77,7 +79,7 @@ async function harborDataset(
     python,
     "-I",
     "-B",
-    join(preparationBundle(), "examples/tools/terminal_bench_4.py"),
+    preparationAsset("examples/tools/terminal_bench_4.py"),
     operation,
     path,
     resource.revision,
@@ -153,7 +155,7 @@ export async function acquireResource(
   }
   mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
   console.log(`Downloading ${resource.label} from ${resource.url}`);
-  const partial = `${destination}.partial`;
+  const partial = partialPath(resource, destination);
   if (lstatSync(partial, { throwIfNoEntry: false })?.isSymbolicLink())
     throw new Error(`Refusing a symlink at the partial download path: ${partial}`);
   if (resource.kind === "git") {
@@ -190,28 +192,18 @@ export async function acquireResource(
         { env },
       );
   } else if (resource.kind === "file") {
-    await command(
-      [
-        "curl",
-        "--fail",
-        "--location",
-        "--retry",
-        "2",
-        "--connect-timeout",
-        "30",
-        "--continue-at",
-        "-",
-        "--output",
-        partial,
-        ...(token ? ["--header", "@-"] : []),
-        resource.url,
-      ],
-      { stdin: token ? `Authorization: Bearer ${token}\n` : undefined },
-    );
-    if (resource.sha256 && (await fileSha256(partial)) !== resource.sha256) {
-      rmSync(partial);
-      throw new Error(`${resource.label}: downloaded SHA-256 mismatch; no resource was installed.`);
-    }
+    await downloadFile(resource.url, partial, {
+      token,
+      resume: true,
+      publish: destination,
+      verify: async (path) => {
+        if (resource.sha256 && (await fileSha256(path)) !== resource.sha256)
+          throw new DownloadMismatch(
+            `${resource.label}: downloaded SHA-256 mismatch; no resource was installed.`,
+          );
+      },
+    });
+    return destination;
   } else if (resource.kind === "harbor") {
     await harborDataset(opts.harborPython, resource, partial, "download");
   } else if (resource.kind === "huggingface") {
@@ -285,6 +277,7 @@ export async function prepareResources(
   definition = preparationDefinition(plan.family),
 ): Promise<PreparedResources> {
   const { family, directory, input } = plan;
+  checkDestination(directory, plan.destinationGuard);
   const importFile = checkPreparationSettings(family, input);
   const runtimeField = definition.fields?.find((f) => f.id === "harborPython");
   if (!importFile && runtimeField && !input.values.harborPython) {
@@ -299,8 +292,12 @@ export async function prepareResources(
   const resources: Record<string, string> = {};
   const sourceRevisions: Record<string, string> = {};
   const pending: string[] = [];
+  const layout = packageLayout();
+  let adapter = definition.adapter;
+  if (!importFile && adapter?.includes("/"))
+    adapter = preparationAsset(layout.source ? adapter : adapter.replace(/\.ts$/, ".mjs"));
   const variables: Record<string, string> = {
-    bundle: preparationBundle(),
+    bundle: layout.benchmarks,
     directory,
     generated: join(directory, "registrations"),
     uid: String(userInfo().uid),
@@ -328,6 +325,7 @@ export async function prepareResources(
   const token = input.tokenEnv ? process.env[input.tokenEnv] : undefined;
   if (token && /[\r\n]/.test(token)) throw new Error("Download token contains a line break");
   for (const resource of importFile ? [] : definition.resources) {
+    checkDestination(directory, plan.destinationGuard);
     const step = resourceStep(resource, input, directory);
     if (!step.path) {
       pending.push(
@@ -372,6 +370,7 @@ export async function prepareResources(
       );
   }
   if (!importFile) {
+    checkDestination(directory, plan.destinationGuard);
     mkdirSync(join(directory, "data"), { recursive: true, mode: 0o700 });
     for (const action of definition.actions ?? []) {
       if (action.unless && variables[action.unless]) continue;
@@ -381,7 +380,12 @@ export async function prepareResources(
         continue;
       }
       console.log(action.label);
-      const argv = action.argv.map((arg) => expand(arg, variables));
+      const argv = action.argv.map((arg) => {
+        const value = expand(arg, variables);
+        return arg.startsWith("{bundle}/")
+          ? preparationAsset(value, action.argv[0] === "docker")
+          : value;
+      });
       const stamp = join(
         directory,
         "actions",
@@ -411,6 +415,7 @@ export async function prepareResources(
           ...(input.proxy ? { HTTP_PROXY: input.proxy, HTTPS_PROXY: input.proxy } : {}),
         },
       });
+      checkDestination(directory, plan.destinationGuard);
       if (action.capture) variables[action.capture] = captured;
       if (output) {
         mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });
@@ -440,17 +445,12 @@ export async function prepareResources(
       pending.push(
         "No benchmark registration was generated. Follow the linked setup guide and import its benchmark.json.",
       );
-  } else if (!pending.length && definition.adapter) {
-    let path = definition.adapter;
-    if (path.includes("/")) {
-      path = join(variables.bundle as string, path);
-      if (path.endsWith(".ts") && existsSync(path.replace(/\.ts$/, ".mjs")))
-        path = path.replace(/\.ts$/, ".mjs");
-    }
+  } else if (!pending.length && adapter) {
+    const resourceFile = join(dirname(adapter), "resources.json");
     definitions.push(
       BenchmarkInput.parse({
         name: input.name ?? family,
-        adapter: path,
+        adapter,
         path: expand(definition.path ?? "{source}", variables),
         config: {
           ...Object.fromEntries(
@@ -466,8 +466,8 @@ export async function prepareResources(
           ...(namespaces ? { hostNamespaces: namespaces } : {}),
         },
         passEnv: definition.passEnv ?? [],
-        ...(path.includes("/") && existsSync(join(dirname(path), "resources.json"))
-          ? { resources: join(dirname(path), "resources.json") }
+        ...(adapter.includes("/") && lstatSync(resourceFile, { throwIfNoEntry: false })
+          ? { resources: preparationAsset(resourceFile) }
           : {}),
       }),
     );

@@ -42,9 +42,10 @@ For Terminal-Bench 4.1.1, use the official Harbor interpreter on the daemon host
 task digest. The previous Git snapshot is available as `terminal-bench-4@452bf30` for
 historical comparisons. Keep its registration separate. See [preparation and image checks](benchmark-resources.md#harbor-task-registrations).
 
-Hugging Face files are downloaded from one resolved commit and each file is checked against the
-Hub's SHA-256 (LFS files) or Git blob ID; a mismatching file is deleted, never accepted. Files and
-Git checkouts that already passed these checks are reused, and interrupted files resume.
+Orbit resolves a single Hugging Face commit and checks the file listing before downloading.
+Each file must match the Hub's SHA-256 (LFS files) or Git blob ID. A confirmed mismatch
+invalidates the partial file. If the transfer stops early or the disk becomes unreadable,
+restore the original directory and run the same command to resume.
 
 The registered dataset records its version and, per source, the URL, the requested revision, the
 commit it resolved to, the path, and the file count and size. `orbit bench export-config` uses
@@ -52,12 +53,15 @@ this record to report which dataset version an evaluation read ([experiment conf
 
 ## Where files go
 
-Without `--to`, data goes to `<data>/datasets/<id>/<version>` (see `orbit config`). With one
-source, the directory is the source itself (the repository tree, the checkout, or the file);
-with several, each source has its own subdirectory, named by its ID in `orbit data info`.
-The destination must be empty or new, outside the Orbit installation and source checkout.
-A directory that an earlier pull of the same source registered is rechecked instead of downloaded
-again. Paths always refer to the daemon's machine.
+Without `--to`, data goes to `<data>/datasets/<id>/<version>` (see `orbit config`). For a
+single repository, this directory contains its tree. A direct file keeps its original
+filename inside the directory. Multiple sources each get a subdirectory named by their
+ID in `orbit data info`.
+
+Choose a new or empty directory on the daemon's machine, outside the Orbit installation,
+source checkout and managed state. A pull and a benchmark preparation cannot write to
+the same destination at once. Wait for the active Run or cancel it and wait for cleanup.
+Orbit checks previously registered files again when you repeat a pull.
 
 The local dataset name is the catalog ID for the default version and `<id>-<version>` for others;
 `--name` overrides it. A name that already points elsewhere is refused, not replaced.
@@ -74,9 +78,15 @@ orbit pull https://github.com/openai/human-eval@312c5e5532f0e0470bf47f77a6243e02
 orbit pull https://example.org/data/test.jsonl --sha256 <hex>
 ```
 
-`hf:` defaults to datasets; use `hf:models/` or `hf:spaces/` for others. Without `@revision`, the
-pull follows `main` (or the Git `HEAD`) and records the commit it got as the dataset version.
-A file URL without `--sha256` is recorded as unpinned.
+`hf:` defaults to datasets. Use `hf:models/` or `hf:spaces/` for others. `--include` selects only
+Hugging Face files. For a catalog entry with several sources, other resources still download
+in full. Without `@revision`, Orbit follows `main` (or Git `HEAD`) and records the resolved commit.
+
+Use `--sha256` only with a direct file URL. An `@` in a filename such as `labels@2x.json`
+is part of the URL. Without a supplied checksum, Orbit records the SHA-256
+it observed and keeps interrupted downloads separate by URL. An existing file with the
+same name needs a matching source record or a trusted checksum supplied with `--sha256`.
+To keep a second copy, choose a different `--to` directory and `--name`.
 
 ## Mirrors, proxies and gated datasets
 

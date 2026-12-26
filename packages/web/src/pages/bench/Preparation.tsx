@@ -84,6 +84,11 @@ export function PreparationView() {
   );
 }
 
+function focusPreparation(section: HTMLElement | null) {
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView();
+}
+
 function ReadStatus({
   state,
   label,
@@ -112,7 +117,7 @@ export function PreparationForm({
   const [destination, setDestination] = useState(directory);
   const [name, setName] = useState("");
   const [registrationFile, setRegistrationFile] = useState("");
-  const hasRegistrationField = recipe.fields.some((f) => f.id === "registration");
+  const registrationField = recipe.fields.find((f) => f.id === "registration");
   const importing = Boolean(registrationFile.trim());
   const steps = importing
     ? [
@@ -154,6 +159,7 @@ export function PreparationForm({
   );
   const unavailable = Boolean(integration && !route);
   const importOnly = route?.preparation === "import";
+  const canReuse = !importOnly && !registrationField?.required && !importing;
   const hasDownloads = !importOnly && recipe.resources.some((r) => r.kind !== "manual");
   const canSubmit =
     !runId ||
@@ -214,7 +220,7 @@ export function PreparationForm({
         integration,
         directory: destination,
         name: name || undefined,
-        reuse: importing ? {} : nonempty(reuse),
+        reuse: canReuse ? nonempty(reuse) : {},
         values: importing ? {} : nonempty(values),
         authorized: importing ? [] : authorized,
         registrationFile: registrationFile.trim() || undefined,
@@ -260,7 +266,12 @@ export function PreparationForm({
       }}
     >
       {runId && (
-        <section className="preparation-record" aria-label="Selected preparation">
+        <section
+          ref={focusPreparation}
+          tabIndex={-1}
+          className="preparation-record"
+          aria-label="Selected preparation"
+        >
           <div className="preparation-record-heading">
             <strong>
               Preparation{" "}
@@ -415,7 +426,7 @@ export function PreparationForm({
                     )}
                   </div>
                 )}
-                {!importing && (
+                {canReuse && (
                   <label className="preparation-field">
                     {resource.kind === "manual"
                       ? "Prepared local path"
@@ -485,7 +496,7 @@ export function PreparationForm({
               ? "Registration and download settings"
               : "Registration settings"}
           </summary>
-          {!hasRegistrationField && (
+          {!registrationField && (
             <label className="preparation-field">
               Import an existing benchmark JSON definition
               <input
@@ -529,7 +540,7 @@ export function PreparationForm({
         </details>
       </fieldset>
       {error && (
-        <div className="callout" role="alert">
+        <div ref={focusPreparation} tabIndex={-1} className="callout" role="alert">
           {error}
         </div>
       )}
@@ -577,7 +588,7 @@ export function PreparationForm({
 
 export function PreparationPlanView({ preview }: { preview: PreparationPreview }) {
   return (
-    <section className="preparation-result" aria-live="polite">
+    <section ref={focusPreparation} tabIndex={-1} className="preparation-result" aria-live="polite">
       <h3>Preparation preview · {preview.integration}</h3>
       <p>Local metadata only. No downloads, adapter execution or registration.</p>
       <ul>

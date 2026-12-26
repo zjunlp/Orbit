@@ -19,38 +19,69 @@ export async function reconcile(ctx: Context): Promise<ReconcileResult> {
   const out: ReconcileResult = { removed: [], failed: [], released: [], skipped: false };
   const found = await docker.labelledResources(ctx.homeLabel);
   if (found === null || ctx.stopped) return { ...out, skipped: true };
-  const unconfirmed = new Set<string>();
-  const runs = new Map<string, Run | null>();
-  const owner = (id: string) => {
-    if (!runs.has(id)) runs.set(id, ctx.store.getRun(id));
-    return runs.get(id) ?? null;
+  const removable = new Set<string>();
+  const snapshots = new Set<string>();
+  const leases = ctx.store.activeLeases();
+  const owners = (r: Pick<docker.LabelledResource, "run" | "otherRun">) =>
+    r.otherRun ? [r.run, r.otherRun] : [r.run];
+  for (const id of new Set([...found.flatMap(owners), ...leases.map((l) => l.runId)])) {
+    if (!id || ctx.active.has(id)) continue;
+    const run = ctx.store.getRun(id);
+    if (run && !done(run)) continue;
+    removable.add(id);
+    if (!run || run.spec.backend === "process") snapshots.add(id);
+  }
+  const remove = {
+    container: docker.removeContainer,
+    network: docker.removeNetwork,
+    volume: docker.removeVolume,
+    image: docker.removeImage,
   };
-  // Containers before networks and volumes, as in a run's own cleanup.
-  for (const kind of ["container", "network", "volume"] as const)
-    for (const r of found.filter((x) => x.kind === kind)) {
-      // Without a run label Orbit cannot tell whose it is: leave it.
-      if (!r.run) continue;
-      const run = owner(r.run);
-      if (ctx.active.has(r.run) || (run && !done(run))) {
-        unconfirmed.add(r.run);
+  const resources: (docker.LabelledResource | { kind: "image"; id: string; run: string })[] = [
+    ...found,
+  ];
+  // Never scan the image inventory on a healthy round. Check suspected leaks before any removal.
+  if (snapshots.size) {
+    const groups = await docker.snapshotImages([...snapshots], ctx.homeLabel);
+    if (!groups || ctx.stopped) return { ...out, skipped: true };
+    for (const run of snapshots) {
+      const ids = groups.get(run);
+      if (!ids) return { ...out, skipped: true };
+      for (const id of ids) resources.push({ kind: "image", id, run });
+    }
+  }
+  for (const kind of ["container", "network", "volume", "image"] as const)
+    for (const r of resources) {
+      if (r.kind !== kind) continue;
+      const ids = owners(r);
+      if (
+        ids.some((id) => {
+          if (!removable.has(id) || ctx.active.has(id)) return true;
+          const current = ctx.store.getRun(id);
+          return current && !done(current);
+        })
+      ) {
+        for (const id of ids) removable.delete(id);
         continue;
       }
-      const ok =
-        kind === "container"
-          ? await docker.removeContainer(r.id)
-          : kind === "network"
-            ? await docker.removeNetwork(r.id)
-            : await docker.removeVolume(r.id);
+      const ok = await remove[kind](r.id);
       (ok ? out.removed : out.failed).push(`${kind}:${r.id}`);
-      if (!ok) unconfirmed.add(r.run);
-      if (ok && run)
-        ctx.store.addEvent(run.id, "reconcile", `removed leftover ${kind} ${r.id.slice(0, 24)}`);
+      if (ctx.stopped) return out;
+      if (!ok) {
+        for (const id of ids) removable.delete(id);
+      } else {
+        for (const id of ids) {
+          if (ctx.store.getRun(id))
+            ctx.store.addEvent(id, "reconcile", `removed leftover ${kind} ${r.id.slice(0, 24)}`);
+        }
+      }
     }
+  const inspected = new Set(leases.map((l) => l.id));
   for (const lease of ctx.store.activeLeases()) {
-    if (ctx.active.has(lease.runId)) continue;
+    if (!inspected.has(lease.id) || !removable.has(lease.runId) || ctx.active.has(lease.runId))
+      continue;
     const run = ctx.store.getRun(lease.runId);
-    // A failed removal overrides even an older cleanup confirmation.
-    if (unconfirmed.has(lease.runId) || (run && !done(run))) continue;
+    if (run && !done(run)) continue;
     ctx.store.tx(() => {
       lease.state = "released";
       lease.releasedAt = nowIso();

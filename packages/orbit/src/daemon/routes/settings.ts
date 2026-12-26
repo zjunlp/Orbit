@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { dataDirectoryIssue } from "../../config/paths.ts";
 import {
   type AgentDefinition,
   AgentDefinitionInput,
@@ -14,17 +15,37 @@ import {
 import { AgentError } from "../../harness/registry.ts";
 import { NotFoundError, UserError } from "../../lib/errors.ts";
 import type { AppDeps } from "../app.ts";
-import { runDoctor } from "../doctor.ts";
+import { runDoctor, storageStatus } from "../doctor.ts";
 
 export function registerSettingsRoutes(api: Hono, deps: AppDeps): void {
   const { runs, auth, agents, notifyStore, notifier, feishu, cluster } = deps;
-  api.get("/resources", async (c) => c.json(await runs.resources(true)));
-  api.get("/doctor", async (c) => c.json(await runDoctor(deps.paths, deps.agents)));
+  api.get("/storage", async (c) => c.json(await storageStatus(deps.paths, deps.store)));
+  api.get("/resources", async (c) => {
+    if (dataDirectoryIssue(deps.paths, "runs"))
+      return c.json(
+        {
+          error: "The original data directory is unavailable. Check the disk mount and ORBIT_DATA.",
+        },
+        503,
+      );
+    return c.json(await runs.resources(true));
+  });
+  api.get("/doctor", async (c) =>
+    c.json(
+      await runDoctor(deps.paths, agents, [
+        () => auth.list(),
+        () => notifyStore.list(),
+        () => cluster.nodeStatus(),
+        () => deps.datasets.list(),
+        () => deps.benchmarks.list(),
+        () => deps.bench.policies.list(),
+      ]),
+    ),
+  );
   api.post("/reconcile", async (c) => c.json<ReconcileReport>(await runs.reconcile()));
   api.get("/ledger", async (c) =>
     c.json<Ledger>({
-      resources: await runs.resources(),
-      ...runs.ledger(),
+      ...(await runs.ledger()),
       nodes: cluster.nodeStatus(),
     }),
   );

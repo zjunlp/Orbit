@@ -7,6 +7,10 @@
   margin: 0 auto;
   padding: var(--page-pad-y) var(--page-pad-x) 56px;
 }
+.overview-page .callout {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
 .overview-section-heading {
   display: flex;
   align-items: flex-end;

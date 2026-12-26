@@ -1,5 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -12,6 +23,7 @@ import {
   BenchmarkInput,
   ScoreResult,
 } from "../src/contracts/index.ts";
+import { UserError } from "../src/lib/errors.ts";
 
 const root = mkdtempSync(join(tmpdir(), "orbit-scaffold-"));
 const paths = { home: join(root, "home"), data: join(root, "data") };
@@ -137,4 +149,55 @@ it("refuses overwrite, symlinks, relative paths, invalid names and state directo
   await expect(create(join(root, "bad"), "bad/name")).rejects.toThrow();
   await expect(create(join(paths.home, "child"))).rejects.toThrow("outside Orbit");
   await expect(create(join(paths.data, "child"))).rejects.toThrow("outside Orbit");
+});
+
+it("rejects every occupied tutorial path without staging files in its parent", async () => {
+  const parent = mkdtempSync(join(root, "occupied-"));
+  mkdirSync(join(parent, "dir"));
+  writeFileSync(join(parent, "file"), "preserve");
+  symlinkSync("missing", join(parent, "link"));
+  utimesSync(parent, 1000, 1000);
+  const before = statSync(parent).mtimeMs;
+  for (const name of ["dir", "file", "link"]) {
+    const directory = join(parent, name);
+    await expect(
+      scaffoldBenchmark(paths, { directory, name, template: "manifest" }),
+    ).rejects.toThrow("already exists");
+  }
+  expect(statSync(parent).mtimeMs).toBe(before);
+  expect(readFileSync(join(parent, "file"), "utf8")).toBe("preserve");
+});
+
+it.skipIf(process.getuid?.() === 0)(
+  "distinguishes conflicts from unwritable tutorial parents",
+  async () => {
+    const parent = mkdtempSync(join(root, "readonly-"));
+    mkdirSync(join(parent, "taken"));
+    const create = (name: string) =>
+      scaffoldBenchmark(paths, { directory: join(parent, name), name, template: "adapter" });
+    chmodSync(parent, 0o500);
+    try {
+      await expect(create("taken")).rejects.toThrow("already exists");
+      const attempt = create("fresh");
+      await expect(attempt).rejects.toBeInstanceOf(UserError);
+      await expect(attempt).rejects.toThrow(/^choose a parent directory writable by the daemon$/);
+      expect(readdirSync(parent)).toEqual(["taken"]);
+    } finally {
+      chmodSync(parent, 0o700);
+    }
+  },
+);
+
+it("publishes only one complete tutorial when initializations race", async () => {
+  const parent = mkdtempSync(join(root, "race-"));
+  const directory = join(parent, "tutorial");
+  const results = await Promise.allSettled(
+    (["adapter", "manifest"] as const).map((template) =>
+      scaffoldBenchmark(paths, { directory, name: template, template }),
+    ),
+  );
+  const winner = results.find((result) => result.status === "fulfilled");
+  expect(results.find((result) => result.status === "rejected")?.reason).toBeInstanceOf(UserError);
+  expect(readdirSync(parent)).toEqual(["tutorial"]);
+  expect(readdirSync(directory).sort()).toEqual(winner?.value.files.toSorted());
 });

@@ -14,7 +14,7 @@ vi.mock("../src/lib/router.ts", () => ({
 }));
 vi.mock("../src/lib/runs-store.ts", () => ({
   useRuns: vi.fn((): Run[] => []),
-  useRunsState: () => ({ loaded: true, connected: true, error: null }),
+  useRunsState: () => ({ runs: new Map(), loaded: true, connected: true, error: null }),
 }));
 afterEach(() => vi.clearAllMocks());
 

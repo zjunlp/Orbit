@@ -1,8 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { PolicyDefinition, type PolicyDefinitionInput, PolicyList } from "../contracts/index.ts";
+import { PolicyDefinition, type PolicyDefinitionInput } from "../contracts/index.ts";
 import { UserError } from "../lib/errors.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
+import { PrivateRegistry, readRegistry, writePrivateJson } from "../lib/private-json.ts";
 
 const LIGHTNAV_HSSD_ACTION = {
   semantic: "discrete_navigation_action_id",
@@ -79,16 +78,9 @@ export function executionPolicySnapshot(policy: PolicyDefinition): PolicyDefinit
 }
 
 /** Persisted only by daemon routes, alongside the existing benchmark registry. */
-export class PolicyRegistry {
-  private readonly file: string;
-
-  constructor(file: string) {
-    this.file = file;
-  }
-
+export class PolicyRegistry extends PrivateRegistry {
   list(): PolicyDefinition[] {
-    if (!existsSync(this.file)) return [];
-    return PolicyList.parse(JSON.parse(readFileSync(this.file, "utf8"))).policies;
+    return readRegistry(this.file, "policies", PolicyDefinition.parse);
   }
 
   get(name: string): PolicyDefinition | null {

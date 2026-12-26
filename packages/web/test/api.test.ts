@@ -4,6 +4,176 @@ import { readRunFile } from "../src/lib/run-file.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("reuses a full evaluation only with its matching ID and response validator", async () => {
+  const headers = { ETag: 'W/"detail"' };
+  const detail = { job: { id: "A" }, trials: [] };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(detail, { headers }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: '"other"' } }))
+    .mockResolvedValueOnce(Response.json(detail))
+    .mockResolvedValueOnce(Response.json(detail, { headers: { ETag: "invalid" } }))
+    .mockResolvedValueOnce(new Response(null, { status: 304 }));
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  const initial = await api.refreshJob("A", signal);
+  expect(await api.refreshJob("A", signal, initial)).toBe(initial);
+  await expect(api.refreshJob("A", signal, initial)).rejects.toMatchObject({ status: 304 });
+  await expect(api.refreshJob("B", signal, initial)).rejects.toThrow(/selected evaluation/);
+  const legacy = await api.refreshJob("A", signal, initial);
+  expect(legacy.etag).toBeNull();
+  await expect(api.refreshJob("A", signal, legacy)).rejects.toMatchObject({ status: 304 });
+  expect(
+    fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("If-None-Match")),
+  ).toEqual([null, headers.ETag, headers.ETag, null, headers.ETag, null]);
+});
+
+it("does not fall back to unconditional deletion if the job changed or the route is unavailable", async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ error: "Changed" }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: "Not found" }, { status: 404 }));
+  vi.stubGlobal("fetch", fetch);
+  const expected = { expectedRuns: ["first", "second"], expectedTrials: 1 };
+  await expect(api.benchDeleteJob("a/b", expected)).rejects.toMatchObject({ status: 409 });
+  await expect(api.benchDeleteJob("a/b", expected)).rejects.toMatchObject({ status: 404 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const [url, init] of fetch.mock.calls) {
+    expect(url).toBe("/api/v1/bench/jobs/a%2Fb/delete");
+    expect(init).toMatchObject({ method: "POST", body: JSON.stringify(expected) });
+  }
+});
+
+it("revalidates only the last successful comparison for the same ordered jobs", async () => {
+  const tag = 'W/"first"';
+  const columns = [{ jobId: "A" }, { jobId: "A" }, { jobId: "B" }];
+  const headers = { ETag: tag };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ columns }, { headers }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers }))
+    .mockResolvedValueOnce(Response.json({ columns }, { headers: { ETag: '"second"' } }))
+    .mockResolvedValueOnce(Response.json({ columns: columns.toReversed() }))
+    .mockResolvedValueOnce(Response.json({ columns: columns.toReversed() }));
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  const first = await api.benchCompare(["A", "B"], signal);
+  expect(first.etag).toBe(tag);
+  const same = await api.benchCompare(["A", "B"], signal, first);
+  expect(same.value).toBe(first.value);
+  const next = await api.benchCompare(["A", "B"], signal, same);
+  expect(next.value).not.toBe(first.value);
+  expect(next.etag).toBe('"second"');
+  const legacy = await api.benchCompare(["B", "A"], signal, next);
+  expect(legacy.etag).toBeNull();
+  await api.benchCompare(["B", "A"], signal, legacy);
+  expect(
+    fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("If-None-Match")),
+  ).toEqual([null, tag, tag, null, null]);
+  for (const [, init] of fetch.mock.calls) {
+    expect(init?.cache).toBe("no-store");
+    expect(init?.signal).toBe(signal);
+  }
+});
+
+it("rejects unsolicited or mismatched comparison replies without caching a different job", async () => {
+  const columns = [{ jobId: "A" }];
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ columns }, { headers: { ETag: "invalid" } }))
+    .mockResolvedValueOnce(new Response(null, { status: 304 }))
+    .mockResolvedValueOnce(Response.json({ columns }, { headers: { ETag: '"valid"' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: '"other"' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 304 }))
+    .mockResolvedValueOnce(Response.json({ columns, jobs: [{ id: "B" }] }))
+    .mockResolvedValueOnce(Response.json({ columns }));
+  vi.stubGlobal("fetch", fetch);
+  const invalid = await api.benchCompare(["A"]);
+  expect(invalid.etag).toBeNull();
+  await expect(api.benchCompare(["A"], undefined, invalid)).rejects.toMatchObject({ status: 304 });
+  const valid = await api.benchCompare(["A"]);
+  await expect(api.benchCompare(["A"], undefined, valid)).rejects.toMatchObject({ status: 304 });
+  await expect(api.benchCompare(["B"], undefined, valid)).rejects.toMatchObject({ status: 304 });
+  await expect(api.benchCompare(["A"])).rejects.toThrow(/selected evaluations/);
+  await expect(api.benchCompare(["B"])).rejects.toThrow(/selected evaluations/);
+});
+
+it("uses older storage reads only on 404 or the Orbit entry page", async () => {
+  const html = (body: string, status = 200) =>
+    new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+  const entry = '<!doctype html><title>Orbit</title><div id="root"></div>';
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(html(entry))
+    .mockResolvedValueOnce(html(entry, 503))
+    .mockResolvedValueOnce(html("<title>Sign in</title>"))
+    .mockResolvedValueOnce(Response.json(null))
+    .mockResolvedValueOnce(Response.json({ error: "Access denied" }, { status: 403 }))
+    .mockRejectedValueOnce(new Error("Disconnected"));
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  expect(await api.storage(signal)).toBeNull();
+  expect(fetch.mock.calls[0]).toMatchObject(["/api/v1/storage", { signal, cache: "no-store" }]);
+  expect(await api.storage()).toBeNull();
+  await expect(api.storage()).rejects.toMatchObject({ status: 503 });
+  await expect(api.storage()).rejects.toThrow(/unexpected page/);
+  await expect(api.storage()).rejects.toThrow(/incomplete/);
+  await expect(api.storage()).rejects.toThrow("Access denied");
+  await expect(api.storage()).rejects.toThrow("Disconnected");
+  expect(fetch).toHaveBeenCalledTimes(7);
+});
+
+it("paginates evaluation summaries and copyable methods with the same filters", async () => {
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) =>
+    Response.json({ jobs: [], next: null }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  const filter = {
+    limit: 50,
+    search: "évaluation 50% & retry",
+    state: "verifying" as const,
+    before: { createdAt: "2026-10-16T00:00:00Z", id: "job-1000" },
+  };
+  await api.benchJobSummaries(filter, signal);
+  await api.benchJobMethods(filter, signal);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const [i, [path, init]] of fetch.mock.calls.entries()) {
+    const url = new URL(path, "http://orbit.test");
+    expect(url.pathname).toBe("/api/v1/bench/jobs");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      ...filter,
+      limit: "50",
+      before: JSON.stringify(filter.before),
+      view: i === 0 ? "summary" : "methods",
+    });
+    expect(init.signal).toBe(signal);
+    expect(init.cache).toBe("no-store");
+  }
+});
+
+it("aborts a superseded version check before posting the old evaluation inputs", async () => {
+  const controller = new AbortController();
+  const supported = Promise.withResolvers<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValueOnce(supported.promise);
+  vi.stubGlobal("fetch", fetch);
+  const check = api.benchCheck(
+    {
+      benchmark: "demo",
+      methods: [{ name: "a", agent: "codex", auth: "work", agentVersion: "1.2.3" }],
+    },
+    "",
+    controller.signal,
+  );
+  expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+  controller.abort();
+  supported.resolve(Response.json({ checks: ["bench.agentVersion"] }));
+  await expect(check).rejects.toMatchObject({ name: "AbortError" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it("submits the reviewed evaluation with its folder and preserves adapter capabilities", async () => {
   const metadata = {
     tasks: [],
@@ -108,13 +278,14 @@ it("passes cancellation through conversation and Trial reads, including raw file
   await api.run("run", signal);
   await api.benchJob("job", signal);
   await api.artifacts("run", signal);
+  await api.logs("run", 0, 1, undefined, signal);
   await api.session("run", signal);
   await api.trajectory("run", signal);
   await api.environment("run", "conversation.json", "conversation", "solve", signal);
   expect(await readRunFile("run", "conversation.json", "the conversation", 1024, signal)).toBe(
     "null",
   );
-  expect(fetch).toHaveBeenCalledTimes(7);
+  expect(fetch).toHaveBeenCalledTimes(8);
 });
 
 it("encodes artifact directory scope while preserving cancellation", async () => {
@@ -129,6 +300,62 @@ it("encodes artifact directory scope while preserving cancellation", async () =>
   );
   expect(fetch.mock.calls[0]?.[1].signal).toBe(signal);
 });
+
+it("counts streamed preview bytes before decoding split UTF-8 characters", async () => {
+  const source = new TextEncoder().encode("测🪐");
+  const response = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          for (const byte of source) controller.enqueue(Uint8Array.of(byte));
+          controller.close();
+        },
+      }),
+    );
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(response));
+  expect(await readRunFile("run", "results.txt", "the file", source.length)).toBe("测🪐");
+  await expect(readRunFile("run", "results.txt", "the file", source.length - 1)).rejects.toThrow(
+    /preview limit/,
+  );
+});
+
+it("rejects a short transfer without treating compressed size as decoded bytes", async () => {
+  const headers = { "content-length": "8" };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(new Response("part", { headers }))
+      .mockResolvedValueOnce(
+        new Response("full", { headers: { ...headers, "content-encoding": "gzip" } }),
+      ),
+  );
+  await expect(readRunFile("run", "a.txt", "the file", 8)).rejects.toThrow(/Incomplete transfer/);
+  expect(await readRunFile("run", "a.txt", "the file", 4)).toBe("full");
+});
+
+it.each([true, false])(
+  "cancels oversized preview transfers (content length: %s)",
+  async (declared) => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (!declared) controller.enqueue(new Uint8Array(5));
+      },
+      cancel,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(body, declared ? { headers: { "content-length": "5" } } : undefined),
+        ),
+    );
+    await expect(readRunFile("run", "results.txt", "the file", 4)).rejects.toThrow(/preview limit/);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("propagates aborted response-body reads without wrapping them as HTTP failures", async () => {
   const aborted = new DOMException("Cancelled body", "AbortError");
@@ -166,6 +393,30 @@ it("reads exact task files without cache and requests generated partition conten
   expect(JSON.parse(fetch.mock.calls[1]?.[1].body).includeContent).toBe(true);
 });
 
+it("reads just the requested Job, including from legacy detail responses", async () => {
+  const job = { id: "a/b?view=x&x=2#3", spec: { tasks: ["one"] } };
+  const detail = { job, trials: [{ id: "sample" }], summary: [] };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ job }))
+    .mockResolvedValueOnce(Response.json(detail))
+    .mockResolvedValueOnce(Response.json({ job: { id: "different" } }))
+    .mockResolvedValueOnce(Response.json(detail));
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  expect(await api.benchJobOnly(job.id, signal)).toEqual(job);
+  expect(await api.benchJobOnly(job.id, signal)).toEqual(job);
+  await expect(api.benchJobOnly(job.id, signal)).rejects.toThrow(/does not match the link/);
+  const path = "/api/v1/bench/jobs/a%2Fb%3Fview%3Dx%26x%3D2%233";
+  for (const [url, init] of fetch.mock.calls) {
+    expect(url).toBe(`${path}?view=job`);
+    expect(init.signal).toBe(signal);
+    expect(init.cache).toBe("no-store");
+  }
+  expect(await api.benchJob(job.id, signal)).toEqual(detail);
+  expect(fetch).toHaveBeenNthCalledWith(4, path, expect.objectContaining({ signal }));
+});
+
 it("can fetch one saved report revision without loading the full history", async () => {
   const fetch = vi.fn(() => Promise.resolve(Response.json({ reports: [] })));
   vi.stubGlobal("fetch", fetch);
@@ -173,6 +424,36 @@ it("can fetch one saved report revision without loading the full history", async
   expect(fetch).toHaveBeenCalledWith(
     "/api/v1/bench/jobs/sample/reports?revision=3",
     expect.anything(),
+  );
+});
+
+it("requests version summaries and drops full documents returned by older daemons", async () => {
+  const method = { method: "fixture", valid: 5, planned: 6, missing: 1 };
+  const version = {
+    jobId: "test/job",
+    revision: 7,
+    reason: "rescore",
+    createdAt: "2026-12-01T00:00:00Z",
+    planDigest: "fixture",
+    deliverable: false,
+    methods: [method],
+  };
+  const legacy = {
+    ...version,
+    metric: "score",
+    methods: [{ ...method, entries: [{ trial: "large" }], costs: [] }],
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ reports: [version] }))
+    .mockResolvedValueOnce(Response.json({ reports: [legacy] }));
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  expect(await api.benchReportVersions("test/job", signal)).toEqual([version]);
+  expect(await api.benchReportVersions("test/job", signal)).toEqual([version]);
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/v1/bench/jobs/test%2Fjob/reports?view=versions",
+    expect.objectContaining({ signal, cache: "no-store" }),
   );
 });
 

@@ -1,12 +1,111 @@
 import { expect, it } from "vitest";
 import {
+  advanceLog,
+  ansiSpans,
   appendLogBuffer,
   emptyLogBuffer,
+  expandLog,
+  initialLog,
+  logReadLimit,
   MAX_LOG_CHARS,
   MAX_LOG_LINE_CHARS,
   MAX_LOG_LINES,
   toLines,
 } from "../src/lib/log.ts";
+
+it("starts small and reuses the tail as a numbered log when it contains the whole file", () => {
+  const tail = initialLog(true);
+  expect(tail.next).toBe(-64 * 1024);
+  expect(logReadLimit(tail)).toBe(-tail.next);
+  const complete = advanceLog(tail, { offset: 0, text: "one\n", next: 4, size: 4, eof: true });
+  expect(complete.tail).toBe(false);
+  expect(expandLog(complete)).toBe(complete);
+  expect(initialLog(false).next).toBe(-48 * 1024 * 1024);
+});
+
+it("rebuilds retained lines up to the tail cursor before accepting later writes", () => {
+  const tail = advanceLog(initialLog(true), {
+    offset: 6,
+    text: "new\n",
+    next: 10,
+    size: 10,
+    eof: false,
+    revision: "one",
+  });
+  const start = expandLog(tail);
+  expect(start).toMatchObject({ next: 0, revision: "one", catchUp: { next: 10 } });
+  expect(start.catchUp).toBe(tail);
+  const partial = advanceLog(start, {
+    offset: 0,
+    text: "first\n",
+    next: 6,
+    size: 15,
+    eof: false,
+    revision: "one",
+  });
+  expect(partial.catchUp).toBe(tail);
+  expect(logReadLimit(partial)).toBe(4);
+  expect(expandLog(partial)).toBe(partial);
+  const caughtUp = advanceLog(partial, {
+    offset: 6,
+    text: "new\n",
+    next: 10,
+    size: 15,
+    eof: false,
+    revision: "one",
+  });
+  expect(caughtUp.catchUp).toBeUndefined();
+  expect(caughtUp.prepended).toBe(1);
+  expect(caughtUp.lines.at(-1)?.n).toBe(tail.nextN - 1 + caughtUp.prepended);
+  const live = advanceLog(caughtUp, {
+    offset: 10,
+    text: "more\n",
+    next: 15,
+    size: 15,
+    eof: false,
+    revision: "one",
+  });
+  expect(live.lines.map((line) => line.raw)).toEqual(["first", "new", "more"]);
+  expect(
+    advanceLog(live, { offset: 15, next: 15, text: "", size: 15, eof: false, revision: "one" }),
+  ).toBe(live);
+});
+
+it("preserves ordinary terminal colors and bounds formatting on dense lines", () => {
+  const alternating = "\x1b[31mred\x1b[34mblue";
+  const regular = ansiSpans(alternating.repeat(64));
+  expect(regular?.map((span) => span.text).join("")).toBe("redblue".repeat(64));
+  expect(regular?.[0]?.fg).not.toBe(regular?.[1]?.fg);
+  const dense = alternating.repeat(256);
+  expect(ansiSpans(dense)).toBeNull();
+  expect(toLines(dense)[0]?.plain).toBe("redblue".repeat(256));
+});
+
+it("discards incomplete history when the source changes or shrinks behind the tail", () => {
+  const size = 52 * 1024 * 1024;
+  const tail = advanceLog(initialLog(true), {
+    offset: size - 4,
+    text: "old\n",
+    next: size,
+    size,
+    eof: true,
+    revision: "one",
+  });
+  const start = expandLog(tail);
+  expect(start.next).toBe(-48 * 1024 * 1024);
+  for (const changes of [{ revision: "two" }, { size: size - 1 }, { reset: true }]) {
+    const reset = advanceLog(start, {
+      offset: 0,
+      next: 1,
+      size,
+      text: "x",
+      eof: false,
+      ...changes,
+    });
+    expect(reset).toMatchObject({ loaded: false, lines: [], resets: 1, tail: false });
+    expect(reset.catchUp).toBeUndefined();
+  }
+});
 
 it("retains normal lines, split ANSI sequences, empty lines and carriage-return updates", () => {
   const chunks = [

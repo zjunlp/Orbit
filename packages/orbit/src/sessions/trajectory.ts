@@ -1,18 +1,22 @@
 import { createHash } from "node:crypto";
 import {
+  constants,
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   renameSync,
-  rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { readdir, realpath } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { open, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { AtifSource, AtifTrajectory, type Run, TRAJECTORY_MEDIA_PATH } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
+import { stagedDirectories } from "../lib/creation.ts";
+import { directoryIdentity, holdDirectory } from "../lib/safe-fs.ts";
 import type { TrajectoryConversion } from "./atif.ts";
 import { type ClaudeSubagentInput, convertClaudeTrajectory } from "./claude.ts";
 import { convertCodexTrajectory } from "./codex.ts";
@@ -129,10 +133,20 @@ export async function loadAtifTrajectory(output: string, source: AtifSource) {
       data = Buffer.from(await readSessionInput(sourceFile, output, limit, "base64"), "base64");
     }
     bytes += data.length;
-    const path = `media/${createHash("sha256").update(data).digest("hex")}.${asset.path.split(".").pop()}`;
+    const path = mediaPath(data, asset.path);
     paths.set(asset.path, path);
     assets.set(path, { path, mediaType: asset.mediaType, base64: data.toString("base64") });
   }
+  remapMedia(result.trajectory, paths);
+  return { ...result, media: [...assets.values()], file, mediaRoot: output };
+}
+
+function mediaPath(data: Buffer, path: string) {
+  return `media/${createHash("sha256").update(data).digest("hex")}${extname(path)}`;
+}
+
+function remapMedia(trajectory: AtifTrajectory, paths: Map<string, string>) {
+  if (!paths.size) return;
   const visit = (t: AtifTrajectory) => {
     const content = (parts: AtifTrajectory["steps"][number]["message"]) => {
       if (typeof parts !== "string")
@@ -147,8 +161,7 @@ export async function loadAtifTrajectory(output: string, source: AtifSource) {
     }
     for (const child of t.subagent_trajectories ?? []) visit(child);
   };
-  visit(result.trajectory);
-  return { ...result, media: [...assets.values()], file, mediaRoot: output };
+  visit(trajectory);
 }
 
 export async function readTrajectory(dir: string): Promise<AtifTrajectory | null> {
@@ -225,6 +238,43 @@ function privateDirectory(base: string, path: string) {
   }
 }
 
+/** Rebuilds must preserve old evidence. Verify a previous or concurrent publication in bounded reads. */
+async function verifyMedia(target: string, size: number) {
+  await using file = await open(
+    target,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  const st = await file.stat({ bigint: true });
+  if (!st.isFile() || st.nlink !== 1n || Number(st.uid) !== process.getuid?.())
+    throw new Error("unsafe trajectory media file");
+  const mismatch = "trajectory media differs from its source; existing file retained";
+  if (st.size !== BigInt(size)) throw new Error(mismatch);
+  const hash = createHash("sha256");
+  const block = Buffer.allocUnsafe(Math.min(size, 1024 * 1024));
+  let offset = 0;
+  while (offset < size) {
+    const { bytesRead } = await file.read(block);
+    if (!bytesRead) throw new Error(mismatch);
+    hash.update(block.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  if (hash.digest("hex") !== basename(target, extname(target))) throw new Error(mismatch);
+  const current = lstatSync(target, { bigint: true });
+  if (current.dev !== st.dev || current.ino !== st.ino || current.ctimeNs !== st.ctimeNs)
+    throw new Error("trajectory media changed during verification");
+}
+
+function publishMedia(candidate: string, target: string) {
+  try {
+    linkSync(candidate, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EOPNOTSUPP" && code !== "EPERM" && code !== "ENOSYS") throw error;
+    copyFileSync(candidate, target, constants.COPYFILE_EXCL);
+  }
+  unlinkSync(candidate);
+}
+
 export async function saveTrajectory(
   root: string,
   result: TrajectoryConversion & { file: string; mediaRoot?: string },
@@ -235,16 +285,26 @@ export async function saveTrajectory(
   const agent = join(orbit, "agent");
   const mediaRoot = result.mediaRoot ?? agent;
   const dir = join(orbit, "trajectory");
+  const media = join(dir, "media");
   privateDirectory(root, dir);
-  privateDirectory(root, join(dir, "media"));
+  if (result.media.length || lstatSync(media, { throwIfNoEntry: false }))
+    privateDirectory(root, media);
+  using scope = new DisposableStack();
+  const checkDir = holdDirectory(scope, dir);
+  const checkMedia = result.media.length ? holdDirectory(scope, media) : undefined;
+  const temp = mkdtempSync(join(dir, ".write-"));
+  const original = stagedDirectories(scope).reserve(temp);
+  const check = () => {
+    checkDir();
+    checkMedia?.();
+    if (directoryIdentity(temp) !== original)
+      throw new Error("trajectory staging directory changed");
+  };
+  const paths = new Map<string, string>();
+  const pending = new Map<string, number>();
   for (const asset of result.media) {
     if (!TRAJECTORY_MEDIA_PATH.test(asset.path)) throw new Error("unsafe trajectory media path");
-    const target = join(dir, asset.path);
-    if (existsSync(target)) {
-      if (!lstatSync(target).isFile() || lstatSync(target).isSymbolicLink())
-        throw new Error("unsafe trajectory media file");
-      continue;
-    }
+    let path = asset.path;
     let data: Buffer;
     if (asset.base64 !== undefined) data = Buffer.from(asset.base64, "base64");
     else {
@@ -263,11 +323,39 @@ export async function saveTrajectory(
         await readSessionInput(source, mediaRoot, 32 * 1024 * 1024, "base64"),
         "base64",
       );
+      // Native session references initially identify a source path, whose bytes can change.
+      path = mediaPath(data, asset.path);
+      paths.set(asset.path, path);
     }
-    writeFileSync(target, data, { mode: 0o600, flag: "wx" });
+    if (pending.has(path)) continue;
+    check();
+    const target = join(dir, path);
+    const existing = lstatSync(target, { throwIfNoEntry: false });
+    if (existing && !existing.isFile()) throw new Error("unsafe trajectory media file");
+    if (existing) await verifyMedia(target, data.length);
+    else {
+      writeFileSync(join(temp, basename(path)), data, { mode: 0o600, flag: "wx" });
+      pending.set(path, data.length);
+    }
   }
   const trajectory = redactTrajectory(result.trajectory, redact);
+  remapMedia(trajectory, paths);
   const current = join(dir, "trajectory.json");
+  const file = join(temp, "trajectory.json");
+  check();
+  writeFileSync(file, `${JSON.stringify(trajectory, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  // Stage every write before exposing media. A concurrent winner must match the same bytes.
+  check();
+  for (const [path, size] of pending) {
+    const target = join(dir, path);
+    try {
+      publishMedia(join(temp, basename(path)), target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      await verifyMedia(target, size);
+      check();
+    }
+  }
   // A report revision may have pinned the replaced document: keep its bytes under its digest. The
   // link only lasts until the rename below, so no file stays shared.
   if (previous && existsSync(current)) {
@@ -278,14 +366,7 @@ export async function saveTrajectory(
       if (!existsSync(kept)) linkSync(current, kept);
     }
   }
-  const temp = mkdtempSync(join(dir, ".write-"));
-  try {
-    const file = join(temp, "trajectory.json");
-    writeFileSync(file, `${JSON.stringify(trajectory, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    renameSync(file, current);
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
-  }
+  renameSync(file, current);
   return trajectory;
 }
 

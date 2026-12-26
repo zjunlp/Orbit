@@ -11,6 +11,15 @@ export const EXECUTION_LABELS: Record<BenchmarkExecution, string> = {
 
 export const COMPARISON_LIMIT = 4;
 
+export function preparationHref(entry: SupportedBenchmark, execution?: string | null) {
+  const query = new URLSearchParams({ mode: "resources", family: entry.id });
+  if (execution && entry.integrations.length > 1) {
+    const matches = entry.integrations.filter((route) => route.execution === execution);
+    if (matches.length === 1 && matches[0]?.id) query.set("integration", matches[0].id);
+  }
+  return `/benchmarks?${query}`;
+}
+
 export function readComparison(value: string | null, entries: SupportedBenchmark[]) {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const ids = [

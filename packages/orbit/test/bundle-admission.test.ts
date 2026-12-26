@@ -20,6 +20,7 @@ import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { agentHomeDir, installBundle } from "../src/harness/index.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
+import { stagedDirectories } from "../src/lib/creation.ts";
 import { RunService } from "../src/runs/service.ts";
 import { Store } from "../src/store/index.ts";
 import { requireAgent } from "../test-support/agents.ts";
@@ -237,6 +238,34 @@ it("propagates the revision digest to Run installation and refuses later directo
   expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toContain("Captured candidate");
 });
 
+it("discards generated MCP inputs on rollback without enrolling the original bundle", () => {
+  const f = fixture();
+  const staging = join(f.root, "trial");
+  const plan = (tools: boolean) => {
+    using scope = new DisposableStack();
+    const { reserve } = stagedDirectories(scope);
+    return toRunSpec(
+      {
+        image: "fixture",
+        agentTask: {
+          instruction: "Fixture",
+          tools: tools ? [{ name: "fixture-tool", command: ["fixture-mcp"] }] : undefined,
+        },
+      },
+      f.method,
+      f.benchmark,
+      "solve",
+      () => requireAgent("codex"),
+      { staging, expectedBundleDigest: f.digest, onStaged: reserve },
+    ).agentBundle;
+  };
+  expect(plan(false)).toBe(f.bundle);
+  const generated = plan(true);
+  if (!generated || generated === f.bundle) throw new Error("missing generated tool bundle");
+  expect(existsSync(generated)).toBe(false);
+  expect(inspectBundle(f.bundle).digest).toBe(f.digest);
+});
+
 it("validates the original candidate before adding MCP tools and pins the combined installation", () => {
   const f = fixture();
   const staging = join(f.root, "trial");
@@ -253,8 +282,7 @@ it("validates the original candidate before adding MCP tools and pins the combin
       f.benchmark,
       "solve",
       () => requireAgent("codex"),
-      staging,
-      f.digest,
+      { staging, expectedBundleDigest: f.digest },
     );
   const spec = plan();
   expect(spec.agentBundle).not.toBe(f.bundle);

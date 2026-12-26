@@ -36,7 +36,9 @@ export function sampleTasks(
     if (!t.supported) continue;
     const s = taskSuite(t);
     if (suite && s !== suite) continue;
-    bySuite.set(s, [...(bySuite.get(s) ?? []), t.id]);
+    const ids = bySuite.get(s) ?? [];
+    ids.push(t.id);
+    bySuite.set(s, ids);
   }
   const queues = [...bySuite.values()];
   const out: string[] = [];
@@ -222,31 +224,39 @@ export function judgeCalibration(t: Trial[], o: JudgeOptions = {}): CalibrationC
   return checks;
 }
 
+/** Only fields used to assess the policy, its execution window and cleanup. */
+export type CalibrationRun = Pick<Run, "id" | "state" | "cleanup" | "endedAt" | "stopRequested"> & {
+  lease: { state: string } | null;
+  spec: {
+    tags: { batch_attempt?: string };
+    params: { batchDigest?: string };
+    resources: { gpus: number };
+    services: { name: string }[];
+  };
+};
+
 /** Includes historical and unlinked owned Runs; missing references must be represented by null. */
-export function calibrationRunsClean(runs: ReadonlyMap<string, Run | null>): boolean {
-  return [...runs.values()].every(
-    (run) =>
-      run !== null &&
-      isTerminal(run.state) &&
-      run.cleanup === "done" &&
-      (!run.lease || run.lease.state === "released"),
-  );
+export function calibrationRunsClean(runs: ReadonlyMap<string, CalibrationRun | null>): boolean {
+  for (const run of runs.values())
+    if (
+      !run ||
+      !isTerminal(run.state) ||
+      run.cleanup !== "done" ||
+      (run.lease && run.lease.state !== "released")
+    )
+      return false;
+  return true;
 }
 
 /** Completion of the scored work from execution timestamps, never from delayed cleanup. */
 export function calibrationExecutionEnd(
   job: BenchJob,
   trials: Trial[],
-  runs: ReadonlyMap<string, Run | null>,
+  runs: ReadonlyMap<string, CalibrationRun | null>,
 ): string | null {
   if (job.spec.calibration?.mode !== "policy") return null;
   if (job.calibrationExecutionEndedAt) return job.calibrationExecutionEndedAt;
-  if (
-    job.state === "running" ||
-    !trials.length ||
-    trials.some((t) => t.state !== "done") ||
-    [...runs.values()].some((run) => !run || !isTerminal(run.state))
-  )
+  if (job.state === "running" || !trials.length || trials.some((t) => t.state !== "done"))
     return null;
   const rescoreSettled =
     job.state === "cancelled" ||
@@ -255,9 +265,13 @@ export function calibrationExecutionEnd(
     job.rescore?.state === "done" ||
     (job.rescore?.state === "started" && Boolean(job.rescore.note || trials[0]?.history.length));
   if (!rescoreSettled) return null;
-  const ends = [...trials.map((t) => t.endedAt), ...[...runs.values()].map((r) => r?.endedAt)];
-  if (ends.some((end) => !end || !Number.isFinite(Date.parse(end)))) return null;
-  return new Date(Math.max(...ends.map((end) => Date.parse(end as string)))).toISOString();
+  let end = -Infinity;
+  for (const trial of trials) end = Math.max(end, Date.parse(trial.endedAt ?? ""));
+  for (const run of runs.values()) {
+    if (!run || !isTerminal(run.state)) return null;
+    end = Math.max(end, Date.parse(run.endedAt ?? ""));
+  }
+  return Number.isFinite(end) ? new Date(end).toISOString() : null;
 }
 
 function reproducesOriginalScore(
@@ -284,14 +298,13 @@ function reproducesOriginalScore(
 export function calibrationReport(
   job: BenchJob,
   trials: Trial[],
-  runs?: ReadonlyMap<string, Run | null>,
+  runs?: ReadonlyMap<string, CalibrationRun | null>,
 ): CalibrationReport | null {
   const c = job.spec.calibration;
   if (!c) return null;
-  const relatedRuns = new Map([
-    ...trials.flatMap(trialRunIds).map((id) => [id, runs?.get(id) ?? null] as const),
-    ...(runs ?? []),
-  ]);
+  const relatedRuns = new Map(runs);
+  for (const trial of trials)
+    for (const id of trialRunIds(trial)) if (!relatedRuns.has(id)) relatedRuns.set(id, null);
   const clean = c.mode !== "policy" || calibrationRunsClean(relatedRuns);
   const executionEndedAt = calibrationExecutionEnd(job, trials, relatedRuns);
   // Cleanup is confirmed after the outcome; a pending one is not judged yet.

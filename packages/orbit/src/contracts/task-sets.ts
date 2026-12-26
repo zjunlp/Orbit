@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hasAsciiControl } from "./naming.ts";
 
 export const TASK_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const Sha256 = z.string().regex(/^[a-f0-9]{64}$/);
@@ -97,9 +98,7 @@ const TaskId = z
   .min(1)
   .max(4096)
   .refine(
-    (id) =>
-      id === id.trim() &&
-      !Array.from(id).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127),
+    (id) => id === id.trim() && !hasAsciiControl(id),
     "task IDs must fit on one line without surrounding whitespace",
   );
 export const TaskFileTasks = z

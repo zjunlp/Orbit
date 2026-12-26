@@ -78,9 +78,9 @@ function fixture() {
     throw new Error("candidate must not resolve an Agent CLI");
   });
   const run = (spec = adapter, m = method) =>
-    toRunSpec(spec, m, benchmark, "solve", definition, join(root, "staging"), undefined, {
-      task: "one",
-      seed: 3,
+    toRunSpec(spec, m, benchmark, "solve", definition, {
+      staging: join(root, "staging"),
+      identity: { task: "one", seed: 3 },
     });
   return { root, source, candidate, method, benchmark, adapter, definition, run };
 }
@@ -357,17 +357,11 @@ it("pins each public question and applies only that trial's prompt outside the c
   expect(planDigest({ spec })).not.toEqual(planDigest({ spec: original }));
   const make = () =>
     RunSpec.parse(
-      toRunSpec(
-        f.adapter,
-        method,
-        f.benchmark,
-        "solve",
-        f.definition,
-        join(f.root, "staging"),
-        undefined,
-        { task: "one", seed: 1 },
+      toRunSpec(f.adapter, method, f.benchmark, "solve", f.definition, {
+        staging: join(f.root, "staging"),
+        identity: { task: "one", seed: 1 },
         prompt,
-      ),
+      }),
     );
   const task = make().mounts.find((m) => m.target === "/orbit-candidate-task.json");
   assert(task?.source);

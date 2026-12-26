@@ -115,6 +115,7 @@ export function TaskFilePicker({
     request.current++;
     recovering.current = false;
     setMode(next);
+    setFiles([]);
     setGenerated(null);
     onChange({ required: next !== "manual" });
   };
@@ -141,7 +142,7 @@ export function TaskFilePicker({
         throw new Error("Choose the task file and its split.json manifest for this candidate.");
       if (file.size > TASK_FILE_LIMIT || (manifest && manifest.size > 1024 * 1024))
         throw new Error("Task files must be at most 8 MiB; split manifests at most 1 MiB.");
-      const input = await taskFileInput(
+      const { input, tasks } = await taskFileInput(
         new Uint8Array(await file.arrayBuffer()),
         manifest
           ? await manifest.text()
@@ -160,8 +161,7 @@ export function TaskFilePicker({
         );
       if (input.frozen && input.frozen.manifest.benchmark.registration !== benchmark)
         throw new Error("This split belongs to a different registered benchmark.");
-      if (token === request.current)
-        onChange({ required: true, input, tasks: taskFileTasks(input.content) });
+      if (token === request.current) onChange({ required: true, input, tasks });
     } catch (error) {
       if (token === request.current) onChange({ required: true, error: (error as Error).message });
     }

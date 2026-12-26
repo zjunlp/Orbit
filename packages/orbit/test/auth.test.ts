@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
 import type { Run } from "../src/contracts/index.ts";
 import { containerPath } from "../src/executor/layout.ts";
@@ -16,6 +16,7 @@ import {
   runMessage,
   urlHint,
 } from "../src/notify/index.ts";
+import { Store } from "../src/store/index.ts";
 import { requireAgent, testAgents } from "../test-support/agents.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "orbit-auth-"));
@@ -48,6 +49,20 @@ describe("redaction", () => {
   it("masks secrets for display", () => {
     expect(maskSecret("sk-ant-abcdefghijklmnop")).toBe("sk-…mnop");
     expect(maskSecret("short")).toBe("…");
+  });
+
+  it("keeps Unicode and redaction intact at every byte split, including overlapping values", async () => {
+    const secrets = ["abcdefgh", "abcdefgh123456", "123456ijklmnop", "测试内容测试内容"];
+    const redactor = new Redactor(secrets);
+    const data = Buffer.from("你🚀abcdefgh123456ijklmnop / 测试内容测试内容 / 完成🧪");
+    const expected = `你🚀${REDACTED} / ${REDACTED} / 完成🧪`;
+    for (let split = 0; split <= data.length; split++) {
+      const chunks = [data.subarray(0, split), data.subarray(split)];
+      let out = "";
+      for await (const chunk of Readable.from(chunks).pipe(redactor.stream()))
+        out += chunk.toString();
+      expect(out, `split at byte ${split}`).toBe(expected);
+    }
   });
 });
 
@@ -110,7 +125,7 @@ describe("harness", () => {
   const cli = join(dir, "codex-bin");
   writeFileSync(cli, "#!/bin/sh\necho codex-cli 9.9.9\n", { mode: 0o755 });
   const claude = join(dir, "claude-bin");
-  writeFileSync(claude, "#!/bin/sh\necho 1.0.0 (Claude Code)\n", { mode: 0o755 });
+  writeFileSync(claude, "#!/bin/sh\necho '1.0.0 (Claude Code)'\n", { mode: 0o755 });
   process.env.ORBIT_CODEX_DIR = cli;
   process.env.ORBIT_CLAUDE_BIN = claude;
   /** The registry's own lookup, so the test covers the shipped definitions and version probe. */
@@ -277,6 +292,86 @@ describe("notify", () => {
     const g = groupMessage("sw", [run("a", "succeeded", "sw"), run("b", "failed", "sw")]);
     expect(g.text).toContain("1 succeeded, 1 failed");
     expect(g.text).toContain("n-b: failed (exit code 1)");
+  });
+
+  it("preserves failure notifications if a log source is unavailable", async () => {
+    const store = new NotifyStore(join(dir, "missing-log.json"));
+    store.put({ name: "hook", kind: "webhook", url: "http://127.0.0.1:1/x", on: ["failed"] });
+    const n = new Notifier({
+      store,
+      groupRuns: () => [],
+      logTail: async () => {
+        throw new Error("unavailable");
+      },
+    });
+    const messages: string[] = [];
+    n.deliver = async (message) => {
+      expect(message.log).toBeUndefined();
+      messages.push(message.event);
+    };
+    await n.onTerminal(run("a", "failed"));
+    expect(messages).toEqual(["failed"]);
+  });
+
+  it("skips evidence and group queries when no target subscribes to the event", async () => {
+    const store = new NotifyStore(join(dir, "unsubscribed.json"));
+    store.put({ name: "hook", kind: "webhook", url: "http://127.0.0.1:1/x", on: ["succeeded"] });
+    const logTail = vi.fn(() => "");
+    const groupRuns = vi.fn(() => []);
+    const n = new Notifier({ store, groupRuns, logTail });
+    n.deliver = vi.fn(async () => {});
+    await n.onTerminal(run("a", "failed"));
+    await n.onTerminal(run("b", "succeeded", "g"));
+    expect(logTail).not.toHaveBeenCalled();
+    expect(groupRuns).not.toHaveBeenCalled();
+    expect(n.deliver).not.toHaveBeenCalled();
+  });
+
+  it("waits for older group members and reports every result beyond 10,000 Runs", async () => {
+    const db = new Store(":memory:");
+    try {
+      const store = new NotifyStore(join(dir, "large-group.json"));
+      store.put({ name: "hook", kind: "webhook", url: "http://127.0.0.1:1/x", on: ["group"] });
+      const n = new Notifier({
+        store,
+        groupRuns: (group) => db.finishedGroup(group),
+        logTail: () => "",
+      });
+      const sent: string[] = [];
+      n.deliver = async (message) => {
+        sent.push(message.text);
+        expect(message.runs).toHaveLength(10001);
+        expect(message.runs.at(-1)).toEqual({
+          id: "old",
+          state: "failed",
+          reason: "exit code 1",
+          spec: { group: "g", name: "n-old" },
+        });
+        expect(payload("webhook", message)).toMatchObject({
+          runs: expect.arrayContaining([
+            { id: "old", state: "failed", name: "n-old", group: "g", reason: "exit code 1" },
+          ]),
+        });
+      };
+      db.putRun(run("unrelated", "running", "other"));
+      db.putRun(run("old", "running", "g"));
+      const latest = run("new-10000", "succeeded", "g");
+      db.db
+        .prepare(`
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+        INSERT INTO runs(id,state,grp,created_at,doc)
+        SELECT 'new-' || i, 'succeeded', 'g', '2026-02-01', json_set(?, '$.id', 'new-' || i)
+        FROM n`)
+        .run(JSON.stringify(latest));
+      await n.onTerminal(latest);
+      expect(sent).toEqual([]);
+      const last = run("old", "failed", "g");
+      db.putRun(last);
+      await n.onTerminal(last);
+      expect(sent).toEqual([expect.stringContaining("10000 succeeded, 1 failed")]);
+    } finally {
+      db.close();
+    }
   });
 
   it("notifies single runs by state and groups once when the last run ends", async () => {

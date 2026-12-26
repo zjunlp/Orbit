@@ -31,6 +31,14 @@ jobs:
       - run: python3 -m pip install -r examples/sdk/requirements-ci.txt build uv twine
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
+      - name: Check the public site and workbench in Chromium
+        run: |
+          if chrome="$(command -v google-chrome)"; then
+            export ORBIT_CHROMIUM_PATH="$chrome"
+          else
+            pnpm --filter @zjunlp/orbit-web exec playwright-core install --only-shell chromium
+          fi
+          pnpm --filter @zjunlp/orbit-web test:browser:ci
       - run: pnpm test:embodied-sdk
       - run: pnpm smoke:package
       - run: pnpm pack:python

@@ -65,7 +65,8 @@ EB-Navigation 的时间轴同步播放原始第一视角、俯视和 `navigation
 动作曲线显示原生离散动作 ID。
 通过 **Channel** 选择单个通道或全部通道。动作批次数量较多时显示耗时中位数、最大值与最慢批次跳转。
 超过预览容量的长 episode 会抽样显示，并标为不完整；原始文件仍可下载，首尾与所保留记录的视频时间不变。
-已有的这两类 trial 可用 `orbit bench rescore "$JOB" --trial "$TRIAL"` 从保存证据生成时间线，无需重新运行策略或仿真。
+要为这两类已有的 trial 补生成时间线，将作业 ID 存入变量 `JOB`，运行 `orbit bench report "$JOB" --latest`，从 `TRIAL` 列取得对应 ID。
+将这个 ID 存入变量 `TRIAL`，运行 `orbit bench rescore "$JOB" --trial "$TRIAL"` 从保存证据生成时间线，无需重新运行策略或仿真。
 
 EFE MetaWorld+ standard/2.1 的 Harbor trial 会在评分后自动生成 `orbit-trajectory.json`：原生 journal 调用边界、已执行动作曲线、最终 reward 和 render 视频。
 **Agent at this time** 显示按调用时间关联的会话；完整度标注会话完整、只有环境或记录截断。原版 sidecar 没有保存 proprioception 时不显示身体状态曲线。

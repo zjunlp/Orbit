@@ -11,9 +11,12 @@ vi.mock("../src/lib/runs-store.ts", () => ({
   upsertRun: vi.fn(),
   useRuns: () => [],
   useRunsState: () => ({}),
+  useResuming: () => false,
 }));
 vi.mock("../src/lib/router.ts", () => ({
   useLocation: () => ({ query: new URLSearchParams("jobs=job") }),
+  useHistoryEntry: () => ({ position: 0, scope: "0" }),
+  useUnsavedChanges: vi.fn(),
   onLinkClick: vi.fn(),
   setQuery: vi.fn(),
 }));
@@ -43,18 +46,57 @@ const run = Run.parse({
   startedAt: null,
   endedAt: "2026-11-13T00:01:00Z",
 });
+function renderRun(value: Run) {
+  return renderToStaticMarkup(
+    <Overview
+      run={value}
+      metrics={{ data: undefined, error: null, loading: false, reload: () => {} }}
+      events={{ data: undefined, error: null, loading: false, reload: () => {} }}
+      now={0}
+      onTab={() => {}}
+    />,
+  );
+}
+
+const container = { image: "fixture" };
+const host = { backend: "process" };
+const project = "/linked-project";
+it.each([
+  [container, null, "/orbit"],
+  [{ ...container, project, snapshot: false }, null, "/workspace"],
+  [{ ...container, project }, "", "/workspace"],
+  [{ ...container, project }, "resolved dir/model", "/workspace/resolved dir/model"],
+  [{ ...container, project, workdir: "image" }, "src", "image default"],
+  [{ ...container, project, workdir: "/opt/task" }, "src", "/opt/task"],
+  [host, null, "Run directory"],
+  [{ ...host, project, snapshot: false }, null, project],
+  [{ ...host, project }, "src", "workspace/src (relative to Run directory)"],
+  [{ ...host, project, cwd: "/opt/runtime" }, "src", "/opt/runtime"],
+] as const)("shows the working directory for %j with snapshot %s", (spec, subdir, expected) => {
+  const value = Run.parse({
+    ...run,
+    spec: { command: ["pwd"], ...spec },
+    code:
+      subdir === null
+        ? null
+        : {
+            repo: "/repo",
+            subdir,
+            commit: null,
+            branch: null,
+            dirty: false,
+            changedFiles: [],
+            fileCount: 1,
+            bytes: 1,
+          },
+  });
+  const where = value.spec.backend === "process" ? "Host" : "Container";
+  expect(renderRun(value)).toContain(`<dt>${where} workdir</dt><dd class="mono">${expected}</dd>`);
+});
+
 it("renders unreported usage distinctly from reported zero on Run details", () => {
-  const render = (r: Run) =>
-    renderToStaticMarkup(
-      <Overview
-        run={r}
-        metrics={{ data: undefined, error: null, loading: false, reload: () => {} }}
-        now={0}
-        onTab={() => {}}
-      />,
-    );
-  expect(render(run)).toContain("Not recorded");
-  const html = render({ ...run, tokens });
+  expect(renderRun(run)).toContain("Not recorded");
+  const html = renderRun({ ...run, tokens });
   expect(html).toContain("input 0");
   expect(html).toContain("cached input not recorded");
   expect(html).toContain("cache write 0");
@@ -158,14 +200,7 @@ it("keeps unmeasured resource fields unknown in Run details and retains OOM", ()
     oomKilled: true,
   });
   const value = { ...run, usage };
-  const html = renderToStaticMarkup(
-    <Overview
-      run={value}
-      metrics={{ data: undefined, error: null, loading: false, reload: () => {} }}
-      now={0}
-      onTab={() => {}}
-    />,
-  );
+  const html = renderRun(value);
   expect(html).toContain("RAM not measured");
   expect(html).toContain("CPU not measured");
   expect(html).toContain("out of memory");

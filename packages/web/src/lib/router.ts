@@ -1,15 +1,82 @@
 // Minimal history router: all view state lives in the URL (path + query + hash) so every view is
 // shareable and survives reloads.
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import { rememberScroll } from "./scroll.ts";
 
 const listeners = new Set<() => void>();
 const notify = () => {
   for (const l of listeners) l();
 };
+type LeaveGuard = {
+  message: string;
+  current: URL;
+  stays: (current: URL, next: URL) => boolean;
+};
+const guards = new Set<LeaveGuard>();
+// Native fragment navigation adds an entry without going through navigate(). Tag the
+// initial entry too, so returning to it is distinct from visiting a new anchor.
+function markPosition(fallback: number): number {
+  const history = window.history;
+  const saved = history?.state?.orbitPosition;
+  if (Number.isSafeInteger(saved)) return saved;
+  history?.replaceState({ ...history.state, orbitPosition: fallback }, "");
+  return fallback;
+}
+
+let traversal = 0;
+let position = markPosition(0);
+// Retain a keyboard return target in memory only, outside the browser's history entries.
+let returnLink: { position: number; href: string; top: number } | undefined;
+let restoring: string | null = null;
+const href = () => location.pathname + location.search + location.hash;
+
+/** Keep edits in the form. Only history positions, never form contents, go into history.state. */
+export function useUnsavedChanges(
+  message: string | null,
+  stays: (current: URL, next: URL) => boolean,
+) {
+  useLayoutEffect(() => {
+    if (!message) return;
+    const guard = { message, current: new URL(location.href), stays };
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    guards.add(guard);
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      guards.delete(guard);
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [message, stays]);
+}
+
+function blocked(to: string): URL | null {
+  if (!guards.size) return null;
+  const next = new URL(to, location.href);
+  for (const { message, current, stays } of guards) {
+    if (next.href !== current.href && !stays(current, next) && !window.confirm(message))
+      return current;
+  }
+  return null;
+}
+
 // The old view is still mounted when the popstate handler runs, so its offsets can be saved here.
 window.addEventListener("popstate", () => {
-  rememberScroll();
+  const target = markPosition(position + 1);
+  if (restoring !== null) {
+    restoring = null;
+    if (position === target) return;
+  }
+  const stay = blocked(location.href);
+  if (stay) {
+    // popstate cannot be cancelled. Undo the traversal without adding a history entry.
+    if (position !== target) {
+      restoring = stay.pathname + stay.search + stay.hash;
+      history.go(position - target);
+    } else history.replaceState(history.state, "", stay);
+    return;
+  }
+  rememberScroll(target < position && returnLink?.position === target ? returnLink : undefined);
+  position = target;
+  traversal++;
   notify();
 });
 
@@ -23,11 +90,14 @@ export function safeDecode(s: string): string {
 }
 
 export function navigate(to: string, opts: { replace?: boolean } = {}) {
-  const cur = location.pathname + location.search + location.hash;
-  if (to === cur) return;
+  if (restoring !== null || to === href() || blocked(to)) return;
+  if (returnLink && position <= returnLink.position) returnLink = undefined;
   rememberScroll();
-  if (opts.replace) history.replaceState(null, "", to);
-  else history.pushState(null, "", to);
+  if (opts.replace) history.replaceState({ ...history.state, orbitPosition: position }, "", to);
+  else {
+    history.pushState({ orbitPosition: position + 1 }, "", to);
+    position++;
+  }
   notify();
 }
 
@@ -35,7 +105,13 @@ function subscribe(l: () => void) {
   listeners.add(l);
   return () => listeners.delete(l);
 }
-const snapshot = () => location.pathname + location.search + location.hash;
+const snapshot = () => restoring ?? href();
+
+/** A fresh selection can reuse a previous position but only Back and Forward should restore it. */
+export function useHistoryEntry() {
+  const scope = useSyncExternalStore(subscribe, () => String(traversal));
+  return { position, scope };
+}
 
 export interface Location {
   path: string;
@@ -69,13 +145,20 @@ export function setHash(hash: string) {
 }
 
 /** Intercepts plain left clicks on internal links. */
-export function onLinkClick(e: React.MouseEvent<HTMLAnchorElement>) {
+export function onLinkClick(e: React.MouseEvent<HTMLAnchorElement | SVGAElement>) {
   const a = e.currentTarget;
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
     return;
-  if (a.target || a.origin !== location.origin || a.hasAttribute("download")) return;
+  const url = a instanceof HTMLAnchorElement ? a : new URL(a.href.baseVal, a.baseURI);
+  if (a.getAttribute("target") || url.origin !== location.origin || a.hasAttribute("download"))
+    return;
   e.preventDefault();
-  navigate(a.pathname + a.search + a.hash);
+  const source =
+    e.detail === 0 && a === document.activeElement && a.hasAttribute("data-return-focus")
+      ? { position, href: url.href, top: a.getBoundingClientRect().top }
+      : undefined;
+  navigate(url.pathname + url.search + url.hash);
+  if (source && position === source.position + 1) returnLink = source;
 }
 
 /** Preserve saved views when moving or renaming pages. */

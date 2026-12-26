@@ -5,6 +5,7 @@ import {
   primaryMetric,
   resolveMetrics,
 } from "@zjunlp/orbit/metrics";
+import { memo } from "react";
 import { IconLayers } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { ReadStatus } from "../components/ReadStatus.tsx";
@@ -13,6 +14,7 @@ import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
 import { api, type MethodLine, type MethodRevisionEntry } from "../lib/api.ts";
 import { ago, dateTime, jobPath, trialPath } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
+import { useHorizontalScroll, useScrollRestore } from "../lib/scroll.ts";
 import { useAsync } from "../lib/use.ts";
 import "./hub.css";
 import "./bench/catalog.css";
@@ -71,13 +73,21 @@ export function ConfigurationsPage() {
     { resetKey: requestedMetric, poll: true, pollMs: 15000 },
   );
   const lines = (methods.data?.methods ?? []).filter((l) => l.revisions.length);
-  const q = (loc.query.get("q") ?? "").toLowerCase();
+  const q = (loc.query.get("q") ?? "").trim().toLowerCase();
   const shown = lines
     .filter((l) => `${l.name} ${l.agents.join(" ")}`.toLowerCase().includes(q))
     .sort((a, b) => ((a.revisions[0]?.firstAt ?? "") < (b.revisions[0]?.firstAt ?? "") ? 1 : -1));
   const selectedName = loc.query.get("m");
   const selected =
     selectedName === null ? shown[0] : lines.find((line) => line.name === selectedName);
+  const filters = {
+    requestedBenchmark: loc.query.get("b"),
+    requestedCondition: loc.query.get("c"),
+    requestedTasks: loc.query.get("tasks"),
+    requestedMetric,
+  };
+  const scrollKey = `configurations:${JSON.stringify([selected?.name, filters])}`;
+  const scroll = useScrollRestore<HTMLDivElement>(scrollKey, !!selected);
   const hidden = selected && !shown.includes(selected);
   const clearSearch = () => setQuery({ q: null });
   const revisions = lines.reduce((n, l) => n + l.revisions.length, 0);
@@ -91,7 +101,7 @@ export function ConfigurationsPage() {
   return (
     <>
       <TopBar crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "Setup history" }]} />
-      <div className="page configuration-history">
+      <div ref={scroll} data-scroll-key={scrollKey} className="page configuration-history">
         <div className="page-pad col" style={{ gap: 16 }}>
           <PageHeader
             title="Setup history"
@@ -187,7 +197,7 @@ export function ConfigurationsPage() {
                         </button>
                       </div>
                     )}
-                    <LineView line={selected} />
+                    <LineView line={selected} {...filters} scrollKey={scrollKey} />
                   </div>
                 ) : selectedName !== null ? (
                   <UnavailableSelection
@@ -211,11 +221,25 @@ export function ConfigurationsPage() {
   );
 }
 
-function LineView({ line }: { line: MethodLine }) {
-  const loc = useLocation();
+const LineView = memo(function LineView({
+  line,
+  scrollKey,
+  requestedBenchmark,
+  requestedCondition,
+  requestedTasks,
+  requestedMetric,
+}: {
+  line: MethodLine;
+  scrollKey: string;
+  requestedBenchmark: string | null;
+  requestedCondition: string | null;
+  requestedTasks: string | null;
+  requestedMetric?: string;
+}) {
+  const table = useHorizontalScroll<HTMLElement>(scrollKey);
   const benchmarks = [...new Set(line.revisions.flatMap((r) => r.results.map((x) => x.benchmark)))];
-  const benchmark = loc.query.get("b") ?? benchmarks[0] ?? "";
-  if (loc.query.has("b") && !benchmarks.includes(benchmark))
+  const benchmark = requestedBenchmark ?? benchmarks[0] ?? "";
+  if (requestedBenchmark !== null && !benchmarks.includes(benchmark))
     return (
       <UnavailableSelection
         kind="benchmark"
@@ -225,8 +249,8 @@ function LineView({ line }: { line: MethodLine }) {
     );
   const all = benchmarkSeries(line, benchmark);
   const conditions = [...new Set(all.map(({ x }) => x.condition))];
-  const condition = loc.query.get("c") ?? all.at(-1)?.x.condition;
-  if (loc.query.has("c") && !conditions.includes(condition ?? ""))
+  const condition = requestedCondition ?? all.at(-1)?.x.condition;
+  if (requestedCondition !== null && !conditions.includes(requestedCondition))
     return (
       <UnavailableSelection
         kind="evaluation conditions"
@@ -236,8 +260,8 @@ function LineView({ line }: { line: MethodLine }) {
     );
   const matching = all.filter(({ x }) => x.condition === condition);
   const taskSets = [...new Set(matching.map(({ x }) => x.taskSet))];
-  const taskSet = loc.query.get("tasks") ?? matching.at(-1)?.x.taskSet;
-  if (loc.query.has("tasks") && !taskSets.includes(taskSet ?? ""))
+  const taskSet = requestedTasks ?? matching.at(-1)?.x.taskSet;
+  if (requestedTasks !== null && !taskSets.includes(requestedTasks))
     return (
       <UnavailableSelection
         kind="task set"
@@ -248,8 +272,7 @@ function LineView({ line }: { line: MethodLine }) {
   const series = benchmarkSeries(line, benchmark, condition, taskSet);
   const metric = series[0]?.x.metric ?? SCORE;
   const metrics = series[0]?.x.metrics ?? [SCORE];
-  const requestedMetric = loc.query.get("metric");
-  if (requestedMetric !== null && !metrics.some((value) => value.name === requestedMetric))
+  if (requestedMetric !== undefined && !metrics.some((value) => value.name === requestedMetric))
     return (
       <UnavailableSelection
         kind="metric"
@@ -350,6 +373,7 @@ function LineView({ line }: { line: MethodLine }) {
         </div>
         <section
           className="matrix-wrap"
+          {...table}
           aria-label="Configuration version results"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users scroll the bounded version table
           tabIndex={0}
@@ -394,7 +418,7 @@ function LineView({ line }: { line: MethodLine }) {
       </section>
     </div>
   );
-}
+});
 
 function UnavailableSelection({
   kind,
@@ -570,6 +594,9 @@ function Trend({
   const validPts = pts.filter((p): p is typeof p & { py: number } => p.py !== null);
   const firstPt = validPts[0];
   const lastPt = validPts[validPts.length - 1];
+  const lastIndex = pts.length - 1;
+  // Reserve 48 SVG units for each six-character revision and its gap.
+  const labelStep = Math.ceil((lastIndex * 48) / (W - 2 * P));
   const baseline = H - P;
   const area =
     firstPt && lastPt && validPts.length >= 2
@@ -599,14 +626,15 @@ function Trend({
       ))}
       {area && <path d={area} className="area" />}
       <path d={path} className="line" />
-      {pts.map((p) => (
+      {pts.map((p, i) => (
         <g key={p.x.job + p.r.revision}>
           {p.lo !== null && p.hi !== null && (
             <line x1={p.px} x2={p.px} y1={p.lo} y2={p.hi} className="ci" />
           )}
           {p.py !== null && (
-            <a
+            <Link
               href={resultHref(p.x)}
+              tabIndex={-1}
               aria-label={`${p.r.revision}: ${fmtMetric(p.x.summary.metrics[metric.name]?.mean, metric)}, open ${p.x.reportRevision ? `report revision ${p.x.reportRevision}` : "evaluation"}`}
             >
               <circle
@@ -620,11 +648,13 @@ function Trend({
                   {p.x.summary.valid}/{p.x.summary.trials} valid · {ago(p.x.at)}
                 </title>
               </circle>
-            </a>
+            </Link>
           )}
-          <text x={p.px} y={H - 12} className="axis" textAnchor="middle">
-            {p.r.revision.slice(0, 6)}
-          </text>
+          {(i === lastIndex || (i % labelStep === 0 && i + labelStep <= lastIndex)) && (
+            <text x={p.px} y={H - 12} className="axis" textAnchor="middle">
+              {p.r.revision.slice(0, 6)}
+            </text>
+          )}
         </g>
       ))}
     </svg>

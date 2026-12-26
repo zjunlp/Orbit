@@ -67,14 +67,13 @@ def evaluation_samples(result, *, method=None):
     identity = job.get("revisions", {}).get(name, {}).get("identity")
     trials = {t["id"]: t for t in result["trials"]}
     artifacts = {a["run_id"]: a for a in result.get("artifacts", [])}
-    rows, seen = [], set()
+    rows = []
     for entry in chosen["entries"]:
-        trial = trials.get(entry["trial"])
-        if (not trial or entry["trial"] in seen or trial["method"] != name or
+        trial = trials.pop(entry["trial"], None)
+        if (not trial or trial["method"] != name or
                 any(entry.get(k) != trial.get(k) for k in
                     ("task", "seed", "sampleRef", "solveRunId", "verifyRunId"))):
             raise EvaluationError("sample differs from the adopted trial in the published report")
-        seen.add(entry["trial"])
         runs = dict.fromkeys([entry.get("solveRunId"), entry.get("verifyRunId")])
         rows.append({**entry, "job": job["id"], "method": name, "identity": identity,
                      "reportRevision": report["revision"], "metric": report["metric"],
@@ -82,7 +81,7 @@ def evaluation_samples(result, *, method=None):
                      "benchmarkContentDigest": (job.get("benchmarkContent") or {}).get("digest"),
                      "outcome": trial["outcome"],
                      "artifacts": [artifacts[run] for run in runs if run in artifacts]})
-    if seen != {t["id"] for t in trials.values() if t["method"] == name}:
+    if any(t["method"] == name for t in trials.values()):
         raise EvaluationError("published report does not cover all selected trials")
     return rows
 

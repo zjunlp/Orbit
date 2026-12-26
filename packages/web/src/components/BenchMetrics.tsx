@@ -9,6 +9,7 @@ import {
   type MetricStat,
   primaryMetric,
 } from "@zjunlp/orbit/metrics";
+import { useCallback } from "react";
 import type { Outcome } from "../lib/api.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { Link } from "./ui.tsx";
@@ -19,7 +20,11 @@ export function useMetric(metrics: MetricDef[]): [MetricDef, (name: string) => v
   const name = loc.query.get("metric");
   const m = metrics.find((x) => x.name === name) ?? primaryMetric(metrics);
   const primary = primaryMetric(metrics).name;
-  return [m, (n) => setQuery({ metric: n === primary ? null : n })];
+  const select = useCallback(
+    (n: string) => setQuery({ metric: n === primary ? null : n }),
+    [primary],
+  );
+  return [m, select];
 }
 
 export function MetricSwitch({

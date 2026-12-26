@@ -96,6 +96,7 @@ export async function freezePlan(
   } = parsed.data;
   checkBundleExpectations(spec, { expectedBundleDigests });
   const b = deps.library.benchmark(spec.benchmark);
+  deps.library.checkRuntime(b);
   const info = await deps.library.infoOf(b);
   if (
     expectedBenchmarkContentDigest &&
@@ -121,7 +122,7 @@ export async function freezePlan(
           `Policy calibration supports at most ${batch.maxEpisodes} episodes for ${b.name}`,
         );
       throw new UserError(
-        `${b.name} does not support fixed-batch policy calibration. Run an ordinary evaluation with orbit bench run --sample-plan, then rescore a completed trial with orbit bench rescore.`,
+        `${b.name} does not support fixed-batch policy calibration. Run an ordinary evaluation with \`orbit bench run ${b.name} --method model=policy,policyRef=${spec.methods[0]?.policyRef ?? "POLICY"} --sample-plan samples.json\`. Once the job finishes, rescore one trial with \`orbit bench rescore JOB --trial TRIAL\`.`,
       );
     }
     throw new UserError("batchSize exceeds the benchmark's declared fixed-batch support");
@@ -139,23 +140,23 @@ export async function freezePlan(
     expectedPolicyDigests,
   });
   resolveTaskSelection(spec, all);
-  checkTasksExist(spec, all, b.name);
+  const byId = new Map(all.map((task) => [task.id, task]));
+  checkTasksExist(spec, byId, b.name);
   if (spec.taskPrompts) {
     const prompts = spec.taskPrompts;
     if (spec.samplePlan || spec.methods.some((m) => m.candidate?.inputKind !== "text"))
       throw new UserError("taskPrompts require single-question text candidates");
-    const catalog = new Map(all.map((task) => [task.id, task.public?.prompt]));
     if (Object.keys(prompts).length !== spec.tasks.length)
       throw new UserError("taskPrompts must cover exactly the selected tasks");
     for (const id of spec.tasks) {
-      const prompt = catalog.get(id);
+      const prompt = byId.get(id)?.public?.prompt;
       if (!prompt || prompts[id]?.originalDigest !== contentDigest(prompt))
         throw new UserError(`${id}: candidate prompt differs from the public catalog`);
     }
   }
-  checkTaskMethods(spec, all);
+  checkTaskMethods(spec, byId);
   if (new Set(spec.tasks).size !== spec.tasks.length) throw new UserError("duplicate task IDs");
-  const taskSet = taskSetDigest(spec.tasks);
+  const taskSet = file?.taskSet ?? taskSetDigest(spec.tasks);
   if (expectedTaskSet && expectedTaskSet !== taskSet)
     throw new UserError("submitted task-set digest does not match the task file or selected tasks");
   checkPlanAgainstBenchmark(spec, all, info.capabilities);
@@ -456,16 +457,19 @@ async function methodRevisions(
 /** Lineage names methods of the job, a known parent revision and existing trials. */
 function checkLineage(deps: PlanningDeps, spec: BenchJobSpec): void {
   const names = new Set(spec.methods.map((m) => m.name));
-  let history: BenchJob[] | undefined;
-  const known = (rev: string) => {
-    history ??= deps.store.listJobs(-1);
-    return history.some((j) =>
-      j.spec.methods.some((m) => jobRevision(j, m.name)?.revision === rev),
-    );
-  };
+  const missing = new Set(Object.values(spec.lineage).flatMap((l) => (l.parent ? [l.parent] : [])));
+  if (missing.size) {
+    for (const job of deps.store.revisionHistory()) {
+      for (const method of job.spec.methods) {
+        const rev = jobRevision(job, method.name);
+        if (rev) missing.delete(rev.revision);
+      }
+      if (!missing.size) break;
+    }
+  }
   for (const [name, l] of Object.entries(spec.lineage)) {
     if (!names.has(name)) throw new UserError(`lineage names no method of this job: ${name}`);
-    if (l.parent && !known(l.parent))
+    if (l.parent && missing.has(l.parent))
       throw new UserError(`${name}: parent revision ${l.parent} is not in any job`);
     for (const t of l.informedBy)
       if (!deps.store.getTrial(t)) throw new UserError(`${name}: trial not found: ${t}`);
@@ -513,9 +517,8 @@ export function checkMethod(
 // ---- task selection and sample plans ----
 
 /** Every selected task admits every method kind (`BenchTask.methodLimit`). */
-export function checkTaskMethods(spec: BenchJobSpec, tasks: BenchTask[]): void {
-  const byId = new Map(tasks.map((t) => [t.id, t]));
-  for (const id of new Set(spec.tasks)) {
+export function checkTaskMethods(spec: BenchJobSpec, byId: ReadonlyMap<string, BenchTask>): void {
+  for (const id of spec.tasks) {
     const task = byId.get(id);
     if (!task?.methodLimit) continue;
     for (const m of spec.methods) {
@@ -564,11 +567,11 @@ export function resolveTaskSelection(spec: BenchJobSpec, tasks: BenchTask[]): { 
 /** Every selected task exists and is supported by the benchmark. */
 export function checkTasksExist(
   spec: BenchJobSpec,
-  tasks: BenchTask[],
+  byId: ReadonlyMap<string, BenchTask>,
   benchmarkName: string,
 ): void {
   for (const id of spec.tasks) {
-    const t = tasks.find((x) => x.id === id);
+    const t = byId.get(id);
     if (!t) throw new UserError(`task not found in ${benchmarkName}: ${id}`);
     if (!t.supported) throw new UserError(`task ${id} is not supported: ${t.reason}`);
   }

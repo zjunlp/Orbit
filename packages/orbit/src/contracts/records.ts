@@ -9,7 +9,37 @@ export const RunEvent = z.object({
 });
 export type RunEvent = z.infer<typeof RunEvent>;
 
-export const RunEvents = z.object({ events: z.array(RunEvent) });
+const eventPosition = z.number().int().nonnegative();
+export const MAX_EVENT_PAGE_SIZE = 1000;
+export const RunEventQuery = z
+  .object({
+    after: eventPosition.optional(),
+    through: eventPosition.optional(),
+    offset: eventPosition.optional(),
+    limit: z.number().int().min(1).max(MAX_EVENT_PAGE_SIZE),
+    view: z.enum(["review", "samples"]).optional(),
+  })
+  .refine((q) => q.through === undefined || q.through >= (q.after ?? 0), {
+    message: "through must be at least after",
+  });
+export type RunEventQuery = z.infer<typeof RunEventQuery>;
+
+export const RunEvents = z.object({
+  events: z.array(RunEvent),
+  /** Inclusive snapshot boundary for this page. Legacy reads return only events. */
+  through: eventPosition.optional(),
+  next: eventPosition.nullable().optional(),
+  /** Counts cover the entire cursor range, including rows outside the requested page. */
+  review: z
+    .object({
+      total: eventPosition,
+      samples: eventPosition,
+      stepCount: eventPosition,
+      steps: z.array(RunEvent),
+    })
+    .optional(),
+});
+export type RunEvents = z.infer<typeof RunEvents>;
 
 export const LogRevision = z.string().regex(/^[a-f0-9]{64}$/);
 

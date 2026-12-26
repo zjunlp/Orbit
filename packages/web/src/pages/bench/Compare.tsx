@@ -1,4 +1,5 @@
 import { comparisonMetric, fmtCi, fmtMetric, verdict } from "@zjunlp/orbit/metrics";
+import { memo, useMemo } from "react";
 import {
   CiBars,
   ciTitle,
@@ -7,17 +8,28 @@ import {
   useMetric,
 } from "../../components/BenchMetrics.tsx";
 import { IconCompare, IconX } from "../../components/icons.tsx";
+import { Pager, pageRange } from "../../components/Pager.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
-import { api, type BenchJob } from "../../lib/api.ts";
+import { api, type BenchCompare, type BenchJob, type ComparisonRead } from "../../lib/api.ts";
 import { formatTokenUsage, jobPath } from "../../lib/format.ts";
-import { setQuery, useLocation } from "../../lib/router.ts";
+import { setQuery, useHistoryEntry, useLocation } from "../../lib/router.ts";
+import { useHorizontalScroll, useScrollRestore } from "../../lib/scroll.ts";
 import { useAsync } from "../../lib/use.ts";
 import { Conditions } from "./Conditions.tsx";
 import { jobLabel } from "./common.tsx";
-import { changedRows, MAX_COMPARE_JOBS, withBaseline } from "./conditions.ts";
+import {
+  availablePair,
+  changedRows,
+  comparisonPair,
+  MAX_COMPARE_JOBS,
+  pairQuery,
+  withBaseline,
+} from "./conditions.ts";
 import "./workflow.css";
+
+const SavedConditions = memo(Conditions);
 
 export function BenchComparePage() {
   const loc = useLocation();
@@ -25,13 +37,13 @@ export function BenchComparePage() {
   const key = ids.join(",");
   const tooMany = ids.length > MAX_COMPARE_JOBS;
   const enabled = ids.length > 0 && !tooMany;
-  const cmp = useAsync(
-    async (signal) => ({
-      value: enabled ? await api.benchCompare(ids, signal) : null,
+  const cmp = useAsync<ComparisonRead & { receivedAt: string }>(
+    async (signal, previous) => ({
+      ...(await api.benchCompare(ids, signal, previous)),
       receivedAt: new Date().toISOString(),
     }),
     [key],
-    { resetKey: key, poll: enabled, pollMs: 5000 },
+    { enabled, resetKey: key, poll: enabled, pollMs: 5000 },
   );
   const c = cmp.data?.value;
   const legacy = Boolean(c && !c.jobs);
@@ -46,13 +58,30 @@ export function BenchComparePage() {
   const jobs = c?.jobs ?? (legacy ? selected.data?.jobs : undefined);
   const byId = new Map(jobs?.map((job) => [job.id, job]));
   const choose = `/bench${ids.length ? `?sel=${ids.map(encodeURIComponent).join(",")}` : ""}`;
+  const pair = c && comparisonPair(c.columns, loc.query);
+  const { position, scope } = useHistoryEntry();
+  const scrollKey = `comparison:${position}:${loc.query}`;
+  const ready = !!pair && (!legacy || !selected.loading);
+  const scroll = useScrollRestore<HTMLDivElement>(scrollKey, ready, scope);
+  const selectJobs = (next: string[]) => {
+    const remaining = c?.columns.filter((x) => next.includes(x.jobId)) ?? [];
+    const { baseline, target } = availablePair(remaining, pair?.baseline, pair?.target);
+    setQuery(
+      {
+        jobs: next.join(",") || null,
+        page: null,
+        ...((pair || !next.length) && pairQuery(baseline, target)),
+      },
+      { replace: false },
+    );
+  };
 
   return (
     <>
       <TopBar
         crumbs={[{ label: "Evaluations", href: "/bench" }, { label: "Compare evaluations" }]}
       />
-      <div className="page">
+      <div className="page" ref={scroll} data-scroll-key={ready ? scrollKey : undefined}>
         <div className="page-pad col" style={{ gap: 16 }}>
           <section className="col" style={{ gap: 10 }} aria-label="Selected evaluations">
             <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
@@ -61,11 +90,7 @@ export function BenchComparePage() {
                 Choose evaluations
               </Link>
               {ids.length > 0 && (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => setQuery({ jobs: null })}
-                >
+                <button type="button" className="btn sm ghost" onClick={() => selectJobs([])}>
                   Clear selection
                 </button>
               )}
@@ -79,6 +104,7 @@ export function BenchComparePage() {
                       <Link href={jobPath(id)}>{job ? jobLabel(job) : id}</Link>
                       <span className="faint">
                         {job ? `${job.spec.benchmark} · ${job.state}` : "Saved evaluation"}
+                        {job?.spec.name && job.spec.name !== id && ` · ${id}`}
                       </span>
                     </div>
                     <button
@@ -86,9 +112,7 @@ export function BenchComparePage() {
                       className="btn sm ghost"
                       aria-label={`Remove ${id} from comparison`}
                       title="Remove from comparison"
-                      onClick={() =>
-                        setQuery({ jobs: ids.filter((value) => value !== id).join(",") || null })
-                      }
+                      onClick={() => selectJobs(ids.filter((value) => value !== id))}
                     >
                       <IconX size={14} />
                     </button>
@@ -104,7 +128,7 @@ export function BenchComparePage() {
               <button
                 type="button"
                 className="btn sm"
-                onClick={() => setQuery({ jobs: ids.slice(0, MAX_COMPARE_JOBS).join(",") })}
+                onClick={() => selectJobs(ids.slice(0, MAX_COMPARE_JOBS))}
               >
                 Keep first {MAX_COMPARE_JOBS} selections
               </button>
@@ -120,11 +144,30 @@ export function BenchComparePage() {
               {c ? (
                 <>
                   {jobs ? (
-                    <Conditions jobs={jobs} />
+                    <SavedConditions jobs={jobs} />
                   ) : selected.loading ? (
                     <Loading what="Loading evaluation conditions" />
                   ) : null}
-                  <CompareView c={c} jobs={jobs} />
+                  {pair ? (
+                    <CompareView
+                      c={c}
+                      jobs={jobs}
+                      {...pair}
+                      stale={!!cmp.error}
+                      scrollKey={scrollKey}
+                    />
+                  ) : (
+                    <div role="alert" className="callout">
+                      The selected baseline and comparison setup are unavailable or identical.{" "}
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setQuery(pairQuery(), { replace: false })}
+                      >
+                        Use available setups
+                      </button>
+                    </div>
+                  )}
                 </>
               ) : cmp.loading ? (
                 <Loading what="Loading comparison" />
@@ -145,7 +188,7 @@ async function readConditions(ids: string[], signal: AbortSignal): Promise<Bench
     for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
       signal.throwIfAborted();
       try {
-        jobs.set(id, (await api.benchJob(id, signal)).job);
+        jobs.set(id, await api.benchJobOnly(id, signal));
       } catch (error) {
         signal.throwIfAborted();
         errors.push(`${id}: ${(error as Error).message}`);
@@ -157,35 +200,39 @@ async function readConditions(ids: string[], signal: AbortSignal): Promise<Bench
   return ids.flatMap((id) => jobs.get(id) ?? []);
 }
 
-type Compare = NonNullable<Awaited<ReturnType<typeof api.benchCompare>>>;
-
 /** One metric of a comparison: task matrix, means, paired Δ to the first column, ranking bars. */
-function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
+const CompareView = memo(function CompareView({
+  c: original,
+  jobs,
+  baseline,
+  target: selected,
+  stale,
+  scrollKey,
+}: {
+  c: BenchCompare;
+  jobs?: BenchJob[];
+  stale: boolean;
+  scrollKey: string;
+} & NonNullable<ReturnType<typeof comparisonPair>>) {
   const { query } = useLocation();
-  const linkedBaseline = original.columns.find(
-    (x) => x.jobId === query.get("baselineJob") && x.method === query.get("baselineMethod"),
-  );
-  const c = withBaseline(original, query.get("baseline") ?? linkedBaseline?.key ?? "", jobs);
-  const [metric, setMetric] = useMetric(c.metrics);
+  const scroll = useHorizontalScroll<HTMLElement>(scrollKey);
+  const base = baseline?.key;
+  const target = selected?.key;
+  const c = useMemo(() => withBaseline(original, base ?? "", jobs), [original, base, jobs]);
+  const [metric] = useMetric(c.metrics);
+  const jobHref = (id: string) => `${jobPath(id)}?metric=${encodeURIComponent(metric.name)}`;
   const st = c.stats[metric.name];
   const { forJob } = comparisonMetric(jobs, metric, c.columns);
   const paired = st?.pairedTasks ?? 0;
-  const base = c.columns[0]?.key;
   const col = (k: string) => st?.columns[k];
   const change = query.get("change") ?? "all";
-  const target =
-    c.columns.find((x) => x.key === query.get("target") && x.key !== base)?.key ??
-    c.columns.find(
-      (x) =>
-        x.jobId === query.get("targetJob") &&
-        x.method === query.get("targetMethod") &&
-        x.key !== base,
-    )?.key ??
-    c.columns[1]?.key;
-  const shown = changedRows(c, metric, base, target, change);
+  const search = query.get("q") ?? "";
+  const term = search.trim().toLowerCase();
+  const rows = changedRows(c, metric, base, target, change);
+  const shown = term ? rows.filter((row) => row.task.toLowerCase().includes(term)) : rows;
+  const range = pageRange(shown.length, query.get("page"));
+  const column = (key: string) => c.columns.find((x) => x.key === key);
   const delta = target ? col(target)?.diff : null;
-  const selected = c.columns.find((column) => column.key === target);
-  const baseline = c.columns[0];
   const shared = new Set(st?.pairedTaskIds);
   const comparable = (task: string) => !st?.pairedTaskIds || shared.has(task);
   const better = (a: number, b: number) => (metric.higherIsBetter ? a > b : a < b);
@@ -197,7 +244,14 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
           <select
             className="input"
             value={base ?? ""}
-            onChange={(e) => setQuery({ baseline: e.target.value })}
+            onChange={(e) => {
+              const next = column(e.target.value);
+              const other =
+                query.has("target") || query.has("targetJob")
+                  ? selected
+                  : original.columns.find((x) => x !== next);
+              setQuery(pairQuery(next, next === other ? baseline : other), { replace: false });
+            }}
           >
             {c.columns.map((column) => (
               <option key={column.key} value={column.key}>
@@ -213,7 +267,9 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
               <select
                 className="input"
                 value={target ?? ""}
-                onChange={(e) => setQuery({ target: e.target.value })}
+                onChange={(e) =>
+                  setQuery(pairQuery(baseline, column(e.target.value)), { replace: false })
+                }
               >
                 {c.columns
                   .filter((x) => x.key !== base)
@@ -229,7 +285,9 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
               <select
                 className="input"
                 value={change}
-                onChange={(e) => setQuery({ change: e.target.value })}
+                onChange={(e) =>
+                  setQuery({ change: e.target.value, page: null }, { replace: false })
+                }
               >
                 {[
                   ["all", "All"],
@@ -246,14 +304,28 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
             </label>
           </>
         )}
-        <span className="faint">
+        <label>
+          Find task
+          <input
+            className="input"
+            type="search"
+            placeholder="Task ID"
+            value={search}
+            onChange={(e) => setQuery({ q: e.target.value, page: null })}
+          />
+        </label>
+        <span className="faint" role="status">
           {shown.length}/{c.rows.length} tasks · filters do not change summary statistics
         </span>
       </div>
       <div className="comparison-overview">
-        <MetricSwitch metrics={c.metrics} value={metric} onChange={setMetric} />
+        <MetricSwitch
+          metrics={c.metrics}
+          value={metric}
+          onChange={(name) => setQuery({ metric: name, page: null }, { replace: false })}
+        />
         <div className="comparison-counts">
-          <b>Current results</b>
+          <b>{stale ? "Last loaded results" : "Current results"}</b>
           <span>
             {paired} of {c.rows.length} tasks shared by all setups
           </span>
@@ -285,7 +357,13 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
         </span>
       </div>
       <section className="card">
+        <Pager
+          range={range}
+          label="Task"
+          jump={(page) => setQuery({ page: page > 1 ? String(page) : null }, { replace: false })}
+        />
         <section
+          {...scroll}
           className="bench-comparison-results"
           aria-label="Evaluation comparison results"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must scroll the comparison table
@@ -297,13 +375,18 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
                 <th>Task</th>
                 {c.columns.map((x) => (
                   <th key={x.key}>
-                    <Link href={jobPath(x.jobId)}>{x.key}</Link>
+                    <Link href={jobHref(x.jobId)}>{x.key}</Link>
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {shown.map((r) => {
+              {shown.length === 0 && (
+                <tr>
+                  <td colSpan={c.columns.length + 1}>No tasks match these filters.</td>
+                </tr>
+              )}
+              {shown.slice(range.start, range.end).map((r) => {
                 const vals = r.values[metric.name] ?? {};
                 const present = Object.values(vals).filter((v): v is number => v !== null);
                 const best =
@@ -329,7 +412,7 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
                               metric={forJob(x.jobId)}
                               evaluation={v === null ? "unknown" : "valid"}
                               note={n}
-                              href={`${jobPath(x.jobId)}?view=list&task=${encodeURIComponent(r.task)}&method=${encodeURIComponent(x.method)}`}
+                              href={`${jobHref(x.jobId)}&view=list&task=${encodeURIComponent(r.task)}&method=${encodeURIComponent(x.method)}`}
                               title={
                                 v === null
                                   ? "no valid trial with this metric"
@@ -419,7 +502,7 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
               rows={c.columns.map((x) => ({
                 key: x.key,
                 label: x.key,
-                href: jobPath(x.jobId),
+                href: jobHref(x.jobId),
                 s: (paired > 0 ? col(x.key)?.paired : col(x.key)?.all) ?? null,
               }))}
             />
@@ -428,16 +511,16 @@ function CompareView({ c: original, jobs }: { c: Compare; jobs?: BenchJob[] }) {
       )}
     </>
   );
-}
+});
 
 function SetupChanges({
   jobs,
   columns,
 }: {
   jobs: BenchJob[];
-  columns: [Compare["columns"][number], Compare["columns"][number]];
+  columns: [BenchCompare["columns"][number], BenchCompare["columns"][number]];
 }) {
-  const fields = (column: Compare["columns"][number]) => {
+  const fields = (column: BenchCompare["columns"][number]) => {
     const job = jobs.find((item) => item.id === column.jobId);
     const method = job?.spec.methods.find((item) => item.name === column.method);
     if (!method || !job) return;

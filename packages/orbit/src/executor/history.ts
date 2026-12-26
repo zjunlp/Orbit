@@ -57,6 +57,7 @@ export class UsageHistory {
   private readonly create: () => NodeSampler;
   private readonly write: (id: string, message: string) => void;
   private readonly batch: (writes: () => void) => void;
+  private lastIssue?: string;
 
   /** `batch` wraps the writes of one window (all active Runs), e.g. in a single transaction. */
   constructor(
@@ -77,13 +78,7 @@ export class UsageHistory {
     const node = this.create();
     this.timers.push(
       setInterval(() => {
-        try {
-          this.batch(() => {
-            for (const [key, data] of this.active) this.flush(key, data);
-          });
-        } catch (error) {
-          console.error("orbit: could not record resource samples", error);
-        }
+        this.flush(this.active, this.batch);
         for (const key of this.active.keys()) this.active.set(key, bucket());
       }, this.config.historySec * 1000).unref(),
     );
@@ -116,39 +111,54 @@ export class UsageHistory {
     this.active.get(id)?.run.add(point, atMs);
   }
 
-  private flush(id: string, data: Bucket) {
-    const run = data.run.summarize();
-    const host = data.host.summarize();
-    const gpu = data.gpu.summarize();
-    if (!run && !host && !gpu) return;
+  private flush(entries: Iterable<[string, Bucket]>, batch?: UsageHistory["batch"]) {
+    let written = false;
+    let failed = false;
+    const warn = (error: unknown) => {
+      if (failed) return;
+      failed = true;
+      const issue = error instanceof Error ? error.message.slice(0, 512) : "write failed";
+      if (this.lastIssue === issue) return;
+      this.lastIssue = issue;
+      console.error("orbit: could not record resource samples", error);
+    };
+    const write = () => {
+      for (const [id, data] of entries) {
+        const run = data.run.summarize();
+        const host = data.host.summarize();
+        const gpu = data.gpu.summarize();
+        if (!run && !host && !gpu) continue;
+        try {
+          this.write(id, JSON.stringify({ fromMs: data.fromMs, toMs: Date.now(), run, host, gpu }));
+          written = true;
+        } catch (error) {
+          // One rejected sample need not prevent the remaining Runs from recording theirs.
+          warn(error);
+        }
+      }
+    };
     try {
-      this.write(
-        id,
-        JSON.stringify({
-          fromMs: data.fromMs,
-          toMs: Date.now(),
-          run,
-          host,
-          gpu,
-        }),
-      );
+      if (batch) batch(write);
+      else write();
+      // A row can succeed and still roll back at commit. Empty windows prove nothing.
+      if (written && !failed) this.lastIssue = undefined;
     } catch (error) {
-      console.error("orbit: could not record resource sample", error);
+      warn(error);
     }
   }
 
   finish(id: string) {
     const data = this.active.get(id);
     if (!data) return;
-    this.flush(id, data);
+    this.flush([[id, data]]);
     this.active.delete(id);
-    if (!this.active.size) {
-      for (const timer of this.timers) clearInterval(timer);
-      this.timers.length = 0;
-    }
+    if (!this.active.size) this.stop();
   }
 
   stop() {
-    for (const id of this.active.keys()) this.finish(id);
+    if (this.active.size) this.flush(this.active);
+    this.active.clear();
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers.length = 0;
   }
 }

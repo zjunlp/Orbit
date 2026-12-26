@@ -299,6 +299,14 @@ export const RunResume = z.object({
 });
 export type RunResumeInput = z.input<typeof RunResume>;
 
+export const RunNoteText = z.string().max(100_000);
+// Older daemons require "note". A conditional update must fail there, never silently overwrite.
+export const RunNoteUpdate = z.union([
+  z.strictObject({ note: RunNoteText }),
+  z.strictObject({ expected: RunNoteText, replacement: RunNoteText }),
+]);
+export type RunNoteUpdate = z.infer<typeof RunNoteUpdate>;
+
 export const RunCheckpoint = z.object({
   state: z.enum(["ready", "failed"]),
   imageId: z.string().nullable(),
@@ -963,6 +971,8 @@ export const CodeSnapshot = z.object({
   repo: z.string(),
   /** Project path relative to the repo root; the container starts in /workspace/<subdir>. */
   subdir: z.string(),
+  /** Captured main Dockerfile relative to the repository, null for an external build context. */
+  dockerfile: z.string().min(1).nullable().optional(),
   commit: z.string().nullable(),
   branch: z.string().nullable(),
   dirty: z.boolean(),
@@ -1129,13 +1139,51 @@ export const Run = z.object({
   after: AfterStatus.nullable().default(null),
   phases: z.array(RunPhase).default([]),
   stopRequested: z.enum(["cancel", "timeout"]).nullable().default(null),
-  /** Size of the run directory on disk, measured once the run is cleaned up. */
+  /** Bytes in this node's directory after cleanup and, for remote Runs, record synchronization. */
   sizeBytes: z.number().nullable().default(null),
   createdAt: z.string(),
   startedAt: z.string().nullable(),
   endedAt: z.string().nullable(),
 });
 export type Run = z.infer<typeof Run>;
+
+/** Fields used to charge an active lease against concurrency and chain limits. */
+export const AdmissionRun = Run.pick({ remote: true, origin: true, inferenceFree: true }).extend({
+  spec: z.object({
+    backend: RunSpec.shape.backend,
+    composeProjects: RunSpec.shape.composeProjects,
+    workload: RunSpec.shape.workload,
+  }),
+});
+export type AdmissionRun = z.infer<typeof AdmissionRun>;
+
+/** Run evidence used by report publication and comparison, independent of launch settings. */
+export const ReportRun = Run.pick({
+  id: true,
+  state: true,
+  cleanup: true,
+  startedAt: true,
+  endedAt: true,
+  tokens: true,
+  feedback: true,
+  trajectory: true,
+});
+export type ReportRun = z.infer<typeof ReportRun>;
+
+/** A process writes directly to its log. Cleanup can outlive the execution result. */
+export const needsLogRedaction = (run: Run) =>
+  run.spec.backend === "process" && (!isTerminal(run.state) || run.cleanup !== "done");
+
+/** The fields needed for a group notification, without per-Run configuration and evidence. */
+export const GroupRun = Run.pick({ id: true, state: true, reason: true }).extend({
+  spec: z.object({ name: RunSpec.shape.name, group: RunSpec.shape.group }),
+});
+export type GroupRun = z.infer<typeof GroupRun>;
+
+export const RunCompletion = Run.pick({ id: true, state: true, cleanup: true }).extend({
+  lease: Lease.pick({ state: true }).nullable(),
+});
+export type RunCompletion = z.infer<typeof RunCompletion>;
 
 export const RunSubmissionLookup = z.strictObject({ run: Run.nullable() });
 export type RunSubmissionLookup = z.infer<typeof RunSubmissionLookup>;

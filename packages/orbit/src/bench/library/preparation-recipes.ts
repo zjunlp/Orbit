@@ -1,12 +1,13 @@
-import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { lstatSync, realpathSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+import { physicalPath } from "../../config/paths.ts";
 import {
   type PreparationField,
   PreparationRecipe,
   type PreparationResource,
 } from "../../contracts/index.ts";
 import { UserError } from "../../lib/errors.ts";
+import { packageLayout } from "../../lib/package.ts";
 import { humanevalRecipe } from "./benchmarks/humaneval.ts";
 import { supportedBenchmarks } from "./benchmarks/index.ts";
 import { miniwobRecipe } from "./benchmarks/miniwob.ts";
@@ -1223,32 +1224,35 @@ export function preparationRecipes() {
 
 /** The installed package carries the same relative adapter / SDK layout as the source tree. */
 export function preparationBundle(): string {
-  let dir = dirname(fileURLToPath(import.meta.url));
-  for (let i = 0; i < 7; i++, dir = dirname(dir)) {
-    for (const root of [join(dir, "bench-assets"), dir])
-      if (existsSync(join(root, "examples/bench-adapters/humaneval/adapter.py"))) return root;
-  }
-  throw new Error(
-    "Benchmark preparation assets are missing; reinstall the complete Orbit package.",
+  const { benchmarks } = packageLayout();
+  if (lstatSync(benchmarks, { throwIfNoEntry: false })?.isDirectory()) return benchmarks;
+  throw new UserError(
+    `Benchmark assets are missing at ${benchmarks}. Reinstall the complete Orbit package.`,
+  );
+}
+
+/** Check the requested recipe's own files, independently of the other benchmarks. */
+export function preparationAsset(path: string, allowDirectory = false): string {
+  const bundle = preparationBundle();
+  const file = resolve(bundle, path);
+  try {
+    if (file.startsWith(`${bundle}/`) && realpathSync(file) === file) {
+      const info = statSync(file);
+      if ((info.isFile() && info.size > 0) || (allowDirectory && info.isDirectory())) return file;
+    }
+  } catch {}
+  throw new UserError(
+    `Benchmark asset unavailable at ${file}. Reinstall the complete Orbit package.`,
   );
 }
 
 /** Downloads stay outside the Orbit installation / source checkout, also through symlinks. */
 export function assertOutsideBundle(directory: string): void {
-  const assets = preparationBundle();
-  const bundle = basename(assets) === "bench-assets" ? dirname(dirname(assets)) : assets;
-  if (directory === bundle || directory.startsWith(`${bundle}/`))
+  const layout = packageLayout();
+  const bundle = layout.source ? layout.benchmarks : layout.root;
+  const inside = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
+  if (inside(bundle, directory) || inside(realpathSync(bundle), physicalPath(directory)))
     throw new UserError(
       "Keep downloaded benchmark resources outside the Orbit installation / source checkout.",
-    );
-  let ancestor = directory;
-  while (!existsSync(ancestor)) ancestor = dirname(ancestor);
-  const resolvedAncestor = realpathSync(ancestor);
-  if (
-    resolvedAncestor === realpathSync(bundle) ||
-    resolvedAncestor.startsWith(`${realpathSync(bundle)}/`)
-  )
-    throw new UserError(
-      "The download directory resolves inside the Orbit installation / source checkout.",
     );
 }

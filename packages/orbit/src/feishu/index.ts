@@ -9,6 +9,7 @@ import {
   type NotifyTarget,
   type Run,
 } from "../contracts/index.ts";
+import { RegistryError } from "../lib/private-json.ts";
 import {
   type Card,
   type FeishuApi,
@@ -87,9 +88,15 @@ export class FeishuBots {
 
   /** Connect new or changed app targets and close removed ones. */
   async sync(): Promise<void> {
-    const apps = this.deps.store
-      .targets()
-      .filter((t): t is FeishuAppTarget => t.kind === FEISHU_APP);
+    let apps: FeishuAppTarget[];
+    try {
+      apps = this.deps.store.targets().filter((t): t is FeishuAppTarget => t.kind === FEISHU_APP);
+    } catch (error) {
+      if (!(error instanceof RegistryError)) throw error;
+      this.stop();
+      this.deps.log(error.message);
+      return;
+    }
     for (const [name, bot] of this.bots) {
       const t = apps.find((a) => a.name === name);
       if (!t || keyOf(t) !== bot.key) {

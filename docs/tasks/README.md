@@ -8,6 +8,204 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261226](20261226-state-encoding.md) Preserve local settings when a record cannot be decoded
+- [20261226](20261226-registration-startup.md) Avoid scanning unrelated completed Runs during registration recovery
+- [20261226](20261226-dispatch-queue.md) Keep the daemon responsive while decoding the dispatch queue
+- [20261226](20261226-offline-usage.md) Validate CLI arguments before starting the daemon
+- [20261226](20261226-installation-errors.md) Report incomplete CLI installations before touching local state
+- [20261226](20261226-daemon-diagnostics.md) Bound unattended daemon diagnostics
+- [20261226](20261226-interrupted-lock.md) Recover interrupted lock publication and keep retries read-only
+- [20261226](20261226-snapshot-scratch.md) Keep snapshot Git objects on the Run disk
+- [20261226](20261226-database-recovery.md) Recognize an incomplete Orbit home before creating a database
+- [20261226](20261226-migration-backups.md) Protect SQLite snapshots and recover interrupted upgrades
+- [20261226](20261226-service-readiness.md) Wait for paused or restarting dependencies before executing a Run
+- [20261226](20261226-legacy-containers.md) Protect another Run’s main container during service cleanup
+- [20261226](20261226-state-permissions.md) Check state write access before submission and finish shutdown on read-only disks
+- [20261226](20261226-queue-rejections.md) Skip repeated full reads of unchanged local queue rejections
+- [20261226](20261226-release-install-checks.md) Verify npm, pip and uv from the same source snapshot
+- [20261226](20261226-docker-ownership.md) Persist the Docker container ID before starting a Run
+- [20261226](20261226-docker-volumes.md) Check service volume ownership and reclaim anonymous Docker volumes
+- [20261226](20261226-event-pages.md) Bound Run event reads across the API, workbench and sample export
+- [20261226](20261226-mirror-event-pages.md) Resume remote event synchronization from the last committed page
+- [20261226](20261226-mirror-sizes.md) Include completed remote mirrors in local folder sizes
+- [20261226](20261226-record-storage.md) Check the selected record disk before reading history or creating files
+- [20261226](20261226-image-lookup.md) Distinguish missing Docker images from failed inspections
+- [20261226](20261226-trajectory-sizes.md) Recount Run files after importing or rebuilding trajectories
+- [20261226](20261226-owned-cleanup.md) Clear owned read-only record directories without changing file modes
+- [20261226](20261226-input-review-bounds.md) Bound file reads by the reviewed input size
+- [20261226](20261226-worker-tree.md) Preserve bundle permissions and discard read-only staging
+- [20261226](20261226-concurrent-builds.md) Reuse concurrent builds and close unused Docker image commands
+- [20261226](20261226-install-guide.md) Explain storage selection, linked backups and replacing an installation
+- [20261226](20261226-build-cache.md) Resolve images once and reuse builds only with matching inputs
+- [20261226](20261226-snapshot-recipe.md) Select the captured Dockerfile for both local and remote builds
+- [20261226](20261226-shadowed-storage.md) Defer creation of a saved directory while another path is selected
+- [20261226](20261226-private-write-ownership.md) Retain ownership of a private write through replacement and rollback
+- [20261226](20261226-trajectory-media.md) Publish complete trajectory media and omit unused media directories
+- [20261226](20261226-trajectory-export-storage.md) Preserve export destinations across storage changes
+- [20261226](20261226-documented-commands.md) Separate previews, downloads and setup checks in copyable examples
+- [20261226](20261226-preflight-path-kinds.md) Reject non-directory working paths and non-file build recipes before Run admission
+- [20261226](20261226-snapshot-index.md) Isolate snapshot generation from Git index flags and repository hash formats
+- [20261226](20261226-snapshot-capture.md) Generate patches from the captured workspace and exclude Orbit storage
+- [20261226](20261226-sampling-write-errors.md) Summarize repeated sampling failures without skipping later writes
+- [20261226](20261226-worker-cache.md) Avoid accumulating uploads at a conflicting SSH worker cache path
+- [20261226](20261226-queue-log.md) Keep a queued Run on its original log across placement retries
+- [20261226](20261226-record-removal.md) Preserve replaced record directories and yield during file cleanup
+- [20261226](20261226-daemon-home.md) Keep automatic startup on the selected state directory
+- [20261226](20261226-config-writes.md) Keep config writes on the locked home and prepare storage after a successful write
+- [20261226](20261226-batch-deletion.md) Remove the leases of a Run batch in one database scan
+- [20261226](20261226-prepared-writes.md) Reuse fixed SQLite statements during Run and Trial updates
+- [20261226](20261226-queued-cancellation-lease.md) Look up the active lease of a queued Run during cancellation
+- [20261226](20261226-observer-dispatch.md) Skip worker registry reads when all known nodes are observers
+- [20261226](20261226-worker-admission.md) Match worker leases once per admission decision
+- [20261226](20261226-unseen-workers.md) Skip repeated node registry reads before worker discovery
+- [20261226](20261226-remote-leases.md) Read only active worker leases when evaluating the queue
+- [20261226](20261226-data-alias-permissions.md) Check permissions through an explicitly selected data link
+- [20261226](20261226-checkpoint-ownership.md) Keep checkpoint files and images tied to a committed capture
+- [20261226](20261226-remote-reassignment.md) Ignore delayed worker replies after a Run has been reassigned
+- [20261226](20261226-service-updates.md) Preserve user edits and cancellation while stopping services
+- [20261226](20261226-package-layout.md) Keep version, worker and workbench inside the current installation
+- [20261226](20261226-history-run-links.md) Reuse Trial Run links while moving Jobs and waiting on rescoring
+- [20261226](20261226-timeline-trial-reads.md) Skip batch plans and review text when reading a timeline
+- [20261226](20261226-timeline-last-trials.md) Compute the last two Trial release times in one pass
+- [20261226](20261226-incremental-run-events.md) Read new Run events and keep lifecycle steps visible
+- [20261226](20261226-timing-events.md) Read phase events without resource samples for timing views
+- [20261226](20261226-schedule-group-selection.md) Read all selected Job groups together when exporting a schedule
+- [20261226](20261226-config-export-reads.md) Skip unused Trial data when exporting experiment configurations
+- [20261226](20261226-comparison-trial-reads.md) Read smaller Trial records for comparisons and configuration history
+- [20261226](20261226-usage-records.md) Avoid holding every Trial in memory when reading resource usage
+- [20261226](20261226-profile-timeline-memory.md) Build profiles as each Job timeline arrives
+- [20261226](20261226-schedule-reads.md) Read relevant schedule evidence and label candidate profiles
+- [20261226](20261226-sdk-path-startup.md) Load only the requested local CLI command
+- [20261226](20261226-config-startup.md) Load only the configuration command for direct CLI reads
+- [20261226](20261226-cli-version-startup.md) Read the installed version without loading all CLI commands
+- [20261226](20261226-submission-lookup.md) Show a lookup command when an evaluation submission loses its reply
+- [20261226](20261226-pair-task-counts.md) Identify the tasks used for each comparison difference
+- [20261226](20261226-cli-evaluation-reasons.md) Show recorded evaluation failure categories while waiting and inspecting a Job
+- [20261226](20261226-rescore-trial-id.md) Find Trial IDs for selective rescoring
+- [20261226](20261226-targeted-rescore-reads.md) Read selected Trials when rescoring a few samples
+- [20261226](20261226-cli-rescore-progress.md) Show pending results in the evaluation detail table
+- [20261226](20261226-cli-wait-interruption.md) Show the Run ID and a way to continue after a wait loses its connection
+- [20261226](20261226-sweep-interruption.md) Show how to inspect a sweep after a submission error
+- [20261226](20261226-cli-confirmation-reads.md) Load only the detail needed to confirm Job removal
+- [20261226](20261226-cli-wait-table.md) Trim the final response when waiting for an evaluation in a terminal
+- [20261226](20261226-cli-job-table.md) Load less evidence when printing a Job in the terminal
+- [20261226](20261226-cli-history-memory.md) Reduce memory use when listing all evaluations in the terminal
+- [20261226](20261226-dataset-mount-reads.md) Reuse parsed dataset paths during scheduling
+- [20261226](20261226-registration-owner.md) Find the Run behind an install or download
+- [20261226](20261226-cli-install-recovery.md) Show how to resume an interrupted install or download
+- [20261226](20261226-cli-accepted-runs.md) Show the first accepted Run while submitting a sweep or installing an Agent
+- [20261226](20261226-concurrent-sweep-groups.md) Keep concurrent unnamed sweeps in separate groups
+- [20261226](20261226-gpu-list-spaces.md) Accept spaces between GPU identifiers in Run and sweep commands
+- [20261226](20261226-sweep-parameters.md) Append repeated sweep values and keep long parameters intact
+- [20261226](20261226-local-cli-input.md) Parse local command inputs before starting the daemon
+- [20261226](20261226-request-id-default.md) Preserve explicit evaluation request IDs
+- [20261226](20261226-sdk-path.md) Resolve the Python evaluation SDK inside its own installation
+- [20261226](20261226-terminal-cleanup-status.md) Show outstanding cleanup in Run listings
+- [20261226](20261226-cancellation-feedback.md) Show pending cancellation in the CLI
+- [20261226](20261226-queued-output.md) Prepare Run output at dispatch and cancel unstarted work without Docker
+- [20261226](20261226-cli-explicit-inputs.md) Preserve explicit paths and Agent version choices
+- [20261226](20261226-cli-file-inputs.md) Resolve local file inputs consistently across CLI commands
+- [20261226](20261226-cli-numbers.md) Reject numeric CLI input that would silently change a submission
+- [20261226](20261226-folder-display.md) Keep folder paths and totals consistent across the CLI and Web
+- [20261226](20261226-job-confirmation.md) Count shared Runs once in the Job removal prompt
+- [20261226](20261226-batch-folder-reads.md) Reuse the owner Job when moving a selection of Runs
+- [20261226](20261226-move-jobs.md) Move shared Runs once and keep new Runs in the current Job folder
+- [20261226](20261226-cli-directories.md) Resolve quoted storage paths without creating a literal home prefix
+- [20261226](20261226-first-write.md) Publish complete sampling defaults and clean failed lock candidates
+- [20261226](20261226-run-lookup.md) Reuse a prepared statement for Run lookups
+- [20261226](20261226-adaptive-lease-reads.md) Reduce Run reads during adaptive scheduling with an empty queue
+- [20261226](20261226-usage-shared-batches.md) Read each shared solve once when summarizing resource usage
+- [20261226](20261226-causal-diagnostics.md) Compute historical forecast errors from observations as they become known
+- [20261226](20261226-worker-lease-snapshot.md) Derive node capacity and active leases from the same read
+- [20261226](20261226-scheduler-allocation.md) Reuse per-card capacity within one multi-role allocation
+- [20261226](20261226-run-stream.md) Bound pending Run updates per client and isolate waiter read failures
+- [20261226](20261226-feedback-queue-state.md) Read queue state directly during feedback ranking
+- [20261226](20261226-queue-resource-copy.md) Copy only resource fields changed by queue reservations
+- [20261226](20261226-scheduler-passes.md) Reuse rejection checks and avoid repeated queue history
+- [20261226](20261226-package-first-launch.md) Open the local workspace directly from package instructions
+- [20261226](20261226-guide-workflows.md) Separate previews from submissions in the CLI guides
+- [20261226](20261226-deadlines.md) Keep background checks and long Run deadlines active across storage failures
+- [20261226](20261226-install-journey.md) Distinguish the installed and source versions and explain removal
+- [20261226](20261226-queue-owner-read.md) Check queue protection without loading the full owner Run
+- [20261226](20261226-runs-filter-text.md) Reuse unchanged Run text during search
+- [20261226](20261226-resource-queue-search.md) Reuse the Run index for resource queue searches
+- [20261226](20261226-queue-reads.md) Read only the queued Run fields needed by resources, heartbeats and estimates
+- [20261226](20261226-disk-accounting.md) Leave incomplete Run size readings open for another scan
+- [20261226](20261226-worker-storage.md) Verify the worker data directory during code bundle transfers
+- [20261226](20261226-image-cancellation.md) Keep image inspection failures separate from cancellation
+- [20261226](20261226-launch-recovery.md) Recover a created Docker container after a failed startup write
+- [20261226](20261226-process-start.md) Persist the process identity before releasing a native command
+- [20261226](20261226-database-writes.md) Preserve storage errors and keep Run changes atomic after SQLite rollback
+- [20261226](20261226-remote-mirror.md) Protect local files while copying remote records
+- [20261226](20261226-cli-reuse.md) Reuse the active daemon, accepted Run identities and common sweep settings
+- [20261226](20261226-run-group-cost.md) Reuse Run group statistics while navigating
+- [20261226](20261226-multi-method-scans.md) Avoid repeated trial scans for multi-method summaries and reports
+- [20261226](20261226-benchmark-inputs.md) Report invalid submission and registration options before opening inputs or connecting
+- [20261226](20261226-admission-fields.md) Validate only the stored Run fields used for lease accounting
+- [20261226](20261226-report-filter-cost.md) Avoid recalculating the duration distribution for each search keystroke
+- [20261226](20261226-job-only-result.md) Read job records without current trials when opening a published result
+- [20261226](20261226-local-start-count.md) Count all pending local starts without reading full Run history
+- [20261226](20261226-artifact-preview-updates.md) Keep an unchanged artifact preview during elapsed time updates
+- [20261226](20261226-updated-trial-outputs.md) Refresh reports and grader results after a same-path rewrite
+- [20261226](20261226-experiment-summary-export.md) Reuse method summaries in experiment exports
+- [20261226](20261226-experiment-export-memory.md) Stream evaluation details into experiment exports
+- [20261226](20261226-revision-lookup.md) Resolve parent method revisions without retaining complete evaluations
+- [20261226](20261226-export-file-receipt.md) Keep experiment file receipts short
+- [20261226](20261226-repeated-cli-selection.md) Collect repeated CLI options and filter exported jobs in linear time
+- [20261226](20261226-cli-output-files.md) Write evaluation configurations and artifacts to the requested local paths
+- [20261226](20261226-imported-task-rows.md) Parse selected task IDs once during browser import
+- [20261226](20261226-task-file-characters.md) Scan task names without allocating an array per ID
+- [20261226](20261226-split-task-inputs.md) Avoid reading task file trees for a split
+- [20261226](20261226-task-split-listing.md) Reuse the supported task listing for split allocation
+- [20261226](20261226-frozen-task-digests.md) Reuse digests during frozen task file import
+- [20261226](20261226-evaluation-selection-sets.md) Avoid duplicate task sets during evaluation checks
+- [20261226](20261226-task-selection-renders.md) Reuse the selected task set while editing an evaluation
+- [20261226](20261226-job-file-selection.md) Keep task imports and search results aligned with the visible step
+- [20261226](20261226-explicit-split-manifest.md) Keep an explicitly chosen split manifest attached to the task selection
+- [20261226](20261226-evaluation-preset-selection.md) Open the requested benchmark when restoring an evaluation draft
+- [20261226](20261226-task-file-paths.md) Honor explicit CLI task selection files and their adjacent manifests
+- [20261226](20261226-usage-page-start.md) Return to the first visible task after paging resource usage
+- [20261226](20261226-trial-matrix-columns.md) Keep the selected configuration visible in the Trial matrix
+- [20261226](20261226-result-filter-counts.md) Count result options within the selected Trials
+- [20261226](20261226-filtered-trial-navigation.md) Return to the same filtered Trial list from Solve and Verify
+- [20261226](20261226-checkpoint-resume-hints.md) Show usable checkpoint recovery commands
+- [20261226](20261226-cleanup-inspection.md) Point failed evaluation waits to the affected Run
+- [20261226](20261226-cli-run-commands.md) Show copyable commands when inspecting Runs and recovering waits
+- [20261226](20261226-cli-output-and-calibration.md) Respect slow log readers and calibration wait limits, show historical verification Runs
+- [20261226](20261226-linked-evaluation-tasks.md) Keep linked task selections and files with their source environment
+- [20261226](20261226-evidence-score-pages.md) Reduce work on the first page of a large score query
+- [20261226](20261226-evidence-reads.md) Read the latest trajectory error and reuse Run queries
+- [20261226](20261226-evidence-selection-inputs.md) Preserve explicit sample selection in queries and exports
+- [20261226](20261226-evidence-cursor-revision.md) Pin the original report in evidence pagination hints
+- [20261226](20261226-scoring-trial-reads.md) Skip batch plans when reading report evidence
+- [20261226](20261226-evidence-pagination.md) Continue evidence queries supplied as JSON
+- [20261226](20261226-smoke-cleanup.md) Explain why a successful smoke command can block submission
+- [20261226](20261226-hardware-feasibility.md) Reuse hardware probes without computing admission on each submission
+- [20261226](20261226-run-check-latency.md) Run independent preflight checks concurrently and catch invalid folders before smoke runs
+- [20261226](20261226-run-page-keys.md) Page Run keys before reading documents
+- [20261226](20261226-retained-job-reads.md) Decode stored Jobs and report revisions one row at a time
+- [20261226](20261226-history-cursors.md) Seek to Run and evaluation history cursors
+- [20261226](20261226-group-wait.md) Reuse terminal results in text group waits
+- [20261226](20261226-group-targets.md) Resolve complete Run groups before waiting or confirming deletion
+- [20261226](20261226-state-ownership.md) Keep live registrations and admission tied to the original state directory
+- [20261226](20261226-temporary-ownership.md) Check temporary process inputs before creating or removing them
+- [20261226](20261226-bundle-reuse.md) Release unused uploads and verify cached worker bundles before admission
+- [20261226](20261226-cleanup-retry.md) Bound cleanup retries and recheck blocked credentials after repairs
+- [20261226](20261226-live-storage.md) Check the active data path before changing storage settings
+- [20261226](20261226-folder-export.md) Export complete records without overwriting linked files
+- [20261226](20261226-registry-recovery.md) Keep Run recovery, cancellation and filtered logs available after profile damage
+- [20261226](20261226-private-registries.md) Preserve damaged local registrations and diagnose them without revealing private fields
+- [20261226](20261226-local-footprint.md) Validate configured paths and keep adapter source directories clean
+- [20261226](20261226-record-files.md) Read Run evidence safely and preserve replaced directories during deletion
+- [20261226](20261226-history-guards.md) Checkpoint and registration safeguards for long Run histories
+- [20261226](20261226-temporary-env.md) Keep private Docker inputs short-lived
+- [20261226](20261226-process-plans.md) Retain managed process plans with their Runs
+- [20261226](20261226-release-package.md) Shared adapter build and installed CPU tutorial
+- [20261226](20261226-storage-root.md) Keep retained records bound to their data directory
+- [20261226](20261226-state-space.md) Protect space for local state and pause new dispatch
+- [20261226](20261226-process-snapshots.md) Confirm untagged native snapshots and coalesce Docker scans
+- [20261225](20261225-daemon-lifecycle.md) Local daemon discovery, shutdown and state directories
+- [20261225](20261225-sdk-install.md) Evaluation SDK installation from read-only CLI packages
 - [20261225](20261225-product-polish.md) Local storage, installation and first evaluation
 - [20261225](20261225-review-integrity.md) Submission integrity, restart recovery and comparable evaluation results
 - [20261224](20261224-main-review.md) Release assets, recovery, evaluation consistency and portable execution
@@ -177,6 +375,44 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Agents, auth, plugins, notifications
 
+- [20261226](20261226-codex-probe.md) Keep Codex version checks out of the user login directory
+- [20261226](20261226-plugin-source.md) Keep default plugin sources and explicit local paths distinct
+- [20261226](20261226-local-login.md) Separate local device login prompts from profile results
+- [20261226](20261226-agent-lookup.md) Resolve one Agent without sorting and parsing every definition
+- [20261226](20261226-agent-probes.md) Recheck updated Agent CLIs and share concurrent version probes
+- [20261226](20261226-resource-listing-errors.md) Surface resource file errors in task and coverage text
+- [20261226](20261226-benchmark-resources.md) Check resource files before benchmark discovery and reject blocking inputs
+- [20261226](20261226-large-summary-inputs.md) Keep large sample inputs out of evaluation list reads
+- [20261226](20261226-overview-summaries.md) Reuse unchanged Job summaries across Overview requests
+- [20261226](20261226-review-during-rescore.md) Keep evidence links on the correct trial while rescoring
+- [20261226](20261226-matrix-task-column.md) Keep task names visible in wide evaluation matrices
+- [20261226](20261226-artifact-list-renders.md) Reuse the artifact listing during unrelated Run updates
+- [20261226](20261226-trial-id-search.md) Find a Trial from a CLI report by its Trial or Run ID
+- [20261226](20261226-timing-return-position.md) Restore the timing table position after inspecting a Run
+- [20261226](20261226-configuration-chart-links.md) Open setup chart results without reloading the application
+- [20261226](20261226-pasted-job-search.md) Find evaluations and setups by pasting names
+- [20261226](20261226-configuration-history-navigation.md) Return to the same row in setup history and keep the chart readable
+- [20261226](20261226-configuration-table-paint.md) Limit repainting when searching long setup histories
+- [20261226](20261226-configuration-filter-render.md) Keep setup history responsive while filtering the configuration names
+- [20261226](20261226-matrix-position.md) Keep the selected column when returning to an evaluation matrix
+- [20261226](20261226-conversation-reconnect.md) Keep the synthetic conversation visible across reconnects
+- [20261226](20261226-comparison-history-entries.md) Restore the comparison row on browser Back and Forward
+- [20261226](20261226-comparison-return.md) Restore the comparison position after inspecting a score
+- [20261226](20261226-method-comparison-inputs.md) Skip comparison data for a single evaluation per condition
+- [20261226](20261226-configuration-history-pairs.md) Skip Trial details when configuration history has no other revision to compare
+- [20261226](20261226-configuration-history-reads.md) Load live Trial details only for methods with valid results
+- [20261226](20261226-method-task-sets.md) Reuse live task sets and compare stored overrides directly
+- [20261226](20261226-method-comparisons.md) Reuse ordered history for configuration comparisons
+- [20261226](20261226-settings-profile-copy.md) Copy one authentication command at a time
+- [20261226](20261226-profile-test-evidence.md) Associate credential test results with the current profile
+- [20261226](20261226-profile-onboarding.md) Guide evaluation setup to the selected Agent
+- [20261226](20261226-agent-profile-shortcut.md) Open the credential command for the selected Agent in place
+- [20261226](20261226-compatibility-selection.md) Keep compatibility actions near the selected cell
+- [20261226](20261226-agent-catalog-trials.md) Summarize Trials only for Agent CLI usage in the catalog
+- [20261226](20261226-agent-catalog-evidence.md) Read a single valid Trial for each Agent evidence link
+- [20261226](20261226-setup-prompts.md) Make profile commands usable and stop repeating storage setup hints
+- [20261226](20261226-agent-version-hint.md) Include the required profile in Agent version examples
+- [20261226](20261226-agent-install.md) Isolate Agent installs and protect in-use releases during removal
 - [20261220](20261220-miniswe-rsi.md) Editable mini-SWE-agent workspace and fixed HarnessGrad editor
 - [20261218](20261218-harbor-cancellation.md) Give Docker a separate deadline to confirm Agent cancellation and skip grading on failure
 - [20261219](20261219-workspace-trajectory-owner.md) Publish private workspace trajectories with the Agent home owner
@@ -201,6 +437,108 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Bench core: protocol, validity, metrics, reports
 
+- [20261226](20261226-cli-evaluation-inputs.md) Validate evaluation and setup requests before connecting
+- [20261226](20261226-calibration-teardown.md) Finish synthetic calibration recovery before closing SQLite
+- [20261226](20261226-conditional-evaluation-reads.md) Skip repeated reads of unchanged evaluation details and pending waits
+- [20261226](20261226-tutorial-conflicts.md) Reject tutorial directory conflicts before creating temporary files
+- [20261226](20261226-report-read-pages.md) Read short report Run documents in batches
+- [20261226](20261226-report-cleanup.md) Avoid rebuilding shared cleanup reports for each batch member
+- [20261226](20261226-cancel-open-trials.md) Limit cancellation work to pending trials and active Runs
+- [20261226](20261226-job-deletion-scope.md) Reject a confirmed Job deletion when the retained Runs have changed
+- [20261226](20261226-active-plans.md) Share immutable plans across interleaved evaluations with bounded retention
+- [20261226](20261226-solve-staging.md) Roll back generated candidate and MCP inputs on failed Run admission
+- [20261226](20261226-sdk-history-artifacts.md) Collect SDK history artifacts as each page arrives
+- [20261226](20261226-export-profile-reads.md) Load profiles once per nonempty export page
+- [20261226](20261226-paged-export.md) Write exported sample evidence one page at a time
+- [20261226](20261226-sdk-history-rows.md) Stream score entries when rebuilding SDK history
+- [20261226](20261226-adopted-sample-reads.md) Reduce temporary allocations when reading adopted samples
+- [20261226](20261226-sdk-snapshot-memory.md) Release candidate bytes between SDK snapshot checks
+- [20261226](20261226-trajectory-page-memory.md) Keep raw trajectory copies only for shared Runs within an evidence page
+- [20261226](20261226-sdk-wait-resume.md) Show the Job ID when an SDK wait loses the connection
+- [20261226](20261226-sdk-invalid-details.md) Include the affected Trial and a follow-up command in SDK evaluation errors
+- [20261226](20261226-sdk-scope-memory.md) Reduce temporary memory when matching report samples to an SDK ticket
+- [20261226](20261226-checkpoint-plan-reuse.md) Reuse an identical request plan on SDK checkpoint replay
+- [20261226](20261226-rsi-cli-selection.md) Use the SDK default command in HarnessGrad and FlashRSI
+- [20261226](20261226-sdk-cli-fallback.md) Find Orbit from an unactivated Python virtual environment
+- [20261226](20261226-sample-stream-memory.md) Release completed SDK evidence pages before reading more
+- [20261226](20261226-sdk-query-bytes.md) Send compact UTF-8 evidence queries from the evaluation SDK
+- [20261226](20261226-sdk-utf8.md) Use UTF-8 for SDK subprocesses and persisted text
+- [20261226](20261226-failed-harness-copy.md) Keep changed Harness files after a failed preflight
+- [20261226](20261226-sdk-preparation.md) Avoid partial tickets and repeated snapshots after rejected SDK preparation
+- [20261226](20261226-listing-storage.md) Keep manifest task listings on the selected Orbit data disk
+- [20261226](20261226-python-tutorial.md) Register the CPU tutorial with the Python launcher's private interpreter
+- [20261226](20261226-atomic-consolidation.md) Roll back retry adoption when obsolete Run records cannot be removed
+- [20261226](20261226-report-waits.md) Check one blocked Trial before rebuilding a pending evaluation report
+- [20261226](20261226-calibration-copy.md) Describe the selected baselines and model grading
+- [20261226](20261226-control-lineage.md) Ignore hidden source fields when only baseline methods remain
+- [20261226](20261226-calibration-inputs.md) Keep calibration counts faithful to keyboard input
+- [20261226](20261226-calibration-polling.md) Poll running calibration Jobs without reloading every Trial
+- [20261226](20261226-policy-progress.md) Distinguish manual policy rescoring from cleanup
+- [20261226](20261226-current-report-status.md) Read latest report status without decoding the entire plan
+- [20261226](20261226-method-summary-selection.md) Read summaries only for methods the page displays
+- [20261226](20261226-compatibility-inputs.md) Build compatibility from listings and matching history
+- [20261226](20261226-compatibility-history.md) Keep calibration evidence out of compatibility refreshes
+- [20261226](20261226-manifest-result-arrays.md) Score large arrays in manifest results
+- [20261226](20261226-manifest-listing-cost.md) Use a single manifest per listing and load task details on demand
+- [20261226](20261226-pinned-report-reads.md) Skip frozen job plans for historical report reads
+- [20261226](20261226-benchmark-assets.md) Resolve benchmark guides and runners from their own installation
+- [20261226](20261226-copy-source-history.md) Identify previous evaluations and keep loaded setup choices
+- [20261226](20261226-group-notification-cost.md) Stop processing group notifications when a member is active
+- [20261226](20261226-queue-assignment.md) Separate manual assignment from resource waits in evaluation history
+- [20261226](20261226-copy-list-refresh.md) Refresh evaluation choices without clearing an unfinished setup
+- [20261226](20261226-guide-language-button.md) Keep the language button inside the guide header at large text sizes
+- [20261226](20261226-exact-task-selection.md) Select one task by its full ID in the evaluation form
+- [20261226](20261226-onboarding-feedback.md) Show tutorial and import errors beside the operation
+- [20261226](20261226-catalog-local-names.md) Match local setup names in CLI catalog searches
+- [20261226](20261226-setup-name-search.md) Find benchmarks by their local registration names
+- [20261226](20261226-manual-registration-instructions.md) Show the required definition for manual benchmark imports
+- [20261226](20261226-registration-listing-cost.md) Skip unused content digests during registration
+- [20261226](20261226-registration-status.md) Show queue and cleanup progress for detached downloads and preparations
+- [20261226](20261226-dataset-registration-paths.md) Show the downloaded file in dataset registration instructions
+- [20261226](20261226-direct-dataset-options.md) Honor file names and explicit selection options in dataset pulls
+- [20261226](20261226-pull-progress.md) Show reusable download references and the wait before registration
+- [20261226](20261226-dataset-registration-hints.md) Print the installed adapter paths for dataset registration
+- [20261226](20261226-pull-commands.md) Retain checksums and file selection in exported pull commands
+- [20261226](20261226-experiment-inputs.md) Read piped experiment configurations and reject conflicting options early
+- [20261226](20261226-evidence-owners.md) Check shared Run ownership without loading every scoring history
+- [20261226](20261226-export-selection.md) Reuse reports across export formats and group official results once
+- [20261226](20261226-evaluation-tasks.md) Sample tasks efficiently and retain valid selections when copying a Job
+- [20261226](20261226-accepted-run-folder.md) Reuse the current Job folder on Run acceptance
+- [20261226](20261226-trial-plans.md) Reuse a frozen plan and yield during long Trial and cancellation batches
+- [20261226](20261226-tutorial-field-errors.md) Show invalid tutorial options by field
+- [20261226](20261226-tutorial-steps.md) Use registration validation once in the generated CPU tutorial
+- [20261226](20261226-benchmark-onboarding.md) Validate local definitions and preserve working registrations on empty Harbor imports
+- [20261226](20261226-job-stop.md) Exclude queued siblings from scheduling as soon as Job cancellation commits
+- [20261226](20261226-trial-storage.md) Retry Trial transitions after storage errors and avoid premature scores
+- [20261226](20261226-pending-batch-members.md) Read pending members when rejecting a batch
+- [20261226](20261226-embodied-catalog.md) Compute the profile digest once per generated task catalog
+- [20261226](20261226-batch-results.md) Reuse shared Runs and speed up evaluation selection and comparison
+- [20261226](20261226-report-value-fold.md) Aggregate official results without retaining per-sample copies
+- [20261226](20261226-report-owner-index.md) Reuse the sample plan index when assigning report costs
+- [20261226](20261226-report-costs.md) Index usage costs within a report selection
+- [20261226](20261226-download-integrity.md) Verify local files before reuse and keep interrupted transfers with their source
+- [20261226](20261226-download-paths.md) Reserve download directories across pulls and preparation
+- [20261226](20261226-report-retries.md) Recover report publication and calibration after storage failures
+- [20261226](20261226-sample-plan-parse.md) Parse the submitted sample plan once
+- [20261226](20261226-submit-cost.md) Reuse task lookups and daemon capabilities during submission
+- [20261226](20261226-comparison-metrics.md) Aggregate scores in place and keep CLI comparison columns compact
+- [20261226](20261226-comparison-cost.md) Index Trials and paired tasks for large comparisons
+- [20261226](20261226-preview-reads.md) Share concurrent task and compatibility reads during evaluation setup
+- [20261226](20261226-trial-policy-lookup.md) Read a fresh policy deadline only for policy checks
+- [20261226](20261226-completion-reads.md) Read Run completion evidence in order by page
+- [20261226](20261226-trial-creation.md) Create a batch of Trials under one SQLite savepoint
+- [20261226](20261226-batch-budget-comparison.md) Avoid hashing each budget when grouping adjacent samples
+- [20261226](20261226-group-read-pages.md) Finish internal group reads at the last partial page
+- [20261226](20261226-trial-history.md) Account for every retained Run during Trial recovery and timeline reads
+- [20261226](20261226-terminal-evaluation-result.md) Show evaluation results after an interactive wait
+- [20261226](20261226-run-wait.md) Wait for an evaluation submitted with bench run
+- [20261226](20261226-evaluation-wait.md) Check evaluation completion and retained leases in the daemon
+- [20261226](20261226-status-summary-reads.md) Reuse the pending count when filtering evaluation history
+- [20261226](20261226-evaluation-summaries.md) Return lightweight evaluation pages and reuse unchanged scores
+- [20261226](20261226-report-versions.md) Load compact report revisions and one selected report
+- [20261226](20261226-manifest-cache.md) Recover invalid manifest task caches
+- [20261226](20261226-fresh-file-reuse.md) Avoid caching fresh file contents within one timestamp tick
+- [20261226](20261226-portable-inputs.md) Reuse verified solve inputs across retries
 - [20261217](20261217-dataset-pull-experiment-config.md) `orbit pull` dataset catalog and versions, pinned Agent releases, experiment config export and rerun
 - [20261215](20261215-d3-evaluation-engine.md) D3 attempt adoption, recovery and report publication
 - [20261215](20261215-d2-benchmark-core.md) D2.1–D2.5 integration paths, preparation plans, benchmark input pins and framework controls
@@ -240,6 +578,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Harbor and code / research benchmarks
 
+- [20261226](20261226-adapter-preparation.md) Recover RLE-Bench preparation and avoid unused HarnessGrad copies
+- [20261226](20261226-harbor-preflight.md) Check the Harbor interpreter before the first manual evaluation
 - [HarnessGrad score scale](20261218-harnessgrad-score-scale.md) — explicit unit fitness with original benchmark evidence.
 - [Loop command identities](20261218-loop-atif.md) — distinct shell call and observation pairs within one reply.
 - [Terminal-Bench 2.1 and workspace RSI](20261218-tb21-rsi.md) — independent Hub recipe, declared Agent ATIF and execution bundles.
@@ -369,6 +709,107 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 - [20261114](20261114-gigaworld-robocasa365.md) GigaWorld-Policy-0.1 on native RoboCasa365
 
 ## Web, catalog and taxonomy
+
+- [20261226](20261226-guide-troubleshooting.md) Find installation and storage recovery steps from the public guide
+- [20261226](20261226-trial-keyboard-return.md) Return keyboard focus to the selected Trial after Back
+- [20261226](20261226-registration-navigation.md) Protect benchmark drafts and pending registration on navigation
+- [20261226](20261226-trial-rescore-recovery.md) Offer a reusable evaluation setup after an unstarted solve
+- [20261226](20261226-hidden-tables.md) Pause hidden history tables and elapsed clocks
+- [20261226](20261226-short-page-errors.md) Keep reload, retry and note recovery reachable on short screens
+- [20261226](20261226-installer-copy.md) Keep copy feedback attached to the selected installation command
+- [20261226](20261226-storage-refresh.md) Recheck inconsistent workbench disk reports together
+- [20261226](20261226-sdk-readonly.md) Document SDK installation with a read-only v0.3.0 CLI
+- [20261226](20261226-guide-search.md) Keep bilingual guide search and language switching in context
+- [20261226](20261226-ime-submit.md) Protect composition input from workbench shortcuts and form submission
+- [20261226](20261226-log-feedback.md) Distinguish unreadable logs from empty output
+- [20261226](20261226-python-setup-paths.md) Find virtual environment setup and use the SDK with a separate interpreter
+- [20261226](20261226-resource-recovery.md) Retain remote queue positions and verify host state before updating it
+- [20261226](20261226-first-evaluation-refresh.md) Refresh first-run guidance when a benchmark is registered from the CLI
+- [20261226](20261226-site-performance.md) Avoid unused guide artwork and pause the homepage phase control on focus
+- [20261226](20261226-run-event-review.md) Page historical events and resume incremental reads across Run tabs
+- [20261226](20261226-run-log-review.md) Resume live logs after search and bound terminal formatting work
+- [20261226](20261226-run-storage-review.md) Keep confirmed Runs in scope and page large directory lists
+- [20261226](20261226-site-entry.md) Restore mobile menu focus and sync localized page metadata
+- [20261226](20261226-run-workdir.md) Show the actual container or host working directory in Run details
+- [20261226](20261226-diff-review.md) Bound large patch previews and distinguish missing evidence from a clean tree
+- [20261226](20261226-timing-report.md) Refresh Job timing when a report revision arrives
+- [20261226](20261226-trial-return.md) Return to the current Trial page and show the first row after paging timing data
+- [20261226](20261226-review-links.md) Recover from ambiguous report links without choosing a revision
+- [20261226](20261226-run-focus.md) Keep Run shortcuts on their original rows across live updates
+- [20261226](20261226-delayed-reading.md) Preserve reading position while the homepage and guide finish loading
+- [20261226](20261226-compare-matrix.md) Preserve the comparison direction and page the task matrix
+- [20261226](20261226-browser-fixtures.md) Run catalog and conversation checks without fixed ports or a running daemon
+- [20261226](20261226-evidence-file-switching.md) Reuse the file listing when switching evidence
+- [20261226](20261226-retry-grader-evidence.md) Retry a failed grader output read without switching tabs
+- [20261226](20261226-compare-registrations.md) Reuse registration digests within catalog queries
+- [20261226](20261226-compare-links.md) Preserve the metric and show tasks after removing a comparison column
+- [20261226](20261226-comparison-preparation.md) Preserve the selected execution route from benchmark comparison
+- [20261226](20261226-registration-alias.md) Resolve registration paths consistently in benchmark preparation
+- [20261226](20261226-preparation-route.md) Keep a uniquely selected execution path when preparing a benchmark
+- [20261226](20261226-preparation-feedback.md) Bring preparation results and errors into view
+- [20261226](20261226-pinned-run-evidence.md) Resolve a single Run link in a published report
+- [20261226](20261226-invalid-trial-jump.md) Bring invalid Trials and new result pages into view
+- [20261226](20261226-next-failure-navigation.md) Find the next failed Trial without copying the entire list
+- [20261226](20261226-remote-run-content.md) Keep remote Run details readable while records sync
+- [20261226](20261226-matrix-sample-position.md) Show the first Trial when opening a matrix cell
+- [20261226](20261226-trial-scroll.md) Restore the reading position after visiting a Trial
+- [20261226](20261226-trial-viewport.md) Reserve room for scoring evidence in short viewports
+- [20261226](20261226-live-calibration.md) Distinguish calibration results from Job completion in evaluation details
+- [20261226](20261226-inspect-registration-command.md) Print the registration command for a single benchmark entry
+- [20261226](20261226-inspect-next-step.md) Show the next command after benchmark inspection
+- [20261226](20261226-quick-start.md) Move optional diagnostics out of the first CPU example
+- [20261226](20261226-mixed-taxonomy.md) Reduce temporary objects when merging task classifications
+- [20261226](20261226-default-taxonomy.md) Reuse default classifications for uniform task lists
+- [20261226](20261226-cleanup-notices.md) Review leftover files and images after deleting records or merging retries
+- [20261226](20261226-filtered-prompts.md) Navigate only visible prompts in filtered sessions
+- [20261226](20261226-trajectory-profile-reads.md) Read current profiles once per synchronous trajectory pass
+- [20261226](20261226-log-match-position.md) Reveal the selected match in long log lines
+- [20261226](20261226-log-backlog.md) Read accumulated CLI log output in larger chunks
+- [20261226](20261226-session-refresh.md) Refresh the visible session and link current Run IDs
+- [20261226](20261226-session-continuation.md) Keep a session continuation pending across navigation and protect drafts
+- [20261226](20261226-guide-upgrade.md) Keep the upgrade section visible when searching and switching languages
+- [20261226](20261226-run-notes.md) Detect concurrent Run note edits and retain local drafts on conflicts
+- [20261226](20261226-workbench-navigation.md) Restore evaluation pages and avoid rebuilding reports on unrelated events
+- [20261226](20261226-queue-assignment-sync.md) Recover manual Run assignment details after a workbench disconnect
+- [20261226](20261226-site-search.md) Keep the focused benchmark search visible on narrow screens
+- [20261226](20261226-unsaved-changes.md) Protect unsaved workbench edits during navigation
+- [20261226](20261226-site-navigation.md) Preserve reading position across languages and link local HTML files
+- [20261226](20261226-web-boot.md) Give a failed workbench load a visible recovery path
+- [20261226](20261226-registration-draft.md) Preserve edited benchmark definitions across failed reads and form switches
+- [20261226](20261226-schedule-selection.md) Keep the selected Run when it matches the new schedule filters
+- [20261226](20261226-run-keyboard.md) Keep Run shortcuts on the focused row
+- [20261226](20261226-shared-trial-links.md) Keep the selected Trial when opening a shared solve
+- [20261226](20261226-evaluation-refresh.md) Preserve reviewed tasks and explain available results
+- [20261226](20261226-log-navigation.md) Keep log search and error jumps in view
+- [20261226](20261226-trial-navigation.md) Reuse a Job and its selected report across consecutive Trial reviews
+- [20261226](20261226-evaluation-review.md) Show pending stops and keep failure navigation usable through rescoring
+- [20261226](20261226-guide-installation.md) Preserve selected installation steps across languages and text zoom
+- [20261226](20261226-submission-draft-reads.md) Reuse the saved request during submission and retry
+- [20261226](20261226-submission-help.md) Preserve selections while checking setup and clarify policy commands
+- [20261226](20261226-evaluation-navigation.md) Defer recovery lookups and filter unknown results directly
+- [20261226](20261226-workbench-reconnect.md) Refresh Run snapshots after disconnected streams without reviving deleted Runs
+- [20261226](20261226-schedule-filters.md) Keep large scheduling filters usable on small screens
+- [20261226](20261226-site-delivery.md) Fit the homepage introduction, actions and install commands on mobile
+- [20261226](20261226-legacy-reports.md) Recover failed reads and reset older Trial previews when switching files
+- [20261226](20261226-overview-reads.md) Keep Overview activity visible during partial loads and failures
+- [20261226](20261226-log-reading.md) Keep paused log lines in view and bound search highlighting
+- [20261226](20261226-site-text-zoom.md) Keep the homepage and guide usable with enlarged text
+- [20261226](20261226-run-search-position.md) Show the first search result and clear the previous Run cursor
+- [20261226](20261226-run-reads.md) Load Run evidence on demand and refresh new verification phases
+- [20261226](20261226-leave-configuration-check.md) Allow navigation back during a configuration check
+- [20261226](20261226-job-form.md) Copy configurations without fetching sample plans and discard outdated checks
+- [20261226](20261226-calibration-startup.md) Read just the calibration plans for startup timers and rescores
+- [20261226](20261226-calibration-recovery.md) Distinguish rejected calibration inputs from an interrupted submission
+- [20261226](20261226-first-run.md) Stop first-run commands on error and recover a calibration
+- [20261226](20261226-web-entry.md) Revalidate the installed workbench after an upgrade
+- [20261226](20261226-runs-history.md) Page Run groups and preserve partial history after failed reads
+- [20261226](20261226-run-evidence-ui.md) Keep Run log, preview and download state tied to the current selection
+- [20261226](20261226-long-history.md) Bound evaluation polling and large result matrices
+- [20261226](20261226-evaluation-workbench.md) Keep evaluation actions and report selection tied to the intended Job
+- [20261226](20261226-storage-diagnostics.md) Distinguish state and output disk issues in the workbench
+- [20261226](20261226-onboarding.md) Verify storage and CPU tutorial prerequisites before the first evaluation
+- [20261225](20261225-run-workbench.md) Run selections, stream recovery and batch actions
+- [20261225](20261225-site-navigation.md) Bilingual report links, history and command search
 
 - [20261217](20261217-homepage-polish.md) Homepage integration search, linked grading evidence and reproducible quickstart
 - [20261217](20261217-orbit-user-guide.md) Bilingual Orbit user guide with a CPU quickstart, searchable commands and links from the homepage

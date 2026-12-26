@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { inspectBenchmark, registerBenchInit } from "../src/cli/bench-init.ts";
 import { BenchmarkInput } from "../src/contracts/index.ts";
+import { shellQuote } from "../src/contracts/naming.ts";
 
 let root: string;
 beforeEach(() => {
@@ -39,7 +40,10 @@ it("inspects external adapters without starting a client, executing code or writ
     status: "draft",
     draft: { adapter, path: root },
   });
-  expect(print.mock.calls[0]?.[2]()).toMatch(/can execute code/);
+  const text = print.mock.calls[0]?.[2]();
+  expect(text).toMatch(/can execute code/);
+  const args = [basename(root), root, "--adapter", adapter, "--create-only"];
+  expect(text).toContain(`orbit bench add ${shellQuote(args)}`);
 });
 
 it("detects a manifest by name alone and leaves ambiguous roots undecided", () => {

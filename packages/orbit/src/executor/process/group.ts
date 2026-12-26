@@ -1,14 +1,21 @@
 // Host-process backend helpers: a detached process group writing straight to the run log, tracked
 // by pid + start time so a restarted daemon can tell whether it is still the same process.
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
+import { openPrivateAppend } from "../../lib/safe-fs.ts";
 import type { ShimConfig } from "./shim.ts";
 
-/** Wait for the foreground command's signal handlers before recording its durable exit status. */
+// EOF before the start line means the daemon could not record the process or died during launch.
 // A caught signal keeps the shell waiting; ignoring it would also silence signals in the command.
-const WRAPPER = 'trap : TERM INT HUP; "$@"; c=$?; echo "$c" > "$ORBIT_EXIT_FILE"; exit "$c"';
+const WRAPPER = `IFS= read -r orbit_start || exit 125
+exec </dev/null
+trap : TERM INT HUP
+"$@"
+c=$?
+echo "$c" > "$ORBIT_EXIT_FILE"
+exit "$c"`;
 
 const PASS_THROUGH = [
   "LANG",
@@ -32,6 +39,8 @@ export interface ProcessLaunch {
   cwd: string;
   env: Record<string, string>;
   log: string;
+  /** Wait for the caller to send a newline after committing the Run's process identity. */
+  waitForStart?: boolean;
 }
 
 /** Minimal environment: nothing from the daemon except PATH, locale and proxies. */
@@ -58,14 +67,17 @@ export function processEnv(opts: {
 }
 
 export function spawnProcess(l: ProcessLaunch): ChildProcess {
-  const fd = openSync(l.log, "a");
+  const { fd } = openPrivateAppend(l.log);
   try {
     const child = spawn("/bin/sh", ["-c", WRAPPER, "sh", ...l.command], {
       cwd: l.cwd,
       env: l.env,
       detached: true,
-      stdio: ["ignore", fd, fd],
+      stdio: ["pipe", fd, fd],
     });
+    // A wrapper killed before the handoff has no reader. Its exit is observed separately.
+    child.stdin?.on("error", () => {});
+    if (!l.waitForStart) child.stdin?.end("\n");
     child.unref();
     return child;
   } finally {

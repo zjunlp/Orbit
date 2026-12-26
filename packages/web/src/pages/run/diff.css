@@ -1,0 +1,81 @@
+.code-diff {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.code-diff .toolbar > .mono,
+.code-diff .empty {
+  min-width: 0;
+}
+.code-diff .sidetree button.f {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-family: inherit;
+}
+.code-diff .sidetree button.f:hover {
+  background: var(--hover);
+}
+.code-diff .sidetree button.f.on {
+  background: var(--selected);
+}
+.diff-preview {
+  padding: 14px;
+  min-width: 0;
+}
+.code-diff .diff-file {
+  scroll-margin-top: 8px;
+  overflow: clip;
+}
+.code-diff .diff-file > summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+.code-diff .diff-file > summary .chip {
+  margin-inline: 8px;
+}
+.code-diff .diff-table td.n {
+  font-size: 11px;
+  padding-inline: 2px;
+}
+.diff-pages {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px;
+  font-size: var(--fs-sm);
+}
+.diff-pages .input {
+  width: 6em;
+  padding: 3px 6px;
+  height: 28px;
+}
+@media (max-width: 680px) {
+  .code-diff .split-pane {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(230px, 1fr);
+  }
+  .code-diff .sidetree {
+    max-height: min(25dvh, 150px);
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .code-diff .toolbar,
+  .diff-preview {
+    padding: 8px;
+  }
+  .code-diff .diff-table td {
+    padding-inline: 3px;
+  }
+}

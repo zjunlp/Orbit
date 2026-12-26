@@ -84,6 +84,23 @@ it("dispatches many waiters by run id and cleans up completion, abort and timeou
   expect(f.source.listenerCount("change")).toBe(1);
 });
 
+it("handles a failed timeout read through HTTP and releases the waiter", async () => {
+  const f = fixture();
+  const request = f.request("/runs/run-0/wait?timeout=1");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  f.source.get.mockImplementationOnce(() => {
+    throw new Error("database temporarily unavailable");
+  });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect((await request.response).status).toBe(500);
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(getEventListeners(request.req.signal, "abort")).toHaveLength(0);
+  expect(vi.getTimerCount()).toBe(0);
+  const fresh = f.request("/runs/run-0/wait");
+  f.source.emit("change", { run: { ...f.run, state: "succeeded", cleanup: "done" } });
+  expect((await fresh.response).status).toBe(200);
+});
+
 it("shares listeners across SSE subscribers and removes subscriptions on body cancellation and abort", async () => {
   const f = fixture();
   const pending = Array.from({ length: 30 }, () => f.request("/stream"));
@@ -112,6 +129,31 @@ it("shares listeners across SSE subscribers and removes subscriptions on body ca
   for (const reader of readers.slice(15)) expect((await reader.read()).done).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
   for (const p of pending) expect(getEventListeners(p.req.signal, "abort")).toHaveLength(0);
+});
+
+it("detaches a stalled stream without dropping ordered updates for an active reader", async () => {
+  const f = fixture();
+  const stalled = f.request("/stream");
+  const active = f.request("/stream");
+  const idle = await stalled.response;
+  const response = await active.response;
+  if (!response.body || !idle.body) throw new Error("missing event stream");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const note = "大".repeat(16_384);
+  for (let i = 0; i < 110; i++) {
+    const id = `event-${i}`;
+    f.source.emit("change", { run: { ...f.run, id, note } });
+    expect(decoder.decode((await reader.read()).value)).toContain(`"id":"${id}"`);
+  }
+  expect(getEventListeners(stalled.req.signal, "abort")).toHaveLength(0);
+  expect(getEventListeners(active.req.signal, "abort")).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(1);
+  await idle.body.cancel();
+  f.source.emit("deleted", ["event-0"]);
+  expect(decoder.decode((await reader.read()).value)).toContain("event: deleted");
+  await reader.cancel();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("does not retain already aborted requests or waits for settled runs", async () => {

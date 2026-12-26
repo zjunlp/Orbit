@@ -44,10 +44,14 @@ RunService 根据已就绪的请求、可选提示和实测画像调整时序与
 
 | 机制 | 位置 | 说明 |
 | --- | --- | --- |
-| 资源账本与租约 | `resources/allocate.ts`、`resources/probe.ts` | CPU／内存／GPU／设备；外部占用感知；确认清理后才释放租约 |
+| 资源账本与租约 | `resources/allocate.ts`、`resources/probe.ts`、`runs/service.ts` | 账本和心跳按探测后的活动租约计算 CPU、内存与 GPU 容量，保留外部占用感知和设备预约。确认清理后才释放租约 |
+| 状态盘保护 | `resources/disk.ts`、`runs/scheduler.ts` | 独立检查数据库所在盘，常规探测共享 2 秒。空间不足时暂停本机和远端派发，节点准入说明原因，保留已接收评测 |
+| 目录更换 | `config/paths.ts`、`runs/scheduler.ts`、`bench/trials.ts` | 状态根、数据根或 Run 目录身份变化时暂停新派发。评测等待原目录恢复，仍可取消 |
+| 进程清理 | `executor/process/backend.ts`、`runs/cleanup.ts` | 同一 daemon 内已结束子资源清理的 Run 可共用一次镜像清单。每个 Run 单独确认移除结果，失败时保留租约 |
 | GPU 共享预留与按角色分配 | `resources/gpu-capacity.ts`、`Lease.roles` | 显式 `gpuReservationGB`；服务与独立角色分别计费 |
-| 排队容量保护 | `resources/queue.ts`、`ORBIT_QUEUE_GRACE_SEC` | 无抢占；等待超时的请求可保护一个节点上的容量 |
-| 启动保护 | `hostProtection`、`ORBIT_MAX_STARTING`（默认 4） | 数据盘少于 5 GB 或本地 starting 数达到上限时等待；有 compose 项目的 process Run（如官方 Harbor Trial）在首个环境启动前也计为 starting |
+| 排队准入 | `runs/scheduler.ts` | 按优先级读取可派发队列，分批解析时允许处理查询和取消。本轮快照可排除当前不可行的请求。发放本机租约前复核硬件、启动限制与活动租约。远端候选使用最新节点报告，同轮按需复用主节点的远端活动租约，远端 Run 或同步记录有写入时重读 |
+| 排队容量保护 | `resources/queue.ts`、`ORBIT_QUEUE_GRACE_SEC` | 等待超时的请求可保护一个节点上的容量，无抢占。仅在等待原因或保护关系变化时写入等待事件 |
+| 启动保护 | `hostProtection`、`ORBIT_MAX_STARTING`（默认 4） | 实测数据盘少于 5 GB、已报告的可用 inode 为零（与 `doctor` 同口径），或本地 starting 数达到上限时等待。有 compose 项目的 process Run（如官方 Harbor Trial）在首个环境启动前也计为 starting |
 | Docker 并发上限 | `maxConcurrentDockerRuns`（`orbit config max-docker-runs`） | 按持有活动租约的本地 Docker Run 计数，含启动与未确认清理；下个调度轮次生效，默认不限。启用自适应时该值是硬上界，未配置时取 48 |
 | 阶段事件 | Run 事件 | 已记录排队原因变化、`image_ready`、`container_start`，配合租约、命令、阶段和清理时间戳可归因等待与启动 |
 | 用量采样 | [`sampling.json`](guides/sampling.md)、`executor/usage.ts` | 每个 Run 的 CPU、内存和 IO，节点与 GPU 共享采集，按窗口保存。内存准入扣除已测的匿名驻留量 |
@@ -144,7 +148,7 @@ RunService 根据已就绪的请求、可选提示和实测画像调整时序与
 
 1. 从已就绪的 Run 出发。探测节点，结合活动租约、启动与并发上限、容量保护和角色需求筛出可行分配。未获租的排队工作用于估计未来需求，不从账本再扣一遍。M1、M7 的预约与启动策略在这一步对照。
 2. 在可交换的请求中按 M3 比较候选，保留显式优先级与排队保护。按放置资格选择节点，M8 只对有选择的请求生效。
-3. 获租前复核。成功后按新账本继续，暂时受阻则记录原因并检查其他请求。队列快照或后继预测不保证获租。
+3. 获租前复核。等待资源探测期间已请求停止的 Run 不再参与本机分配、远端派发或容量保护。确定可行分配后才准备输出目录，失败时该 Run 继续排队并记录原因，其他请求照常检查。成功后按新账本继续。队列快照或后继预测不保证获租。
 4. 重新核对余量和授权，才考虑 M2 的准备或 M5 的后台工作。
 
 ### 6.2 排序
@@ -199,9 +203,11 @@ RunService 根据已就绪的请求、可选提示和实测画像调整时序与
 
 ### M2 环境层（新设计，不恢复 Warm）
 
+已实现获租后的[并发构建去重](design.md#43-容器服务与阶段)。同一 daemon 上的主容器与服务在完整核对输入后可以共享构建。等待者保留自己的准入与清理记录，取消一方不会停止其他 Run 仍需的构建。以下是后续方案。
+
 | 机制 | 做法 | 正确性保证 |
 | --- | --- | --- |
-| 镜像预取与构建去重 | 按排序后队列的前 K 个 trial，后台 `docker pull` 或构建；以 Dockerfile + 上下文摘要去重构建 | 受数据盘余量约束；失败不影响正式启动路径 |
+| 镜像预取 | 按排序后队列的前 K 个 trial，后台 `docker pull` 或构建，沿用构建去重规则 | 受数据盘余量约束；失败不影响正式启动路径 |
 | **环境模板** | 对“依赖就绪、还没开始解题”的任务环境做 `docker commit` 快照（复用 `runs/checkpoint.ts` 的 commit 与清理逻辑），键为 `(镜像摘要, adapter 版本, setup 摘要)`；之后的 trial 从模板启动 | 模板只在 adapter 声明 `templateSafe` 时启用；setup 摘要变化时模板失效；按 LRU 和磁盘预算淘汰 |
 | **verify 环境提前准备** | 仅在评测层明确声明可拆分且已准入后，提前创建独立 verify 容器。提交物就绪后再启动 | 不拆分 `after` 或受托 runner 的内部流程。未使用的环境也需确认清理，失败时核对资源后按原路径启动 |
 | 预热实例 | 资源有余时，按模板为排在前面的 trial 预先创建干净容器；未被使用或超时就销毁 | 只创建不运行；带 Orbit 标签，daemon 重启后对账清理 |
@@ -272,6 +278,7 @@ RunService 根据已就绪的请求、可选提示和实测画像调整时序与
 
 [SSH 资源池](guides/multi-node.md)已分四步接入现有调度循环。第一步汇总各服务器观测，第二步通过 SSH 启动执行端并复用租约与恢复机制，
 第三步支持排队 Run 的手动等待、指定节点或 GPU 和恢复自动调度，第四步让可移植的评测及 RSI solve 跨机执行，回收产物后在本地验证。
+可移植求解输入按内容摘要保存在 Trial 暂存目录旁。重试前复核副本，终态时回收，避免把副本递归打入下一次传输。
 调度器仍优先本机。逐卡预览已考虑排在前面的多卡任务所保护的容量，指定节点不可用时保留目标并显示等待原因。
 预览和放置约束见[设计 §8](design.md#8-多节点)。后续优化如下。
 
@@ -304,7 +311,7 @@ RunService 根据已就绪的请求、可选提示和实测画像调整时序与
 | 阶段 | 内容 | 涉及模块 | 验收 |
 | --- | --- | --- | --- |
 | **P0 测量与回放（已实现）** | [分阶段计时、画像、时间线、改进器示例与离线回放](guides/scheduling-measurement.md)。校准窗口为首次 Run 提交到末次租约释放，目标绝对相对误差 ≤ 15% | runs, records, bench, contracts, scripts | `pnpm verify`；对真实运行的回放误差达标 |
-| **P1 启动与准入** | 已实现单机 [I/O 压力确认与宿主、推理双上限](guides/feedback-scheduling.md#宿主与推理双上限)，支持[共享排队归属与单槽恢复](guides/feedback-scheduling.md#共享推理排队与单槽恢复)。待验证逐请求归属覆盖、单槽连续时长、排空与完整反馈交付。后续包括 M2 的 verify 提前准备、镜像预取与构建去重；M1 有效预约与启动闸门；M6 的流式进度与按修订批量读取（依赖总体架构阶段 2） | executor, runs, resources, bench, client, SDK | S1 真实运行：批执行时间与回传开销显著下降；trial 条件不变；校准一致 |
+| **P1 启动与准入** | 已实现单机 [I/O 压力确认与宿主、推理双上限](guides/feedback-scheduling.md#宿主与推理双上限)，支持[共享排队归属与单槽恢复](guides/feedback-scheduling.md#共享推理排队与单槽恢复)。待验证逐请求归属覆盖、单槽连续时长、排空与完整反馈交付。M2 已支持获租后的并发构建去重，待做 verify 提前准备与镜像预取；M1 有效预约与启动闸门；M6 的流式进度与按修订批量读取（依赖总体架构阶段 2） | executor, runs, resources, bench, client, SDK | S1 真实运行：批执行时间与回传开销显著下降；trial 条件不变；校准一致 |
 | **P2 结构感知** | 工作负载声明（contracts 与 SDK）、跨 Job 的本机 Run 排序和批内 LPT 已实现。本机自适应准入可选择小步试增和[低并发恢复](guides/feedback-scheduling.md#低并发恢复)。[完整反馈优先](guides/feedback-scheduling.md#完整反馈优先)按测量轮、剩余工时或未完成比例排序。可声明一跳评测规模、优先让可行链首次获租，见[使用说明](guides/feedback-scheduling.md#结构提示与首次覆盖)。待做多分支推演、DRF、M4 端点限速与按端点自适应并发；M2 环境模板（只对声明 `templateSafe` 的 adapter 启用） | contracts, bench, runs, resources, auth, adapter 协议 | S1、S2、S3 回放与真实运行；多分支公平性指标；模板路径通过校准 |
 | **P3 弹性与扩展** | M7 内存弹性；M8 多节点打分（先在同机双 daemon 上验证，再上两台真机）；M5 填补空闲；M6 异步反馈、结果复用、严格提前终止、预算上限与置信区间 | resources, runs, cluster, bench | S4–S6；两台真机；决策一致性报告 |
 

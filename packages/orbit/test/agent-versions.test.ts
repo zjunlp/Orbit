@@ -1,8 +1,17 @@
-// Release pinning and experiment export. Managed releases are local fixtures: the daemon's own Node
-// binary stands in for a native CLI; no real Agent package is installed here.
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+// Release pinning and experiment export. A local Linux program stands in for a native CLI.
+import { execFile } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { datasetsOf, experimentConfig } from "../src/bench/experiment.ts";
@@ -15,15 +24,15 @@ import {
   BenchJobSubmission,
   ExperimentConfig,
   Method,
+  type PulledResource,
 } from "../src/contracts/index.ts";
 import { BUILTIN_SEEDS } from "../src/harness/definitions.ts";
 import { definitionDigest } from "../src/harness/identity.ts";
-import { AgentRegistry } from "../src/harness/registry.ts";
+import { AgentRegistry, locateManaged } from "../src/harness/registry.ts";
 import { MANIFEST, pinInstallScript, pinningOf, releaseOf } from "../src/harness/versions.ts";
 
 const root = mkdtempSync(join(tmpdir(), "orbit-agent-versions-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
-const nodeRelease = process.version.slice(1);
 
 describe("release pinning", () => {
   it("pins npm and uv installers and refuses unknown installers", () => {
@@ -53,18 +62,22 @@ describe("release pinning", () => {
   });
 
   it("runs an installed host release, or the default CLI when it is that release", async () => {
+    const cliVersion = (await promisify(execFile)("/usr/bin/true", ["--version"])).stdout.split(
+      "\n",
+    )[0];
+    const version = releaseOf(cliVersion) as string;
     const versions = join(root, "agent-versions");
-    const dir = join(versions, "claude-code", nodeRelease);
+    const dir = join(versions, "claude-code", version);
     const bin = join(dir, "node_modules/@anthropic-ai/claude-code-linux-x64/claude");
     mkdirSync(dirname(bin), { recursive: true });
-    symlinkSync(process.execPath, bin);
+    copyFileSync("/usr/bin/true", bin);
     writeFileSync(
       join(dir, MANIFEST),
       JSON.stringify({
-        version: nodeRelease,
+        version,
         path: dir,
         package: "@anthropic-ai/claude-code",
-        cliVersion: process.version,
+        cliVersion,
         installedAt: new Date().toISOString(),
       }),
     );
@@ -75,17 +88,45 @@ describe("release pinning", () => {
       { PATH: process.env.PATH, ORBIT_CLAUDE_BIN: fallback },
       versions,
     );
-    const managed = registry.get("claude-code", nodeRelease);
+    const managed = registry.get("claude-code", version);
     if (!managed) throw new Error("missing claude-code");
-    expect((await registry.host(managed))?.version).toBe(process.version);
-    expect((await registry.versions(managed)).installed.map((v) => v.version)).toEqual([
-      nodeRelease,
-    ]);
+    expect((await registry.host(managed))?.version).toBe(cliVersion);
+    expect((await registry.versions(managed)).installed.map((v) => v.version)).toEqual([version]);
+    const external = join(root, "external");
+    renameSync(bin, external);
+    symlinkSync(external, bin);
+    expect(await registry.host(managed)).toBeNull();
+    rmSync(bin);
+    renameSync(external, bin);
+    expect((await registry.host(managed))?.version).toBe(cliVersion);
+    renameSync(dir, external);
+    symlinkSync(external, dir);
+    expect(await registry.host(managed)).toBeNull();
+    expect((await registry.versions(managed)).installed).toEqual([]);
     const current = registry.get("claude-code", "2.1.0");
     expect((await registry.host(current as never))?.hostBin).toBe(fallback);
     const missing = await registry.info(registry.get("claude-code", "9.9.9") as never);
     expect(missing.available).toBe(false);
     expect(missing.detail).toContain("orbit agent install claude-code@9.9.9");
+  });
+
+  it("resolves npm links within a managed Codex version and skips linked external vendor trees", () => {
+    const dir = join(root, "managed-codex");
+    const vendor = join(dir, "vendor");
+    const modules = join(dir, "node_modules");
+    mkdirSync(join(vendor, "bin"), { recursive: true });
+    mkdirSync(join(modules, ".bin"), { recursive: true });
+    writeFileSync(join(dir, MANIFEST), "{}");
+    writeFileSync(join(vendor, "codex-package.json"), "{}");
+    const bin = join(vendor, "bin/codex");
+    copyFileSync("/usr/bin/true", bin);
+    symlinkSync("../vendor", join(modules, "codex"));
+    symlinkSync("../codex/bin/codex", join(modules, ".bin/codex"));
+    expect(locateManaged("codex", dir)?.hostBin).toBe(bin);
+    const other = join(root, "external-vendor");
+    renameSync(vendor, other);
+    symlinkSync(other, vendor);
+    expect(locateManaged("codex", dir)).toBeNull();
   });
 
   it("parses releases in --method and keeps them to CLI Agents", () => {
@@ -96,6 +137,8 @@ describe("release pinning", () => {
       auth: "p",
     });
     expect(parseMethod("cx=codex,auth=p,version=0.1.0").agentVersion).toBe("0.1.0");
+    expect(() => parseMethod("cx=codex@")).toThrow("release");
+    expect(() => parseMethod("cx=codex@1@2")).toThrow("release");
     expect(() => parseMethod("cx=codex@1,version=2")).toThrow("conflicting");
     expect(Method.safeParse({ name: "o", agent: "oracle", agentVersion: "1.0.0" }).success).toBe(
       false,
@@ -256,7 +299,7 @@ describe("experiment config", () => {
       "orbit pull legalbench@daec823",
       "orbit agent install codex@0.177.0   # unless it is the default CLI",
       "orbit bench prepare legalbench --name legal   # unless legal is registered",
-      "orbit bench rerun <this file>   # --check first; --strict also pins exact identities",
+      "orbit bench rerun CONFIG_FILE --check   # replace CONFIG_FILE with your YAML or JSON export. --strict pins exact identities",
     ]);
     expect(JSON.stringify(config)).not.toContain("secret");
     const roundTrip = ExperimentConfig.parse(parse(stringify(config)));
@@ -264,6 +307,34 @@ describe("experiment config", () => {
     expect(rerunBody(roundTrip.jobs[0] as never, true).expectedIdentities).toEqual({
       cx: identity.digest,
     });
+  });
+
+  it("replays a direct file and a selected Hugging Face subset in setup", () => {
+    const sha256 = "a".repeat(64);
+    const resolved = "b".repeat(40);
+    const file = "https://example.org/data.jsonl";
+    const path = "/data/inputs";
+    const direct = (ref: string, data: PulledResource, name?: string) => ({
+      path,
+      name,
+      usedBy: ["path"],
+      source: { ref, catalog: false, version: "latest", pulledAt: at, resources: { data } },
+    });
+    const datasets = [
+      direct(file, { kind: "file", path, url: file, sha256 }, "inputs"),
+      direct("hf:org/tasks", {
+        kind: "huggingface",
+        path,
+        url: "https://huggingface.co/datasets/org/tasks",
+        resolved,
+        includes: ["train/*.json", "task list"],
+      }),
+    ];
+    const config = experimentConfig([{ ...detail, job: { ...job, datasets } }], meta);
+    expect(config.setup.slice(0, 2)).toEqual([
+      `orbit pull ${file} --sha256 ${sha256} --name inputs`,
+      `orbit pull hf:org/tasks@${resolved} --include 'train/*.json' --include 'task list'`,
+    ]);
   });
 
   it("warns when a release or the benchmark content cannot be pinned", () => {

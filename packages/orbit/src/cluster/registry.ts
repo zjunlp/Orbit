@@ -1,30 +1,21 @@
 // Only the daemon writes the host list. Old URL registrations are kept inert until re-added.
-import { existsSync, readFileSync } from "node:fs";
+import { z } from "zod";
+import { SshHost } from "../contracts/index.ts";
 import { nowIso } from "../lib/ids.ts";
-import { writePrivateJson } from "../lib/private-json.ts";
+import { PrivateRegistry, readRegistry, writePrivateJson } from "../lib/private-json.ts";
 
-export interface NodeEntry {
-  name: string;
-  host?: string;
-  machine?: string;
-  observeOnly?: boolean;
-  addedAt: string;
-}
+const storedNode = z.object({
+  name: z.string().min(1),
+  host: SshHost.optional(),
+  machine: z.string().optional(),
+  observeOnly: z.boolean().optional(),
+  addedAt: z.string(),
+});
+export type NodeEntry = z.infer<typeof storedNode>;
 
-function readJson<T>(file: string, fallback: T): T {
-  if (!existsSync(file)) return fallback;
-  return JSON.parse(readFileSync(file, "utf8")) as T;
-}
-
-export class NodeRegistry {
-  private readonly file: string;
-
-  constructor(file: string) {
-    this.file = file;
-  }
-
+export class NodeRegistry extends PrivateRegistry {
   list(): NodeEntry[] {
-    return readJson<{ nodes?: NodeEntry[] }>(this.file, {}).nodes ?? [];
+    return readRegistry(this.file, "nodes", storedNode.parse);
   }
 
   get(name: string): NodeEntry | null {

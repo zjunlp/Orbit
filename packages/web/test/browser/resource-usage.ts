@@ -84,7 +84,6 @@ rows.push(
     [
       {
         job: source,
-        summary: [],
         trials: [
           Trial.parse({
             id: "provenance.1",
@@ -439,7 +438,8 @@ try {
   );
   await page.goto(`${base}/bench/empty-usage`);
   await page.locator(".resource-usage > summary").click();
-  await page.getByText("No finished Agent solve attempts yet.", { exact: false }).waitFor();
+  await panel.getByText("Empty and oracle controls are excluded.", { exact: false }).waitFor();
+  assert.equal(await panel.getByRole("searchbox").count(), 0);
   assert.equal(await page.locator(".resource-usage article").count(), 0);
   checks.push("Changing evaluation clears old evidence and shows the empty-state explanation");
   assert.deepEqual(errors, []);

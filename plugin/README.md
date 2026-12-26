@@ -39,14 +39,19 @@ marketplace on GitHub; this does not list Orbit in an official curated marketpla
 
 ## Local development
 
-`--source` means a marketplace checkout/repository for Claude and Codex, and an npm package or
-local package for dsh and pi. From this repository:
+Use `--source` for a marketplace checkout or repository with Claude and Codex, or an npm
+package or local package with dsh and pi. A quoted `~/` points into your home directory.
+Use `./` for a checkout in the working directory. Omitting the flag selects the official
+source even if the project has a directory of the same name.
+
+Run the following commands from the repository root.
 
 ```bash
 pnpm orbit plugin install claude --source .
 pnpm orbit plugin install codex --source .
 pnpm pack:release
-pnpm orbit plugin install dsh --profile headless --source ./dist/zjunlp-orbit-0.2.0.tgz
+orbit_version=$(node -p 'require("./packages/orbit/package.json").version')
+pnpm orbit plugin install dsh --profile headless --source "./dist/zjunlp-orbit-${orbit_version}.tgz"
 pnpm orbit plugin install pi --source ./packages/orbit
 ```
 

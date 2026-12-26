@@ -23,7 +23,7 @@ import { Csv } from "../run/Artifacts.tsx";
 import { RunTabLink } from "../run/ReportLink.tsx";
 import { ConversationFile } from "./Conversation.tsx";
 import { EpisodeFile, VideoPreview } from "./Episode.tsx";
-import { FileBar, Value } from "./parts.tsx";
+import { FileBar, ReadError, Value } from "./parts.tsx";
 import { TestsFile } from "./Tests.tsx";
 import { TrajectoryFile } from "./Trajectory.tsx";
 
@@ -88,7 +88,7 @@ function ReviewFileView({ run, f }: { run: Run; f: ReviewFile }) {
   const files = useMemo(() => new Set((a.data?.files ?? []).map((x) => x.path)), [a.data]);
   const extras = extraFields(f, ["label", "phase", "path", "kind", "fallback"]);
   let body: React.ReactNode;
-  if (a.error) body = <Empty title="Could not list the outputs">{a.error}</Empty>;
+  if (text.failedRead) body = <ReadError read={text.failedRead} />;
   else if (!a.data) body = <Loading />;
   else if (!entry)
     body = (
@@ -101,11 +101,9 @@ function ReviewFileView({ run, f }: { run: Run; f: ReviewFile }) {
     );
   else if (kind === "image")
     body = <img className="review-img" src={fileUrl(run.id, f.path)} alt={f.label} />;
-  else if (kind === "video")
-    body = <VideoPreview key={`${run.id}/${f.path}`} runId={run.id} path={f.path} name={f.label} />;
+  else if (kind === "video") body = <VideoPreview runId={run.id} path={f.path} name={f.label} />;
   else if (text.tooLarge)
     body = <Empty title="Too large to preview">{bytes(entry.bytes)} — use Download.</Empty>;
-  else if (text.error) body = <Empty title="Could not load the file">{text.error}</Empty>;
   else if (text.data === undefined) body = <Loading />;
   else if (kind === "markdown") {
     const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
@@ -124,7 +122,7 @@ function ReviewFileView({ run, f }: { run: Run; f: ReviewFile }) {
     body = <Csv text={text.data} sep={/\.tsv$/i.test(f.path) ? "\t" : ","} />;
   else body = <pre className="review-pre">{text.data}</pre>;
   return (
-    <div className="report">
+    <div className="report" key={f.path}>
       <FileBar runId={run.id} path={f.path}>
         {entry && <span className="faint">{bytes(entry.bytes)}</span>}
         {note && <span className="chip warn">{note}</span>}
@@ -146,6 +144,7 @@ export function EvidenceView(props: {
   /** Indexes into `review.files`. */
   indexes: number[];
   selected: number | null;
+  missingRun: (phase: "solve" | "verify") => React.ReactNode;
   solve: Run | undefined;
   verify: Run | undefined;
 }) {
@@ -187,7 +186,7 @@ export function EvidenceView(props: {
       <div className="evidence-file">
         {run ? (
           <View
-            key={`${run.id}/${f.path}`}
+            key={run.id}
             run={run}
             file={f}
             review={review}
@@ -195,7 +194,7 @@ export function EvidenceView(props: {
             trialContext={props.trialContext}
           />
         ) : (
-          <Empty title={`No ${f.phase} run`} />
+          props.missingRun(f.phase)
         )}
       </div>
     </div>

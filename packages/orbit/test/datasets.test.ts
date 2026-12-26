@@ -106,9 +106,13 @@ describe("dataset catalog", () => {
     });
     const sha = "a".repeat(64);
     expect(
-      resolveDatasetTarget("https://example.org/files/test.jsonl", { sha256: sha }).version
+      resolveDatasetTarget("https://example.org/files/test@2x.jsonl", { sha256: sha }).version
         .resources[0],
-    ).toMatchObject({ kind: "file", filename: "test.jsonl", sha256: sha });
+    ).toMatchObject({ kind: "file", filename: "test@2x.jsonl", sha256: sha });
+    expect(() =>
+      resolveDatasetTarget("https://github.com/org/repo", { includes: ["*.json"] }),
+    ).toThrow("--include");
+    expect(() => resolveDatasetTarget("hf:org/data", { sha256: sha })).toThrow("--sha256");
     expect(() => resolveDatasetTarget("no-such-dataset")).toThrow("orbit data search");
   });
 
@@ -238,6 +242,33 @@ describe("Hugging Face downloads (local Hub fixture)", () => {
     }
   });
 
+  it.each([
+    [{ rfilename: "data", size: 1 }, "content ID"],
+    [{ rfilename: "data", blobId: "a".repeat(40) }, "file size"],
+    [{ rfilename: "data", size: -2, blobId: "a".repeat(40) }, "file size"],
+    [{ rfilename: "data", size: 2, lfs: {}, blobId: "a".repeat(40) }, "content ID"],
+  ] as const)(
+    "rejects incomplete repository metadata before writing files (%o)",
+    async (entry, reason) => {
+      let requests = 0;
+      const server = createServer((_req, res) => {
+        requests++;
+        res.end(JSON.stringify({ sha: "f".repeat(40), siblings: [entry] }));
+      });
+      const endpoint = await listen(server);
+      const dir = join(root, "incomplete-metadata");
+      try {
+        await expect(
+          hfDownload("https://huggingface.co/datasets/org/demo", "main", dir, { endpoint }),
+        ).rejects.toThrow(reason);
+        expect(existsSync(dir)).toBe(false);
+        expect(requests).toBe(1);
+      } finally {
+        await new Promise<void>((ok) => server.close(() => ok()));
+      }
+    },
+  );
+
   it("replaces corrupt local files and rejects mismatched downloads and unsafe paths", async () => {
     const url = "https://huggingface.co/datasets/org/demo";
     const good = fakeHub({ "a.txt": "abc" });
@@ -305,6 +336,34 @@ describe("daemon pulls (local Hub fixture)", () => {
     await new Promise<void>((ok) => hub.server.close(() => ok()));
   });
 
+  it("returns client errors for malformed download settings without echoing inputs", async () => {
+    const invalid = "local-fixture-invalid-url";
+    const requests = [
+      ["/datasets/pull/plan", null],
+      ["/datasets/pull/plan", { ref: " " }],
+      ["/datasets/pull/plan", { ref: "absent", proxy: invalid }],
+      ["/datasets/pull/plan", { ref: "absent", hfEndpoint: invalid }],
+      ["/bench/resources/absent/plan", { proxy: invalid }],
+      ["/agents/codex/versions", { version: "1.2.3", registry: invalid }],
+      ["/agents/codex/versions", { version: "1.2.3", proxy: invalid }],
+    ] as const;
+    for (const [path, body] of requests) {
+      const response = await fetch(`${client.info.url}/api/v1${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${client.info.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+      expect(response.status, path).toBe(400);
+      const result = await response.text();
+      expect(result).toMatch(/Invalid URL|ref is required/);
+      expect(result).not.toContain(invalid);
+    }
+    expect(await client.list()).toEqual([]);
+  });
+
   it("previews without side effects and refuses gated pulls without accepted terms", async () => {
     const absent = await client.datasetPullPlan("terminal-bench-4", {
       harborPython: join(root, "absent"),
@@ -338,6 +397,8 @@ describe("daemon pulls (local Hub fixture)", () => {
 
   it("pulls through a Run, registers the version and recognizes a repeat", async () => {
     const run = await client.datasetPull("hf:org/demo", { hfEndpoint: endpoint });
+    expect(run.spec.command.at(-1)).toBe(join(paths.runs, run.id, "process-plan.json"));
+    expect(existsSync(paths.bench)).toBe(false);
     const status = await waitForPull(run.id);
     expect(status.state, status.pending.join("\n")).toBe("pulled");
     expect(status.dataset).toMatchObject({ name: "demo", version: hub.sha.slice(0, 12) });

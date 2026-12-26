@@ -25,6 +25,8 @@ export function ConversationTurns({
     count: indexed.length,
     getScrollElement: () => box.current,
     getItemKey: (i) => indexed[i]?.turn.index ?? i,
+    // Showing the match count shrinks the rail. Resize its rows after observer delivery.
+    useAnimationFrameWithResizeObserver: true,
     estimateSize: () => 94,
     overscan: 4,
     initialRect: { width: 230, height: 560 },
@@ -124,6 +126,7 @@ export function ConversationMessages({
     count: layout.rows.length,
     getScrollElement: () => box.current,
     getItemKey: (i) => layout.rows[i]?.key ?? i,
+    useAnimationFrameWithResizeObserver: true,
     estimateSize: (i) => (layout.rows[i]?.kind === "header" ? 64 : 120),
     overscan: 6,
     paddingEnd: 240,

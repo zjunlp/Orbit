@@ -1,10 +1,18 @@
 import { readFileSync } from "node:fs";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import type { AgentDefinitionInput, AgentInfo, AgentRef } from "../contracts/index.ts";
+import {
+  type AgentDefinitionInput,
+  type AgentInfo,
+  AgentName,
+  type AgentRef,
+  AgentVersionInstall,
+  isTerminal,
+} from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { compactTable as table } from "./format.ts";
-import { streamLogs, waitRun } from "./logs.ts";
+import { followRun } from "./logs.ts";
+import { agentSelector, checkInput, resolveCliPath } from "./options.ts";
 
 /** Parent process names, nearest first (Linux /proc). */
 function ancestors(max = 12): string[] {
@@ -127,7 +135,9 @@ export function registerAgent(program: Command, client: () => Promise<OrbitClien
     )
     .option("--json", "print JSON")
     .action(async (file: string, o: { json?: boolean }) => {
-      const input = JSON.parse(readFileSync(file, "utf8")) as AgentDefinitionInput;
+      const input = JSON.parse(
+        readFileSync(resolveCliPath(file, "input"), "utf8"),
+      ) as AgentDefinitionInput;
       const d = await (await client()).agentPut(input);
       print(o.json, d, () => `saved ${d.name}`);
     });
@@ -178,21 +188,25 @@ export function registerAgent(program: Command, client: () => Promise<OrbitClien
         ref: string,
         o: { registry?: string; proxy?: string; detach?: boolean; json?: boolean },
       ) => {
-        const [name = "", version] = ref.split("@");
+        const { name, version } = agentSelector(ref);
         if (!version)
           throw new Error(`give a release: orbit agent install ${name || "codex"}@1.2.3`);
+        const input = { version, registry: o.registry, proxy: o.proxy };
+        checkInput(AgentName, name, "agent install");
+        checkInput(AgentVersionInstall, input, "agent install");
         const c = await client();
-        const run = await c.agentInstall(name, { version, registry: o.registry, proxy: o.proxy });
+        const run = await c.agentInstall(name, input);
+        const accepted = () =>
+          `${run.id}: installing ${name} ${version}\nFollow: orbit logs ${run.id} -f`;
         if (o.detach || o.json) {
-          print(
-            o.json,
-            run,
-            () => `${run.id}: installing ${name} ${version}\nFollow: orbit logs ${run.id} -f`,
-          );
+          print(o.json, run, accepted);
           return;
         }
-        await streamLogs(c, run.id, { follow: true });
-        const done = await waitRun(c, run.id);
+        if (process.stderr.isTTY) console.error(accepted());
+        const done = await followRun(c, run.id, "wait", async (id) => {
+          const status = await c.get(id);
+          return isTerminal(status.state) && status.cleanup !== "pending" ? status : null;
+        });
         if (done.state !== "succeeded") {
           process.exitCode = 1;
           console.error(`install ${done.state}${done.reason ? `: ${done.reason}` : ""}`);
@@ -204,9 +218,9 @@ export function registerAgent(program: Command, client: () => Promise<OrbitClien
 
   agent
     .command("uninstall <agent@version>")
-    .description("remove an installed release")
+    .description("remove an installed release without a confirmation prompt")
     .action(async (ref: string) => {
-      const [name = "", version] = ref.split("@");
+      const { name, version } = agentSelector(ref);
       if (!version) throw new Error(`give a release: orbit agent uninstall ${name}@1.2.3`);
       await (await client()).agentUninstall(name, version);
       console.log(`removed ${name} ${version}`);

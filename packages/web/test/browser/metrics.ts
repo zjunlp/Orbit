@@ -1023,6 +1023,30 @@ try {
       }
     },
   );
+  await check(
+    "compare-progressive-lookups",
+    async ({ page, records, metricReads, metricValues, hold }) => {
+      const ids = Array.from({ length: 8 }, (_, index) => `lookup-${index}`);
+      const pending = ids.map((id) => {
+        records.set(id, conversationRun(id));
+        metricValues.set(id, 0.5);
+        return hold(`/api/v1/runs/${id}`);
+      });
+      await page.goto(`${origin}/compare?ids=${ids.join(",")}`);
+      for (const [index, request] of pending.entries()) {
+        await request.observed;
+        request.release();
+        await page.locator(`table a[href="/runs/${ids[index]}"]`).first().waitFor();
+      }
+      const status = page.getByRole("region", { name: "Comparison metrics" });
+      await status.getByText(/8 of 8 reads succeeded/).waitFor();
+      for (const id of ids) assert.equal(metricReads.get(id), 1, id);
+      metricValues.set("lookup-0", 0.125);
+      await status.getByRole("button", { name: "Refresh metrics" }).click();
+      await page.getByRole("cell", { name: "0.125", exact: true }).first().waitFor();
+      for (const id of ids) assert.equal(metricReads.get(id), 2, id);
+    },
+  );
   await check("compare-stale", async ({ page, list, metricValues, metricFailures }) => {
     const first = running("metric-first");
     const second = running("metric-second");

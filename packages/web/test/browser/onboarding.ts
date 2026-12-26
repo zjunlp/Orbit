@@ -1,26 +1,17 @@
 // Synthetic HTTP checks only: no real daemon writes or benchmark calibration.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
-import { chromium } from "playwright-core";
+import { browserFixture } from "../fixtures/browser.ts";
 
-const base = process.env.ORBIT_WEB_URL ?? "http://127.0.0.1:4188";
-const output = resolve(process.env.ORBIT_BROWSER_OUTPUT ?? `${tmpdir()}/orbit-onboarding-browser`);
-await mkdir(output, { recursive: true });
-const browser = await chromium.launch({
-  ...(process.env.ORBIT_CHROMIUM_PATH ? { executablePath: process.env.ORBIT_CHROMIUM_PATH } : {}),
-  args: ["--no-sandbox"],
-});
+await using resources = new AsyncDisposableStack();
+const { base, browser, output } = await browserFixture(resources, "onboarding");
 const context = await browser.newContext({ viewport: { width: 1100, height: 1000 } });
 const page = await context.newPage();
 page.setDefaultTimeout(10000);
 const errors: string[] = [];
 page.on("pageerror", (error) => errors.push(error.message));
 let calls = 0;
-let release = () => {};
 let fail = true;
-let held = false;
+let held: PromiseWithResolvers<void> | undefined;
 const writes: unknown[] = [];
 await page.route("**/api/v1/**", async (route) => {
   const path = new URL(route.request().url()).pathname;
@@ -28,10 +19,7 @@ await page.route("**/api/v1/**", async (route) => {
     calls++;
     const body = route.request().postDataJSON();
     writes.push(body);
-    if (held)
-      await new Promise<void>((done) => {
-        release = done;
-      });
+    if (held) await held.promise;
     if (fail)
       return route.fulfill({
         status: 400,
@@ -80,16 +68,18 @@ try {
     "/synthetic/new space",
   );
   fail = false;
-  held = true;
+  held = Promise.withResolvers<void>();
+  const retry = page.waitForRequest("**/bench/init");
   await page.getByRole("button", { name: "Create tutorial", exact: true }).click();
+  await retry;
   await page.getByRole("button", { name: "Creating tutorial…" }).waitFor();
   assert.equal(await page.getByLabel("Benchmark name", { exact: true }).isDisabled(), true);
   await page
     .getByRole("button", { name: "Creating tutorial…" })
     .evaluate((button: HTMLButtonElement) => button.click());
-  assert.equal(calls, 2);
-  release();
+  held.resolve();
   await page.getByRole("heading", { name: "Tutorial created", exact: true }).waitFor();
+  assert.equal(calls, 2);
   assert.equal(
     await page
       .getByRole("heading", { name: "Tutorial created", exact: true })
@@ -119,11 +109,17 @@ try {
   await page
     .getByLabel("New directory on the daemon machine", { exact: true })
     .fill("/synthetic/late");
+  held = Promise.withResolvers<void>();
+  const late = page.waitForRequest("**/bench/init");
   await page.getByRole("button", { name: "Create tutorial", exact: true }).click();
+  await late;
   await page.getByRole("button", { name: "Creating tutorial…" }).waitFor();
   await page.getByRole("link", { name: "All benchmarks", exact: true }).click();
   await page.getByRole("link", { name: "Add your own benchmark", exact: true }).click();
-  release();
+  const response = page.waitForResponse("**/bench/init");
+  held.resolve();
+  await response;
+  assert.equal(calls, 3);
   await page.getByRole("heading", { name: "Create a synthetic tutorial" }).waitFor();
   assert.equal(
     await page.getByLabel("New directory on the daemon machine", { exact: true }).inputValue(),
@@ -150,5 +146,5 @@ try {
     "passed: synthetic HTTP onboarding validation, explicit submit, error recovery, pending guard, server result, stale response and 390px layout",
   );
 } finally {
-  await browser.close();
+  held?.resolve();
 }

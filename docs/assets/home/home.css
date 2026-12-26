@@ -11,6 +11,8 @@
   font-display: swap;
 }
 :root {
+  /* Match breakpoints to the available text width, including user font overrides. */
+  container-type: inline-size;
   --ink: #141518;
   --muted: #595d64;
   --line: #dedfdf;
@@ -113,7 +115,10 @@ svg {
   width: min(86%, 76rem);
   margin-inline: auto;
 }
-main :is(section, .jump, h1, a, button, input, select, [tabindex]) {
+footer a {
+  scroll-margin-top: calc(var(--bar) + 0.5rem);
+}
+main :is(section, .jump, .setup, h1, a, button, input, select, [tabindex]) {
   scroll-margin-top: var(--bar);
 }
 .skip {
@@ -415,6 +420,10 @@ h1 span {
 #install-command {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+#install-command,
+.start code[id^="cmd-"] {
+  text-wrap: pretty;
 }
 .copy,
 #motion,
@@ -718,7 +727,7 @@ h3 {
   padding: 0.6rem 1rem;
   align-items: center;
 }
-button.report-row {
+.report-row[data-method] {
   font: 500 0.94rem / 1.65 var(--mono);
   border: 1px solid transparent;
   border-top: 1px solid #e5e5e6;
@@ -745,6 +754,10 @@ button.report-row:hover {
   height: 0.55rem;
   border-radius: 2px;
   background: #e9eaec;
+}
+.report-row small {
+  position: absolute;
+  clip-path: inset(50%);
 }
 [data-method="oracle"] i {
   background: var(--orange);
@@ -1067,6 +1080,9 @@ kbd {
   font-size: 0.935rem;
   min-height: 2.15rem;
 }
+.setup .command + .guide {
+  margin-top: 0.7rem;
+}
 .setup > div > .command:first-child {
   margin-top: 0;
 }
@@ -1142,6 +1158,7 @@ footer .brand img {
 }
 #notice {
   position: fixed;
+  pointer-events: none;
   z-index: 6;
   bottom: 2rem;
   left: 50%;
@@ -1155,6 +1172,10 @@ footer .brand img {
   font-size: 0.95rem;
   width: max-content;
   max-width: 92vw;
+}
+#notice.above {
+  top: calc(var(--bar) + 0.4rem);
+  bottom: auto;
 }
 #notice:empty {
   display: none;
@@ -1175,7 +1196,7 @@ footer .brand img {
   }
 }
 
-@media (max-width: 1180px) {
+@container (width <= 73.75rem) {
   .wrap {
     width: 89%;
   }
@@ -1210,7 +1231,7 @@ footer .brand img {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
-@media (max-width: 1000px) {
+@container (width <= 62.5rem) {
   .install {
     gap: 0.53rem;
     font-size: 0.78rem;
@@ -1271,9 +1292,9 @@ footer .brand img {
     grid-template-columns: 38% 58%;
   }
 }
-@media (max-width: 860px) {
-  :root {
-    --bar: 4rem;
+@container (width <= 53.75rem) {
+  body {
+    --bar: min(4rem, 24vw);
   }
   .wrap {
     width: 90%;
@@ -1401,7 +1422,7 @@ footer .brand img {
     gap: 1rem;
   }
 }
-@media (max-width: 740px) {
+@container (width <= 46.25rem) {
   .wrap {
     width: min(88%, 34rem);
   }
@@ -1415,7 +1436,7 @@ footer .brand img {
     width: 100%;
   }
   h1 {
-    font-size: clamp(5.5rem, 21vw, 7.25rem);
+    font-size: min(32vw, clamp(5.5rem, 21vw, 7.25rem));
     margin-top: 0.16em;
     margin-bottom: 0.15em;
   }
@@ -1462,9 +1483,11 @@ footer .brand img {
   .transport {
     bottom: -2.75rem;
     right: 1%;
+    max-width: 98%;
   }
   #phase {
     width: 4.5rem;
+    min-width: 0;
   }
   .stats {
     grid-template-columns: 1fr 1fr;
@@ -1538,7 +1561,7 @@ footer .brand img {
   .report-row {
     padding-inline: 0.58rem;
   }
-  button.report-row {
+  .report-row[data-method] {
     font-size: 0.83rem;
   }
   .report-row span:last-child {
@@ -1652,7 +1675,7 @@ footer .brand img {
     padding-top: 0.6rem;
   }
 }
-@media (max-width: 490px) {
+@container (width <= 30.625rem) {
   .utilities {
     gap: 0.45rem;
   }
@@ -1675,7 +1698,7 @@ footer .brand img {
     height: 1.38rem;
   }
 }
-@media (max-width: 380px) {
+@container (width <= 23.75rem) {
   .stats a {
     gap: 0.4rem;
     padding-left: 0.56rem;
@@ -1727,5 +1750,207 @@ footer .brand img {
   }
   .facts dd {
     overflow-wrap: anywhere;
+  }
+}
+
+/* Keep the overview and both entry points together on short landscape screens. */
+@media (orientation: landscape) and (height <= 27rem) {
+  @container (30rem <= width <= 62.5rem) {
+    .hero-grid {
+      padding-block: 0.65rem 1.5rem;
+    }
+    h1 {
+      font-size: clamp(2.75rem, 14vh, 4rem);
+    }
+    .tagline {
+      font-size: 1.5rem;
+    }
+    .intro .summary {
+      margin-top: 0.45rem;
+      line-height: 1.45;
+    }
+    .actions {
+      margin-top: 0.75rem;
+    }
+  }
+}
+
+/* Text zoom can leave less than 20rem even on a wide phone. */
+@container (width < 20rem) {
+  .header-row {
+    width: 94%;
+  }
+  .brand {
+    font-size: 1rem;
+  }
+  .brand img {
+    width: 2rem;
+  }
+  .utilities {
+    gap: 0.25rem;
+    font-size: 0.8rem;
+  }
+  #language,
+  .release {
+    white-space: nowrap;
+  }
+  #language svg,
+  .secondary svg,
+  .report-row.labels,
+  .report-row i {
+    display: none;
+  }
+  #menu,
+  .github,
+  .copy {
+    width: max(44px, 1.4rem);
+    height: max(44px, 1.4rem);
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+  }
+  main,
+  footer {
+    overflow-wrap: anywhere;
+  }
+  .actions,
+  .stats,
+  .stages,
+  .facts,
+  .grid,
+  .report-row,
+  .section-head .tabs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .primary,
+  .secondary {
+    white-space: normal;
+    text-align: center;
+    height: auto;
+    min-height: 2.35rem;
+  }
+  .install {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding: 0.25rem 0.5rem 0.75rem;
+  }
+  #install-command {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  #notice {
+    font-size: 0.8rem;
+    padding: 0.42rem 0.65rem;
+  }
+  .stats a {
+    padding: 0;
+    border: 0;
+  }
+  .stages button {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding-block: 0.4rem;
+  }
+  .byline,
+  .demo-head,
+  .paper-title,
+  .budgets,
+  .tabs {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .demo-head,
+  .paper,
+  .demo-foot,
+  .start .command {
+    padding-inline: 0.5rem;
+  }
+  .demo-head > span {
+    flex-wrap: wrap;
+  }
+  .report-row {
+    gap: 0.25rem;
+    padding-inline: 0.25rem;
+  }
+  .report-row span:not(:first-child) {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.12rem;
+  }
+  .report-row small {
+    position: static;
+    clip-path: none;
+    color: var(--muted);
+    font:
+      0.72rem / 1.65 Inter,
+      sans-serif;
+  }
+  .verdict {
+    flex-direction: column;
+  }
+  footer .wrap {
+    grid-template-columns: repeat(2, auto);
+  }
+}
+
+/* Keep links and examples usable until the interactive controls are ready. */
+.enhanced .static,
+html:not(.enhanced)
+  #overview
+  :is(
+    button,
+    .interactive,
+    .installer,
+    .transport,
+    .tabs,
+    .tools,
+    .stages,
+    .stage-hint,
+    .verdict svg
+  ) {
+  display: none;
+}
+html:not(.enhanced) .install {
+  padding: 0.7rem 1rem;
+}
+html:not(.enhanced) .jump {
+  display: block;
+  position: static;
+}
+h3.static,
+h4.static {
+  margin: 1.5rem 0 1rem;
+}
+html:not(.enhanced) .flow-grid {
+  display: block;
+  max-width: 48rem;
+}
+html:not(.enhanced) .verdict {
+  flex-direction: column;
+}
+@container (width <= 62.5rem) {
+  html:not(.enhanced) header {
+    position: static;
+  }
+  html:not(.enhanced) .header-row {
+    flex-wrap: wrap;
+    height: auto;
+    padding-top: 0.6rem;
+  }
+  html:not(.enhanced) nav {
+    display: flex;
+    order: 1;
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 0.45rem;
+    margin: 0;
+  }
+  html:not(.enhanced) nav a {
+    min-height: 2.5rem;
+    font-size: 0.86rem;
   }
 }

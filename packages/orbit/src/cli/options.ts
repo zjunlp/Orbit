@@ -1,22 +1,139 @@
-export const collect = (v: string, prev: string[]) => [...prev, v];
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { z } from "zod";
 
-export function numericOption(kind: "number" | "integer" | "float" = "number") {
+type InputLabels = Readonly<Record<string, string>>;
+
+function bounded(text: string, limit: number) {
+  const chars = [...text.slice(0, limit * 2)];
+  const value = chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : text;
+  return value.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, "?");
+}
+
+function mismatchedBranch(issue: z.core.$ZodIssue) {
+  return (
+    (issue.code === "invalid_type" && issue.expected === "never") ||
+    (issue.code === "invalid_value" && issue.values.length === 1)
+  );
+}
+
+function inputIssue(issue: z.core.$ZodIssue, labels: InputLabels) {
+  const path = [...issue.path];
+  // Prefer the matching branch, e.g. planned samples instead of a forbidden samplePlan.
+  while (issue.code === "invalid_union") {
+    const branch = issue.errors.find((issues) => !issues.some(mismatchedBranch));
+    const child = branch?.[0] ?? issue.errors[0]?.[0];
+    if (!child) break;
+    path.push(...child.path);
+    if (!branch && child.code === "invalid_value") break;
+    issue = child;
+  }
+  if (issue.code === "invalid_key") {
+    path.pop();
+    issue = issue.issues[0] ?? issue;
+  }
+  const key = z.core.toDotPath(
+    path.map((part) => (typeof part === "string" ? bounded(part, 96) : part)),
+  );
+  const field = Object.hasOwn(labels, key) ? labels[key] : key;
+  let message = issue.message;
+  if (issue.code === "unrecognized_keys") message = "unknown field";
+  if (issue.code === "invalid_type" && issue.expected === "never")
+    message = "field not allowed in this combination";
+  if (issue.code === "too_small" && issue.origin === "number")
+    message = `must be ${issue.inclusive ? "at least" : "greater than"} ${issue.minimum}`;
+  if (issue.code === "too_big" && issue.origin === "number")
+    message = `must be ${issue.inclusive ? "at most" : "less than"} ${issue.maximum}`;
+  const last = path.at(-1);
+  if (typeof last === "string" && message.startsWith(`${last}: `))
+    message = message.slice(last.length + 2);
+  return [field && bounded(field, 128), bounded(message, 192)].filter(Boolean).join(": ");
+}
+
+/** Keep diagnostics compact without dumping raw JSON, unknown keys or every malformed item. */
+export function parseInput<T extends z.ZodType>(
+  schema: T,
+  value: unknown,
+  label: string,
+  labels: InputLabels = {},
+): z.output<T> {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const issue = result.error.issues[0];
+  throw new Error(`${label}: ${issue ? inputIssue(issue, labels) : "invalid input"}`);
+}
+
+/** Validate before autostart. Keep the original request body for idempotent retries. */
+export function checkInput<T extends z.ZodType>(
+  schema: T,
+  value: unknown,
+  label: string,
+  labels?: InputLabels,
+): asserts value is z.input<T> {
+  parseInput(schema, value, label, labels);
+}
+
+export function collect(value: string, previous: string[]): string[] {
+  if (!previous.length) return [value]; // Keep Commander's empty default for the next parse.
+  previous.push(value);
+  return previous;
+}
+
+/** Keep local file lookups intact (including symlink/..). The daemon needs absolute paths. */
+export function resolveCliPath(value: string, mode: "absolute" | "input" = "absolute"): string {
+  if (value !== "~" && !value.startsWith("~/")) return mode === "input" ? value : resolve(value);
+  const home = process.env.HOME ?? homedir();
+  if (!isAbsolute(home)) throw new Error("Cannot expand ~. Set an absolute HOME or data path.");
+  return mode === "input" ? home + value.slice(1) : join(home, value.slice(1));
+}
+
+export function optionPath(option: string, value: string): string {
+  if (!value) throw new Error(`${option} requires a path`);
+  return resolveCliPath(value);
+}
+
+export function outputFile(value: string): string {
+  if (!value) throw new Error("--output requires a file path");
+  return resolveCliPath(value, "input");
+}
+
+export function numericOption(kind: "number" | "integer" | "float" = "number", flag?: string) {
   return (v: string): number => {
-    if (kind === "integer") return Number.parseInt(v, 10);
-    if (kind === "float") return Number.parseFloat(v);
+    const invalid = (message: string) =>
+      new Error(flag ? `${flag}: ${message}` : `${message}, got ${JSON.stringify(v)}`);
+    const parts = /^[+-]?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(v.trim());
     const n = Number(v);
-    if (!Number.isFinite(n)) throw new Error(`not a number: ${v}`);
+    if (!parts || !(parts[1] || parts[2]) || !Number.isFinite(n))
+      throw invalid("expected a finite decimal number");
+    const [, whole = "", fraction = "", exponent = "0"] = parts;
+    const digits = whole + fraction;
+    if (n === 0 && /[1-9]/.test(digits))
+      throw new Error(flag ? `${flag}: number too small` : `number too small: ${v}`);
+    if (kind === "integer") {
+      // Number() can round a fractional input to a safe integer before the schema sees it.
+      const places = fraction.length - Number(exponent);
+      if (!Number.isSafeInteger(n) || (places > 0 && /[1-9]/.test(digits.slice(-places))))
+        throw invalid("expected a safe integer");
+    }
     return n;
   };
 }
 
 export const num = numericOption();
+export const integer = numericOption("integer");
+
+export function agentSelector(ref: string) {
+  const [name = "", version, extra] = ref.split("@");
+  if (version === "" || extra !== undefined)
+    throw new Error("Use a single release after @, for example codex@1.2.3");
+  return { name, version };
+}
 
 export function kv(list: string[], what: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const item of list) {
     const i = item.indexOf("=");
-    if (i <= 0) throw new Error(`${what} must be KEY=VALUE: ${item}`);
+    if (i <= 0) throw new Error(`${what} must be KEY=VALUE`);
     out[item.slice(0, i)] = item.slice(i + 1);
   }
   return out;

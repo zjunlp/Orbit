@@ -2,6 +2,7 @@
 import copy
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import hashlib
 import json
 import os
@@ -61,7 +62,7 @@ class FakeCLI(EvaluationClient):
         elif args[:2] == ('bench','submission'):
             result={'job':self.jobs.get(args[2])}
         elif args[:2] in (('bench','wait'), ('bench','show')):
-            result=copy.deepcopy(self.detail)
+            result={} if '--job-only' in args else copy.deepcopy(self.detail)
             result['job']=next(iter(self.jobs.values()))
         elif args[:2] == ('bench','report'):
             reports=[] if self.report is False else (self.reports or [self.report])
@@ -76,9 +77,6 @@ class FakeCLI(EvaluationClient):
             result={'files':[{'path':'result.json','bytes':12}],'truncated':False}
         elif args[:2] == ('evidence','query'):
             result=self.evidence_page(json.loads(payload))
-        elif args[:2] == ('bench','show'):
-            result=copy.deepcopy(self.detail)
-            result['job']=next(iter(self.jobs.values()))
         elif args[:2] == ('trajectory','export'):
             result={'out':args[args.index('--out')+1],'manifest':'manifest.json','runs':1,'files':2}
         elif args[:2] == ('bench','cancel'):
@@ -148,6 +146,107 @@ class EvaluationTests(unittest.TestCase):
     def ready(self):
         self.fixture()
         return self.client.submit(self.client.prepare(self.body))
+
+    def test_failed_prepare_leaves_no_tickets_and_retry_can_submit(self):
+        original = self.client.prepare(self.body)
+        before = original.path.read_bytes()
+        for _ in range(2):
+            with patch("orbit_evals.checkpoint.os.fsync", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    self.client.prepare(self.body)
+        with self.assertRaises(TypeError):
+            self.client.prepare(self.body, context={"invalid": object()})
+        with patch("orbit_evals.client.os.open", side_effect=OSError("too many open files")):
+            with self.assertRaisesRegex(OSError, "too many open files"):
+                self.client.prepare(self.body)
+        self.assertEqual(list(self.client.work_root.iterdir()), [original.path.parent])
+        self.assertEqual(original.path.read_bytes(), before)
+        self.assertEqual(self.ready().read()["acknowledgement"]["job_id"], "job-1")
+
+    def test_failed_prepare_preserves_an_unrelated_file_and_concurrent_ticket(self):
+        def conflict(tmp, target):
+            target.write_text("other writer")
+            raise FileExistsError()
+
+        with patch("orbit_evals.checkpoint.os.link", side_effect=conflict):
+            with self.assertRaises(FileExistsError):
+                self.client.prepare(self.body)
+        directory, = self.client.work_root.iterdir()
+        self.assertEqual(list(directory.iterdir()), [directory / "ticket.json"])
+        self.assertEqual((directory / "ticket.json").read_text(), "other writer")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tickets = list(pool.map(self.client.prepare, [self.body] * 4))
+        self.assertEqual(len({t.path for t in tickets}), 4)
+        self.assertEqual(len({t.read()["request_id"] for t in tickets}), 4)
+        self.assertTrue(all(t.path.stat().st_mode & 0o777 == 0o600 for t in tickets))
+
+    def test_prepare_does_not_unlink_a_replaced_temporary_file(self):
+        def exchange(fd):
+            path = Path(f"/proc/self/fd/{fd}").resolve()
+            path.unlink()
+            path.write_text("replacement")
+
+        with patch("orbit_evals.checkpoint.os.fsync", side_effect=exchange):
+            with self.assertRaisesRegex(EvaluationConflict, "staging file changed"):
+                self.client.prepare(self.body)
+        directory, = self.client.work_root.iterdir()
+        other, = directory.iterdir()
+        self.assertEqual(other.read_text(), "replacement")
+
+    def test_prepare_on_linkless_storage_syncs_exclusive_ticket_and_can_retry(self):
+        unsupported = OSError(errno.EOPNOTSUPP, "no hard links")
+        with patch("orbit_evals.checkpoint.os.link", side_effect=unsupported):
+            with patch("orbit_evals.checkpoint.os.fsync", side_effect=[None, OSError("disk full")]):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    self.client.prepare(self.body)
+            self.assertEqual(list(self.client.work_root.iterdir()), [])
+            with patch("orbit_evals.checkpoint.os.fsync", wraps=os.fsync) as sync:
+                ticket = self.client.prepare(self.body)
+                self.assertEqual(sync.call_count, 2)
+            self.assertEqual(ticket.read()["body"], self.body)
+            self.assertEqual(ticket.path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(list(ticket.path.parent.iterdir()), [ticket.path])
+            self.assertEqual(self.client.submit(ticket).read()["acknowledgement"]["job_id"], "job-1")
+
+    def test_linkless_prepare_cannot_overwrite_a_concurrent_ticket(self):
+        def conflict(tmp, target):
+            target.write_text("other writer")
+            raise OSError(errno.EOPNOTSUPP, "no hard links")
+
+        with patch("orbit_evals.checkpoint.os.link", side_effect=conflict):
+            with self.assertRaises(FileExistsError):
+                self.client.prepare(self.body)
+        directory, = self.client.work_root.iterdir()
+        self.assertEqual((directory / "ticket.json").read_text(), "other writer")
+        with patch("orbit_evals.checkpoint.os.link", side_effect=OSError(errno.EIO, "I/O failure")):
+            with self.assertRaisesRegex(OSError, "I/O failure"):
+                self.client.prepare(self.body)
+        self.assertEqual(list(self.client.work_root.iterdir()), [directory])
+
+    def test_linkless_prepare_leaves_a_replaced_destination_intact(self):
+        def exchange(fd):
+            path = Path(f"/proc/self/fd/{fd}").resolve()
+            if path.name == "ticket.json":
+                path.unlink()
+                path.write_text("replacement")
+
+        with patch("orbit_evals.checkpoint.os.link", side_effect=OSError(errno.EPERM, "unsupported")), \
+                patch("orbit_evals.checkpoint.os.fsync", side_effect=exchange):
+            with self.assertRaisesRegex(EvaluationConflict, "staging file changed"):
+                self.client.prepare(self.body)
+        directory, = self.client.work_root.iterdir()
+        self.assertEqual((directory / "ticket.json").read_text(), "replacement")
+
+    def test_missing_checkpoint_is_not_created_by_resume_or_submit(self):
+        missing = self.root / "absent" / "checkpoint"
+        with self.assertRaisesRegex(EvaluationError, "no evaluation checkpoint"):
+            self.client.resume(missing)
+        with self.assertRaisesRegex(EvaluationError, "no evaluation checkpoint"):
+            asyncio.run(self.client.resume_async(missing))
+        with self.assertRaisesRegex(EvaluationError, "no evaluation checkpoint"):
+            self.client.submit(Ticket(missing / "ticket.json"))
+        self.assertFalse(missing.parent.exists())
+        self.assertFalse(self.client.calls)
 
     def test_timeline_reads_current_job_only(self):
         timeline = {"jobId": "job-1", "runs": [{"runId": "r", "phase": "solve"}]}
@@ -503,6 +602,8 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(any(c[0] in ('evidence', 'artifacts') for c in calls))
         with self.assertRaises(EvaluationConflict):
             reader.resume(checkpoint, intent={'generation':'another'})
+        with self.assertRaises(ValueError):
+            reader.evaluate(self.body, request_id="", **options)
         with self.assertRaises(EvaluationConflict):
             reader.evaluate({**self.body, 'seeds':2}, **options)
         first['methods'][0]['entries'][0]['verdict']['score'] = 1
@@ -963,6 +1064,7 @@ class EvaluationTests(unittest.TestCase):
         self.client.reports=[first,second]
         # The current trial was judged again to 0; revision 1 said 1.
         old=self.client.result('job-1',report_revision=1)
+        self.assertIn(('bench','show','job-1','--job-only','--json'),self.client.calls)
         self.assertEqual([s['verdict']['score'] for s in old.scores],[1])
         self.assertEqual([t['outcome']['score'] for t in old['trials']],[1])
         self.assertEqual(old['trials'][0]['verification'],{'by':'orbit','environment':'separate'})

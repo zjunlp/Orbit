@@ -27,11 +27,15 @@ export function toRunSpec(
   b: Benchmark,
   phase: "solve" | "verify",
   agentDef: () => AgentDefinition,
-  staging?: string,
-  expectedBundleDigest?: string | null,
-  identity?: { task: string; seed?: number; sampleRef?: string },
-  prompt?: { originalDigest: string; selected?: string },
+  options: {
+    staging?: string;
+    expectedBundleDigest?: string | null;
+    identity?: { task: string; seed?: number; sampleRef?: string };
+    prompt?: { originalDigest: string; selected?: string };
+    onStaged?: (directory: string) => void;
+  } = {},
 ): RunSpecInput {
+  const { staging, expectedBundleDigest, identity, prompt, onStaged } = options;
   const checked = AdapterRunSpec.safeParse(s);
   if (!checked.success)
     throw new AdapterError(`invalid ${phase} run: ${describeIssues(checked.error)}`);
@@ -75,6 +79,7 @@ export function toRunSpec(
       staging,
       expectedBundleDigest ?? undefined,
     );
+    if (spec.agentBundle && spec.agentBundle !== method.bundle) onStaged?.(spec.agentBundle);
     if (spec.agentBundle && expectedBundleDigest)
       spec.agentBundleDigest =
         spec.agentBundle === method.bundle
@@ -159,6 +164,7 @@ export function toRunSpec(
       rmSync(snapshot, { force: true, recursive: true });
       throw error;
     }
+    onStaged?.(snapshot);
   }
   if (
     phase === "solve" &&
