@@ -427,6 +427,9 @@ try {
   await page.reload();
   await page.locator(".selbar").getByText("1 selected").waitFor();
   assert(await page.getByLabel("Select Review patches").isChecked());
+  // Load all three lists before testing how a failed refresh preserves their data.
+  await page.getByRole("button", { name: "Folders", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Patch validation", exact: true }).waitFor();
 
   await send("error");
   await page.getByText(/Live updates disconnected/).waitFor();

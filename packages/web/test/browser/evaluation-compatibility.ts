@@ -74,6 +74,7 @@ let state = "blocked";
 let marker = true;
 let unavailable = false;
 let tasksUnavailable = false;
+let pauseListing: Promise<void> | undefined;
 let pagedTasks = false;
 let registryUnavailable = false;
 let holdAlpha = false;
@@ -147,6 +148,7 @@ await context.route("**/api/v1/**", async (route) => {
   if (path.endsWith("/benchmarks"))
     json = { benchmarks: [registration("alpha"), registration("beta")] };
   else if (path.endsWith("/tasks")) {
+    if (pauseListing) await pauseListing;
     if (tasksUnavailable)
       return route.fulfill({ status: 503, json: { error: "Synthetic task listing failure" } });
     json = {
@@ -205,8 +207,13 @@ async function waitHeld(): Promise<Route> {
   return held;
 }
 const continueButton = () => page.getByRole("button", { name: "Continue", exact: true });
-const refresh = () =>
-  page.getByRole("button", { name: "Refresh configuration checks", exact: true });
+const refresh = page.getByRole("button", { name: "Refresh configuration checks", exact: true });
+const checksReady = refresh.and(page.locator("button:enabled"));
+async function refreshChecks() {
+  await refresh.click();
+  // Tasks, profiles and Agent checks settle independently. Feedback can precede the last reply.
+  await checksReady.waitFor();
+}
 const feedback = () => page.getByRole("region", { name: /^Compatibility for/ }).first();
 async function configuration() {
   await continueButton().click();
@@ -265,8 +272,9 @@ try {
     false,
   );
   state = "allowed";
-  await refresh().focus();
+  await refresh.focus();
   await page.keyboard.press("Enter");
+  await checksReady.waitFor();
   await feedback()
     .getByText(/Declared configuration checks allow/)
     .waitFor();
@@ -279,7 +287,7 @@ try {
     "synthetic-model",
   );
   tasksUnavailable = true;
-  await refresh().click();
+  await refreshChecks();
   await page
     .getByRole("alert")
     .filter({ hasText: "Could not reload environment tasks: Synthetic task listing failure" })
@@ -289,12 +297,8 @@ try {
     .waitFor();
   assert.equal(await continueButton().isDisabled(), true);
   tasksUnavailable = false;
-  await refresh().click();
-  await page.waitForFunction(() =>
-    [...document.querySelectorAll("button")].some(
-      (button) => button.textContent === "Continue" && !button.disabled,
-    ),
-  );
+  await refreshChecks();
+  assert.equal(await continueButton().isEnabled(), true);
   assert.equal(
     await page.getByRole("textbox", { name: "Name", exact: true }).inputValue(),
     "kept-draft",
@@ -326,7 +330,7 @@ try {
   assert.equal(preflights, 3);
   assert.equal(posts, 0);
   tasksUnavailable = true;
-  await refresh().click();
+  await refreshChecks();
   await passed.waitFor({ state: "hidden" });
   await page
     .getByRole("alert")
@@ -337,15 +341,11 @@ try {
     .waitFor();
   assert.equal(await start.isDisabled(), true);
   tasksUnavailable = false;
-  await refresh().click();
-  await page.waitForFunction(() =>
-    [...document.querySelectorAll("button")].some(
-      (button) => button.textContent === "Start evaluation" && !button.disabled,
-    ),
-  );
+  await refreshChecks();
+  assert.equal(await start.isEnabled(), true);
   assert.match(await page.locator(".bench-review-methods").innerText(), /kept-draft/);
   state = "blocked";
-  await refresh().click();
+  await refreshChecks();
   await feedback()
     .getByText(/Cannot submit.*Synthetic MCP/)
     .waitFor();
@@ -356,7 +356,7 @@ try {
   await page.screenshot({ path: resolve(output, "desktop-review-blocked.png"), fullPage: true });
   holdAlpha = true;
   held = undefined;
-  await refresh().click();
+  await refresh.click();
   await waitHeld();
   await feedback()
     .getByText(/Checking current Agent compatibility/)
@@ -375,7 +375,7 @@ try {
     .waitFor();
   assert.equal(await start.isDisabled(), true);
   unavailable = true;
-  await refresh().click();
+  await refreshChecks();
   await feedback()
     .getByText(/Compatibility unavailable/)
     .waitFor();
@@ -402,14 +402,14 @@ try {
     .waitFor();
   assert.equal(await start.isEnabled(), true);
   state = "needs-auth";
-  await refresh().click();
+  await refreshChecks();
   await feedback()
     .getByText(/no compatible auth profile/)
     .waitFor();
   assert.equal(await start.isEnabled(), true);
   marker = false;
   state = "blocked";
-  await refresh().click();
+  await refreshChecks();
   await feedback()
     .getByText(/Compatibility unknown/)
     .waitFor();
@@ -474,7 +474,7 @@ try {
     .waitFor();
   await page.getByRole("combobox", { name: "Auth profile", exact: true }).selectOption("good");
   registryUnavailable = true;
-  await refresh().click();
+  await refreshChecks();
   await feedback()
     .getByText(/Agent registry unavailable/)
     .waitFor();
@@ -487,7 +487,7 @@ try {
     /not verified/,
   );
   registryUnavailable = false;
-  await refresh().click();
+  await refreshChecks();
   await feedback()
     .getByText(/Declared configuration checks allow/)
     .waitFor();
@@ -504,10 +504,21 @@ try {
   await continueButton().click();
   await start.waitFor();
   registryUnavailable = true;
-  await refresh().click();
-  await feedback()
-    .getByText(/External policies/)
-    .waitFor();
+  const releaseListing = Promise.withResolvers<void>();
+  pauseListing = releaseListing.promise;
+  try {
+    const pending = page.waitForRequest("**/api/v1/benchmarks/*/tasks");
+    await refresh.click();
+    await pending;
+    await feedback()
+      .getByText(/External policies/)
+      .waitFor();
+    assert.equal(await start.isDisabled(), true);
+  } finally {
+    pauseListing = undefined;
+    releaseListing.resolve();
+  }
+  await checksReady.waitFor();
   assert.equal(await start.isEnabled(), true);
   registryUnavailable = false;
   holdAlpha = true;

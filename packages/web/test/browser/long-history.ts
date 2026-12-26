@@ -225,11 +225,16 @@ try {
   assert.equal(reportReads.length, 2);
   fail = true;
   await page.locator(".inspection-actions .more-menu summary").click();
+  const refreshedReports = Promise.all([
+    page.waitForResponse("**/reports?view=versions"),
+    page.waitForResponse("**/reports?revision=1"),
+  ]);
   await button("Refresh results").click();
   await page.getByRole("alert").filter({ hasText: "Synthetic detail unavailable" }).waitFor();
   fail = false;
   await button("Retry evaluation").click();
   await seen(5);
+  await refreshedReports;
   assert.deepEqual(reportReads.slice(2).sort(), ["?revision=1", "?view=versions"]);
   reportReads.length = 0;
   assert(sample.outcome);
