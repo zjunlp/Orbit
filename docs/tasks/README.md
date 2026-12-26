@@ -711,6 +711,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Web, catalog and taxonomy
 
+- [20261227](20261227-run-id-navigation.md) Keyboard review of long Run deletion lists
 - [20261227](20261227-report-publication.md) Recover a report opened just before publication
 - [20261227](20261227-workbench-startup-ci.md) Check workbench recovery by main frame navigation
 - [20261226](20261226-guide-troubleshooting.md) Find installation and storage recovery steps from the public guide

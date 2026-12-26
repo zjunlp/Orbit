@@ -39,6 +39,14 @@ export function DeletionList({ ids }: { ids: string[] }) {
         spellCheck={false}
         rows={Math.min(7, ids.length + 1)}
         value={ids.join("\n")}
+        onKeyDown={(event) => {
+          if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return;
+          if (event.key !== "Home" && event.key !== "End") return;
+          // Some browsers scroll the enclosing dialog instead of the read-only ID list.
+          event.preventDefault();
+          const list = event.currentTarget;
+          list.scrollTop = event.key === "End" ? list.scrollHeight : 0;
+        }}
       />
     </>
   );

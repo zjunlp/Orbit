@@ -825,6 +825,7 @@ try {
   await page.evaluate(() => document.fonts.ready);
   assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await preview.scrollIntoViewIfNeeded();
+  const dialogTop = await dialog.evaluate((el) => el.scrollTop);
   await preview.press("Control+End");
   await page.waitForFunction(() => {
     const el = document.getElementById("delete-run-ids");
@@ -833,6 +834,10 @@ try {
     const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
     return el.scrollTop > 0 && remaining <= Number.parseFloat(getComputedStyle(el).paddingBottom);
   });
+  assert.equal(await dialog.evaluate((el) => el.scrollTop), dialogTop);
+  await preview.press("Control+Home");
+  assert(await preview.evaluate((el) => el === document.activeElement && el.scrollTop === 0));
+  assert.equal(await dialog.evaluate((el) => el.scrollTop), dialogTop);
   await preview.press("Control+a");
   assert(
     await preview.evaluate(
