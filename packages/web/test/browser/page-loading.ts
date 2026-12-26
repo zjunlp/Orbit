@@ -282,13 +282,12 @@ try {
   const retry = await retryContext.newPage();
   watch(retry);
   await login(retry);
+  const resourceModule = "**/assets/Resources-*.js";
   let blocked = false;
-  await retry.route("**/assets/Resources-*.js", async (route) => {
-    if (!blocked) {
-      blocked = true;
-      return route.abort("failed");
-    }
-    return route.continue();
+  // Keep the module unavailable across preload and import attempts until the user retries.
+  await retry.route(resourceModule, (route) => {
+    blocked = true;
+    return route.abort("failed");
   });
   await rail(retry, "/resources").click();
   await retry
@@ -310,6 +309,7 @@ try {
       document.elementFromPoint(left + width / 2, top + height / 2) === reload
     );
   });
+  await retry.unroute(resourceModule);
   await retry.getByRole("button", { name: "Reload page", exact: true }).click();
   await retry.getByRole("button", { name: "Refresh resources", exact: true }).waitFor();
   assert.equal(new URL(retry.url()).pathname, "/resources");
