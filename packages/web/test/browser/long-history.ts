@@ -210,6 +210,7 @@ try {
   await page.locator(".inspection-list").waitFor();
   await page
     .locator('select[aria-label="Report version"] option[value="1"]')
+    .filter({ hasText: "finished" })
     .waitFor({ state: "attached" });
   assert.deepEqual([...reportReads].sort(), ["?revision=1", "?view=versions"]);
   await page.clock.fastForward(15_000);

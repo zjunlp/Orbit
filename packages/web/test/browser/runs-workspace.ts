@@ -822,14 +822,23 @@ try {
   await dialog.getByText("Includes 2000 runs hidden by your filters.").waitFor();
   const preview = dialog.getByRole("textbox", { name: "Run IDs to delete (2001)" });
   assert.equal(await preview.inputValue(), ids.join("\n"));
+  await page.evaluate(() => document.fonts.ready);
   assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await preview.scrollIntoViewIfNeeded();
   await preview.press("Control+End");
   await page.waitForFunction(() => {
     const el = document.getElementById("delete-run-ids");
-    return el && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+    if (!(el instanceof HTMLTextAreaElement) || document.activeElement !== el) return false;
+    // The last line is fully visible once only bottom padding remains below the viewport.
+    const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
+    return el.scrollTop > 0 && remaining <= Number.parseFloat(getComputedStyle(el).paddingBottom);
   });
   await preview.press("Control+a");
-  assert(await preview.evaluate((el: HTMLTextAreaElement) => el.selectionEnd === el.value.length));
+  assert(
+    await preview.evaluate(
+      (el: HTMLTextAreaElement) => el.selectionStart === 0 && el.selectionEnd === el.value.length,
+    ),
+  );
   await page.keyboard.press("Tab");
   assert(await dialog.getByLabel(/To confirm/).evaluate((el) => document.activeElement === el));
   await page.keyboard.press("Escape");
