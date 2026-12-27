@@ -488,12 +488,14 @@ function NewJobForm({
   );
   const current = info.data?.benchmark === benchmark ? info.data.value : undefined;
   // The linked environment may have been registered after the form opened.
-  const [discovered, setDiscovered] = useState<Benchmark[]>([]);
-  const environments = [...benchmarks, ...discovered];
+  const environments = useMemo(() => {
+    const registration = current?.registration;
+    if (!registration || benchmarks.some((candidate) => candidate.name === registration.name))
+      return benchmarks;
+    return [...benchmarks, registration];
+  }, [benchmarks, current?.registration]);
   const registered = environments.find((b) => b.name === benchmark);
   const reviewedRegistration = current?.registration ?? registered;
-  if (!registered && reviewedRegistration?.name === benchmark)
-    setDiscovered([...discovered, reviewedRegistration]);
   const tasks = current?.tasks ?? [];
   const capabilities = current?.capabilities;
   const planned = Boolean(capabilities?.embodied);
@@ -513,15 +515,17 @@ function NewJobForm({
     "Options & review",
   ];
   const copying = !planned && stage === 1;
-  const [historyRequest, setHistoryRequest] = useState(0);
-  if (copying && !historyRequest) setHistoryRequest(1);
+  const [historyRequested, setHistoryRequested] = useState(false);
+  useEffect(() => {
+    if (copying) setHistoryRequested(true);
+  }, [copying]);
   const jobs = useAsync<BenchJobMethodsList>(
     async (signal, previous) => {
       const page = await api.benchJobMethods({ before: previous?.next ?? undefined }, signal);
       return methodHistory(previous, page);
     },
     [],
-    { enabled: historyRequest > 0, resetKey: historyRequest },
+    { enabled: historyRequested, resetKey: historyRequested },
   );
   const policies = useAsync(
     (signal) => (configuringPolicies ? api.policies(signal) : Promise.resolve(null)),
@@ -1473,9 +1477,10 @@ function NewJobForm({
                         <button
                           type="button"
                           className="btn sm ghost"
-                          onClick={() => setHistoryRequest((n) => n + 1)}
+                          disabled={jobs.loading}
+                          onClick={jobs.reload}
                         >
-                          Refresh evaluations
+                          {jobs.loading ? "Refreshing evaluations…" : "Refresh evaluations"}
                         </button>
                         {jobs.data.next && !jobs.error && (
                           <button

@@ -1,6 +1,7 @@
 import type { BenchJobSubmissionInput } from "@zjunlp/orbit/contracts";
 import { expect, it, vi } from "vitest";
 import {
+  createSubmissionRequestId,
   freezeCalibrationSubmission,
   freezeSubmission,
   frozenCalibrationSubmission,
@@ -37,6 +38,20 @@ function storage() {
     },
   };
 }
+
+it("creates a UUID fallback when Web Crypto lacks randomUUID", () => {
+  vi.stubGlobal("crypto", {
+    getRandomValues: (target: Uint8Array) => {
+      target.fill(0);
+      return target;
+    },
+  });
+  try {
+    expect(createSubmissionRequestId()).toBe("00000000-0000-4000-8000-000000000000");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("freezes exact task bytes, guards and folder independently of later form edits", () => {
   const spec = body();

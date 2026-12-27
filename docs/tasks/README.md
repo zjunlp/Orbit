@@ -6,6 +6,8 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 (C1–C7 categories, L0/L1/L2 tiers, fidelity levels); see design §7.7 for the current concepts. Section numbers
 in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git history for that version.
 
+- [20261227](20261227-ux-friction.md) Remove redundant workbench state updates and improve recoverable request compatibility
+
 ## Core platform: daemon, runs, resources, state
 
 - [20261227](20261227-temporary-directories.md) Preserve restartable staging during rescore and release empty Job directories

@@ -10,6 +10,7 @@ import { amount, dateTime, jobPath } from "../../lib/format.ts";
 import { navigate, setQuery } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import {
+  createSubmissionRequestId,
   freezeCalibrationSubmission,
   freezeSubmission,
   frozenCalibrationSubmission,
@@ -137,9 +138,7 @@ export function useSubmissionFlow() {
   const beginDraft = (freeze: (id: string, href: string) => SubmissionDraft) => {
     if (new URLSearchParams(location.search).has("requestId"))
       throw new Error("Check the existing evaluation request before starting another.");
-    if (!globalThis.crypto?.randomUUID)
-      throw new Error("Open Orbit using HTTPS or localhost to create a recoverable request.");
-    const requestId = crypto.randomUUID();
+    const requestId = createSubmissionRequestId();
     const returnHref = location.pathname + location.search + location.hash;
     const draft = freeze(requestId, returnHref);
     const saved = persistSubmission(draft);
