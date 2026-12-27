@@ -77,6 +77,10 @@ regular file after the new content is written. Both commands need read, write an
 access to the parent directory.
 Creating a new destination requires hard-link support. Use stdout to stream to another filesystem.
 After a power loss or a forced kill, an unfinished `.orbit-*.tmp` file may remain in that directory.
+Stop the command that was writing the destination before inspecting it. To list only candidates
+older than an hour, run `find <parent> -maxdepth 1 -type f -name '.orbit-*.tmp' -mmin +60 -print`.
+Remove a candidate only after confirming that no Orbit command is active and that its destination
+file is already complete. Do not remove temporary files from an active download or export.
 
 If `ORBIT_DATA` selects a different directory, saving a setting leaves the new path uncreated.
 Unset the variable before starting the daemon to use the saved setting. When an existing

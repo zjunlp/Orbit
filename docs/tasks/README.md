@@ -8,6 +8,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 - [20261227](20261227-ux-friction.md) Remove redundant workbench state updates and improve recoverable request compatibility
 - [20261227](20261227-web-retry-feedback.md) Prevent duplicate Web retries and show in-flight status
+- [20261227](20261227-temp-file-guidance.md) Document safe cleanup of interrupted destination staging files
 
 ## Core platform: daemon, runs, resources, state
 
