@@ -13,6 +13,8 @@ duplicate work from repeated clicks.
 - Guard legacy trial configuration lookup so repeated clicks cannot start duplicate method scans.
 - Finish the same feedback treatment for benchmark setup, catalog selection and resource metadata
   refresh controls.
+- Cover the remaining benchmark-registration retry labels so all visible retry controls expose the
+  same in-flight state.
 - Expose log refresh state so manual log retries share the same in-flight guard and status label.
 - Pass artifact loading state through Run and Trial views.
 

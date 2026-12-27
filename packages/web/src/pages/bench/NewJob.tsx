@@ -199,9 +199,10 @@ export function NewBenchJob() {
                 type="button"
                 className="btn sm"
                 disabled={benchmarks.loading}
+                aria-busy={benchmarks.loading}
                 onClick={benchmarks.reload}
               >
-                Retry
+                {benchmarks.loading ? "Retrying…" : "Retry"}
               </button>
             </div>
           ) : !benchmarks.data ? (
@@ -1508,9 +1509,10 @@ function NewJobForm({
                           type="button"
                           className="btn sm"
                           disabled={jobs.loading}
+                          aria-busy={jobs.loading}
                           onClick={jobs.reload}
                         >
-                          Retry
+                          {jobs.loading ? "Retrying…" : "Retry"}
                         </button>
                       </div>
                     )}
