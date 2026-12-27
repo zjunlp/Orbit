@@ -22,6 +22,7 @@ duplicate work from repeated clicks.
 | Focused Web tests | working tree | passed | Overview 11 tests, accessibility and log buffer 17 tests. |
 | Web typecheck | working tree | passed | `tsc -p packages/web`. |
 | Web build | working tree | passed | Vite production build. |
+| Fresh-home config smoke | working tree | passed | `orbit config --json` created no state directories. |
 | Repository `pnpm verify` | working tree | failed | Sandbox blocks `python3` with EPERM. In the upgraded run, the existing SDK test requires `asyncio.timeout`, unavailable on this machine's Python 3.10. |
 
 ## Next / open issues
