@@ -569,9 +569,10 @@ export function PlacementControls() {
                   type="button"
                   className="btn sm"
                   disabled={preview.loading}
+                  aria-busy={preview.loading}
                   onClick={preview.reload}
                 >
-                  Retry preview
+                  {preview.loading ? "Retrying…" : "Retry preview"}
                 </button>
               </div>
             ) : (

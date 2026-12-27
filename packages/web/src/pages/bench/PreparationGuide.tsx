@@ -57,8 +57,14 @@ function GuideContent({ recipe }: { recipe: PreparationRecipe }) {
       {guide.error && (
         <div className="callout" role="alert">
           <p>{guide.error}</p>
-          <button type="button" className="btn sm" onClick={guide.reload} disabled={guide.loading}>
-            Retry guide
+          <button
+            type="button"
+            className="btn sm"
+            onClick={guide.reload}
+            disabled={guide.loading}
+            aria-busy={guide.loading}
+          >
+            {guide.loading ? "Retrying…" : "Retry guide"}
           </button>
         </div>
       )}

@@ -61,8 +61,14 @@ export function Resources() {
     return ledger.error ? (
       <Empty title="Could not read resources">
         <span role="alert">{ledger.error}</span>
-        <button type="button" className="btn sm" disabled={ledger.loading} onClick={ledger.reload}>
-          Retry resources
+        <button
+          type="button"
+          className="btn sm"
+          disabled={ledger.loading}
+          aria-busy={ledger.loading}
+          onClick={ledger.reload}
+        >
+          {ledger.loading ? "Retrying…" : "Retry resources"}
         </button>
       </Empty>
     ) : (
@@ -193,9 +199,10 @@ export function Resources() {
                 type="button"
                 className="btn sm"
                 disabled={ledger.loading}
+                aria-busy={ledger.loading}
                 onClick={ledger.reload}
               >
-                Retry resources
+                {ledger.loading ? "Retrying…" : "Retry resources"}
               </button>
             </div>
           )}

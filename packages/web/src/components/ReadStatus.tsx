@@ -42,6 +42,7 @@ export function ReadStatus({
           aria-label={action}
           title={quiet || compact ? action : undefined}
           disabled={state.loading}
+          aria-busy={state.loading}
         >
           <IconRefresh size={13} className={state.loading ? "spin" : ""} />
           {!quiet && action}

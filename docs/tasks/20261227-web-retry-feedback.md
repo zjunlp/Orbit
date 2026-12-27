@@ -8,6 +8,8 @@ duplicate work from repeated clicks.
 ## Changes
 - Disable and label retry actions while their request is loading across workspace, Run, Trial,
   evaluation setup, report, trajectory and artifact views.
+- Apply the same loading affordance to shared read-status, resource, placement, diff and guide
+  recovery controls.
 - Expose log refresh state so manual log retries share the same in-flight guard and status label.
 - Pass artifact loading state through Run and Trial views.
 

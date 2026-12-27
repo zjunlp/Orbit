@@ -134,8 +134,14 @@ export function DiffTab({ run }: { run: Run }) {
                   ? "The saved patch could not be read."
                   : "The snapshot records changes, but no patch was returned.")}
           </span>
-          <button type="button" className="btn sm" disabled={diff.loading} onClick={diff.reload}>
-            Retry diff
+          <button
+            type="button"
+            className="btn sm"
+            disabled={diff.loading}
+            aria-busy={diff.loading}
+            onClick={diff.reload}
+          >
+            {diff.loading ? "Retrying…" : "Retry diff"}
           </button>
         </Empty>
       ) : (
