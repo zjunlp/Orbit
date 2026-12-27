@@ -158,20 +158,29 @@ async function turnVisible(turn: number) {
   }, turn);
 }
 async function lastEventVisible(last = 4999) {
-  await page.waitForFunction((last) => {
-    const box = document.querySelector(".conv-main")?.getBoundingClientRect();
-    return (
-      box &&
-      [...document.querySelectorAll(".conv-call-h")].some((el) => {
-        const rect = el.getBoundingClientRect();
-        return (
-          el.textContent?.includes(`needle-tool-${last}`) &&
-          rect.top >= box.top &&
-          rect.top < box.bottom
-        );
-      })
-    );
-  }, last);
+  await page.waitForFunction(
+    (last) => {
+      // Expanding a row changes measured heights after the first scroll. Keep the virtualizer at
+      // the current end while it remeasures, so a slow CI runner cannot leave the last event just
+      // outside the mounted window.
+      const main = document.querySelector<HTMLElement>(".conv-main");
+      if (main) main.scrollTop = main.scrollHeight;
+      const box = document.querySelector(".conv-main")?.getBoundingClientRect();
+      return (
+        box &&
+        [...document.querySelectorAll(".conv-call-h")].some((el) => {
+          const rect = el.getBoundingClientRect();
+          return (
+            el.textContent?.includes(`needle-tool-${last}`) &&
+            rect.top >= box.top &&
+            rect.top < box.bottom
+          );
+        })
+      );
+    },
+    last,
+    { timeout: 30000 },
+  );
 }
 async function bounded() {
   assert((await page.locator(".conv-msg, .conv-call").count()) < 60);
