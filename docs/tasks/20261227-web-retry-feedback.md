@@ -11,6 +11,8 @@ duplicate work from repeated clicks.
 - Apply the same loading affordance to shared read-status, resource, placement, diff and guide
   recovery controls.
 - Guard legacy trial configuration lookup so repeated clicks cannot start duplicate method scans.
+- Finish the same feedback treatment for benchmark setup, catalog selection and resource metadata
+  refresh controls.
 - Expose log refresh state so manual log retries share the same in-flight guard and status label.
 - Pass artifact loading state through Run and Trial views.
 

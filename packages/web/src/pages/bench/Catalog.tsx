@@ -346,9 +346,10 @@ export function BenchCatalogView() {
                 type="button"
                 className="btn sm"
                 disabled={catalog.loading}
+                aria-busy={catalog.loading}
                 onClick={catalog.reload}
               >
-                Refresh selected setup
+                {catalog.loading ? "Refreshing setup…" : "Refresh selected setup"}
               </button>
             ) : selectionHidden || view === "matrix" ? (
               <button type="button" className="btn sm" onClick={revealSelection}>

@@ -1062,10 +1062,11 @@ function NewJobForm({
                     <button
                       className="btn sm"
                       type="button"
-                      disabled={info.loading}
+                      disabled={refreshing}
+                      aria-busy={refreshing}
                       onClick={registered ? info.reload : refreshChecks}
                     >
-                      Retry
+                      {refreshing ? "Retrying…" : "Retry"}
                     </button>
                   </div>
                 )}
@@ -1885,6 +1886,7 @@ function NewJobForm({
                 type="button"
                 className="btn"
                 disabled={submitting || info.loading}
+                aria-busy={info.loading}
                 onClick={() => {
                   invalidateCheck();
                   info.reload();

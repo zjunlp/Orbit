@@ -221,9 +221,14 @@ export function Resources() {
                 type="button"
                 className="btn sm"
                 disabled={runDetails.refreshing}
+                aria-busy={runDetails.refreshing}
                 onClick={() => void reloadRuns()}
               >
-                {runDetails.error ? "Retry run details" : "Refresh run details"}
+                {runDetails.refreshing
+                  ? "Refreshing run details…"
+                  : runDetails.error
+                    ? "Retry run details"
+                    : "Refresh run details"}
               </button>
             </div>
           )}
