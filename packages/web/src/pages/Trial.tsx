@@ -13,7 +13,7 @@ import {
   SCORE,
 } from "@zjunlp/orbit/metrics";
 import { sampleLabel } from "@zjunlp/orbit/naming";
-import { Fragment, useMemo } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { ExportMenu } from "../components/ExportMenu.tsx";
 import { ReadStatus } from "../components/ReadStatus.tsx";
 import { useEvaluationDetail } from "./bench/evaluation-detail.ts";
@@ -151,6 +151,7 @@ function TrialView({
   );
   const row = position?.row;
   const trial = row?.trial;
+  const [deriving, setDeriving] = useState(false);
   const solveRead = useRunOnce(trial?.solveRunId ?? null);
   const verifyRead = useRunOnce(trial?.verifyRunId ?? null);
   const solve = solveRead.run,
@@ -265,6 +266,8 @@ function TrialView({
       </>
     );
   const deriveLegacy = async () => {
+    if (deriving) return;
+    setDeriving(true);
     try {
       const { methods: lines } = await api.methods();
       const revision = lines
@@ -274,6 +277,8 @@ function TrialView({
       navigate(deriveHref(job.id, revision.revision, trial.id, trial.method));
     } catch (e) {
       toast((e as Error).message);
+    } finally {
+      setDeriving(false);
     }
   };
   const o = trial.outcome;
@@ -330,10 +335,12 @@ function TrialView({
             <button
               type="button"
               className="btn sm"
+              disabled={deriving}
+              aria-busy={deriving}
               onClick={() => void deriveLegacy()}
               title="Adjust the configuration reconstructed from this older evaluation"
             >
-              Adjust configuration
+              {deriving ? "Loading configuration…" : "Adjust configuration"}
             </button>
           )}
         {noSolveOutput && (
