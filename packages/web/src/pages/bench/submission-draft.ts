@@ -11,26 +11,31 @@ export interface SubmissionDraft {
   returnHref: string;
   snapshot?: string;
   jobId?: string;
+  conflict?: true;
 }
 
 export function submissionQuery(query: URLSearchParams): {
   requestId?: string;
   jobId?: string;
+  conflict?: true;
   error?: string;
 } {
-  if (!query.has("requestId") && !query.has("requestJob")) return {};
-  const requestId = query.get("requestId") ?? "";
+  const conflict = query.get("requestConflict");
+  if (!query.has("requestId") && !query.has("requestJob") && conflict === null) return {};
+  const requestId = query.get("requestId")?.toLowerCase() ?? "";
   const jobId = query.get("requestJob") ?? undefined;
   if (
     query.getAll("requestId").length !== 1 ||
     !requestPattern.test(requestId) ||
     query.getAll("requestJob").length > 1 ||
+    (conflict !== null &&
+      (conflict !== "1" || query.getAll("requestConflict").length > 1 || jobId !== undefined)) ||
     (jobId !== undefined && !jobPattern.test(jobId))
   )
     return {
       error: "This evaluation request link is invalid. Open its original link to check the result.",
     };
-  return { requestId, jobId };
+  return conflict ? { requestId, conflict: true } : { requestId, jobId };
 }
 
 export function freezeSubmission(
@@ -109,16 +114,25 @@ export function frozenCalibrationSubmission(
       body.spec !== undefined ||
       !request ||
       request.requestId !== draft.requestId ||
-      typeof request.benchmark !== "string"
+      typeof request.benchmark !== "string" ||
+      (request.rescore !== undefined && typeof request.rescore !== "boolean")
     )
       return;
     if ("policyRef" in request) {
-      if (typeof request.policyRef !== "string" || !Array.isArray(request.samplePlan?.items))
+      if (
+        typeof request.policyRef !== "string" ||
+        !Array.isArray(request.samplePlan?.items) ||
+        (request.budgetMin !== undefined && !Number.isFinite(request.budgetMin))
+      )
         return;
     } else if (
-      request.tasks !== undefined &&
-      (!Array.isArray(request.tasks) ||
-        !request.tasks.every((task: unknown) => typeof task === "string"))
+      (request.sample !== undefined && !Number.isInteger(request.sample)) ||
+      (request.seeds !== undefined && !Number.isInteger(request.seeds)) ||
+      (request.suite !== undefined && typeof request.suite !== "string") ||
+      (request.oracle !== undefined && typeof request.oracle !== "boolean") ||
+      (request.tasks !== undefined &&
+        (!Array.isArray(request.tasks) ||
+          !request.tasks.every((task: unknown) => typeof task === "string")))
     )
       return;
     return request;
@@ -151,6 +165,7 @@ export function restoreSubmission(
       requestId,
       createdAt: value.createdAt,
       returnHref: value.returnHref,
+      ...(value.conflict === true ? { conflict: true } : {}),
       ...(value.jobId ? { jobId: value.jobId } : {}),
     };
     if (
@@ -190,7 +205,7 @@ export function rememberSubmissionJob(
   draft?: SubmissionDraft,
 ): void {
   const previous = restoreSubmission(requestId) ?? draft;
-  if (previous?.jobId && previous.jobId !== jobId) return;
+  if (previous?.conflict || (previous?.jobId && previous.jobId !== jobId)) return;
   persistSubmission({
     ...(previous ?? {
       version: 1,

@@ -23,6 +23,10 @@ from orbit_evals.protocol import encode
 import orbit_evals.protocol as protocol
 
 
+def _submits_job(args):
+    return args[:2] == ("bench", "submit") and "--plan" not in args and "--check" not in args
+
+
 class FakeCLI(EvaluationClient):
     def __init__(self, directory, *, on_timing=None):
         super().__init__(work_root=directory, on_timing=on_timing)
@@ -146,6 +150,52 @@ class EvaluationTests(unittest.TestCase):
     def ready(self):
         self.fixture()
         return self.client.submit(self.client.prepare(self.body))
+
+    def test_request_id_is_checked_by_the_cli_before_saving_a_ticket(self):
+        # Python UUID accepts this variant, but the CLI's submission contract rejects it.
+        invalid = "12345678-1234-1234-1234-123456789abc"
+        checkpoint = self.root / "checkpoint"
+        original = self.client._call
+
+        def validate(*args, **kwargs):
+            if "--request-id" in args and args[args.index("--request-id") + 1] == invalid:
+                self.assertIn("--plan", args)
+                raise EvaluationRejected("--request-id: Invalid UUID")
+            return original(*args, **kwargs)
+
+        with patch.object(self.client, "_call", side_effect=validate):
+            with self.assertRaisesRegex(EvaluationRejected, "Invalid UUID"):
+                self.client.prepare(self.body, request_id=invalid.upper())
+            self.assertEqual(list(self.client.work_root.iterdir()), [])
+            with self.assertRaisesRegex(EvaluationRejected, "Invalid UUID"):
+                self.client.evaluate(self.body, request_id=invalid, checkpoint=checkpoint)
+            self.assertFalse((checkpoint / "ticket.json").exists())
+            self.fixture()
+            self.client.evaluate(self.body, checkpoint=checkpoint, prefetch=())
+        self.assertEqual(len(self.client.jobs), 1)
+
+    def test_ticket_limit_counts_the_replayed_utf8_body_after_defaults(self):
+        limit = 1024 * 1024
+        plan = self.client._plan
+
+        def normalize(body, *args):
+            return plan({"lineage": {}, **body}, *args)
+
+        body = {**self.body, "options": {"text": "测"}}
+        body["options"]["text"] += "x" * (limit - len(encode({**body, "lineage": {}})))
+        larger = {**body, "options": {"text": body["options"]["text"] + "x"}}
+        self.assertLess(len(encode(larger)), limit)
+        checkpoint = self.root / "checkpoint"
+        with patch.object(self.client, "_plan", side_effect=normalize):
+            with self.assertRaisesRegex(EvaluationRejected, "1048577.*1048576"):
+                self.client.prepare(larger)
+            self.assertEqual(list(self.client.work_root.iterdir()), [])
+            with self.assertRaises(EvaluationRejected):
+                self.client.evaluate(larger, checkpoint=checkpoint)
+            self.assertFalse((checkpoint / "ticket.json").exists())
+            ticket = self.client.prepare(body, context={"extra": "outside the request"})
+            self.assertEqual(len(encode(ticket.read()["body"])), limit)
+            self.assertEqual(self.client.submit(ticket).read()["acknowledgement"]["job_id"], "job-1")
 
     def test_failed_prepare_leaves_no_tickets_and_retry_can_submit(self):
         original = self.client.prepare(self.body)
@@ -470,7 +520,7 @@ class EvaluationTests(unittest.TestCase):
                             operation(ticket)
                 self.assertFalse(reader._pending)
             reader.close()
-            self.assertFalse(any('--request-id' in c or c[:2] in (('bench','wait'), ('bench','cancel'))
+            self.assertFalse(any(_submits_job(c) or c[:2] in (('bench','wait'), ('bench','cancel'))
                                  for c in reader.calls))
             self.assertEqual(ticket.read(), data)
 
@@ -479,7 +529,7 @@ class EvaluationTests(unittest.TestCase):
         reader = FakeCLI(self.root / 'reader')
         reader.jobs, reader.detail = self.client.jobs, self.client.detail
         self.assertEqual(reader.submit(ticket), ticket)
-        self.assertFalse(any('--request-id' in c for c in reader.calls))
+        self.assertFalse(any(_submits_job(c) for c in reader.calls))
         reader.close()
         self.assertEqual([c[2] for c in reader.calls if c[:2] == ('bench', 'cancel')], ['job-1'])
 
@@ -565,7 +615,7 @@ class EvaluationTests(unittest.TestCase):
     def test_temporary_submission_error_is_not_blindly_retried(self):
         ticket=self.client.prepare(self.body);call=self.client._call; submissions=[]
         def transport(*args, **kwargs):
-            if args[:2]==('bench','submit') and '--request-id' in args:
+            if _submits_job(args):
                 submissions.append(args);raise EvaluationError('write timeout',retryable=True)
             return call(*args,**kwargs)
         with patch.object(self.client,'_call',side_effect=transport):
@@ -598,7 +648,7 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(result['trials'][0]['outcome']['score'], 0)
             self.assertEqual(result['validity'], {'valid':True, 'reason':None})
         calls = self.client.calls + reader.calls
-        self.assertEqual(sum(c[:2] == ('bench','submit') and '--request-id' in c for c in calls), 1)
+        self.assertEqual(sum(_submits_job(c) for c in calls), 1)
         self.assertFalse(any(c[0] in ('evidence', 'artifacts') for c in calls))
         with self.assertRaises(EvaluationConflict):
             reader.resume(checkpoint, intent={'generation':'another'})
@@ -630,13 +680,13 @@ class EvaluationTests(unittest.TestCase):
         reader = FakeCLI(self.root / 'reader')
         reader.jobs, reader.detail, reader.report = self.client.jobs, self.client.detail, self.client.report
         self.assertEqual(reader.resume(checkpoint)['report'], self.client.report)
-        self.assertFalse(any('--request-id' in c for c in reader.calls))
+        self.assertFalse(any(_submits_job(c) for c in reader.calls))
 
     def test_uncertain_checkpoint_never_blindly_resubmits(self):
         checkpoint = self.root / 'uncertain'
         original = self.client._call
         def timeout(*args, **kwargs):
-            if '--request-id' in args:
+            if _submits_job(args):
                 raise EvaluationError('write timed out')
             return original(*args, **kwargs)
         with patch.object(self.client, '_call', side_effect=timeout):
@@ -644,7 +694,7 @@ class EvaluationTests(unittest.TestCase):
                 self.client.evaluate(self.body, checkpoint=checkpoint)
         with self.assertRaisesRegex(EvaluationError, 'uncertain'):
             self.client.resume(checkpoint)
-        self.assertFalse(any('--request-id' in c for c in self.client.calls))
+        self.assertFalse(any(_submits_job(c) for c in self.client.calls))
 
     def test_checkpoint_prevents_redelivery_of_expanded_aggregate(self):
         ticket = self.ready()
@@ -1041,6 +1091,39 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError): list(result.samples(tasks='one'))
         with patch.object(self.client,'query_evidence',return_value={'job':'job-1','reportRevision':2,'samples':[]}):
             with self.assertRaisesRegex(EvaluationError,'another report'): list(result.samples())
+
+    def test_result_rejects_incomplete_or_repeated_evidence_before_yielding_that_page(self):
+        result = self.client.wait(self.ready(), prefetch=())
+        first = {"job": result.job_id, "reportRevision": result.report_revision,
+                 "counts": {"planned": 5, "matched": 3, "excluded": {"task": 2}},
+                 "samples": [{"position": 0}], "nextCursor": "next"}
+        last = dict(first, samples=[{"position": 2}, {"position": 4}], nextCursor=None)
+        for bad in (first, dict(last, samples=[{"position": 2}]),
+                    dict(last, samples=[{"position": 2}, {"position": 2}]),
+                    dict(last, samples=[{"position": 0}, {"position": 4}]),
+                    dict(last, samples=[{"position": 2}, {"position": 5}]),
+                    dict(last, samples=[], nextCursor="another"),
+                    dict(last, samples=[{"position": 2}], nextCursor="next"),
+                    dict(last, samples=[{"position": 2}], nextCursor=""),
+                    dict(last, samples=[{"position": True}, {"position": 4}]),
+                    dict(last, counts=None), dict(last, samples=None),
+                    {k: v for k, v in last.items() if k != "nextCursor"},
+                    dict(last, counts={"planned": 7, "matched": 3}),
+                    dict(last, counts={"planned": 5, "matched": 2}),
+                    dict(last, nextCursor="extra")):
+            with self.subTest(page=bad), patch.object(
+                    self.client, "query_evidence", side_effect=[first, bad]) as read:
+                rows = result.samples()
+                self.assertEqual(next(rows)["position"], 0)
+                with self.assertRaisesRegex(EvaluationError, "evidence") as caught:
+                    next(rows)
+                self.assertEqual(caught.exception.job_id, result.job_id)
+                self.assertEqual(read.call_count, 2)
+        with patch.object(self.client, "query_evidence", side_effect=[first, last]):
+            self.assertEqual([r["position"] for r in result.samples()], [0, 2, 4])
+        empty = dict(first, counts={"planned": 5, "matched": 0}, samples=[], nextCursor=None)
+        with patch.object(self.client, "query_evidence", return_value=empty):
+            self.assertEqual(result.scores, [])
 
     def test_historical_results_read_the_requested_revision(self):
         self.ready()

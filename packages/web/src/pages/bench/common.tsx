@@ -1,4 +1,14 @@
+import { useEffect } from "react";
 import type { BenchJob, CatalogEntry, MethodSummary } from "../../lib/api.ts";
+
+// First-time setup may finish in the CLI or another tab.
+export function useRegistrationRefreshOnFocus(needed: boolean, reload: () => void) {
+  useEffect(() => {
+    if (!needed) return;
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [needed, reload]);
+}
 
 type CalState = "passed" | "failed" | "running" | "none";
 

@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { AuthStore } from "../src/auth/index.ts";
 import { datasetsOf, experimentConfig } from "../src/bench/experiment.ts";
 import { type PlanningDeps, resolveRevisions } from "../src/bench/planning.ts";
 import { parseMethod } from "../src/cli/bench-jobs.ts";
@@ -215,17 +216,41 @@ describe("experiment config", () => {
   };
 
   const meta = { version: "0.3.0", node: "n", exportedAt: at };
-  it("round trips the same host executable, but requires exact identities for all agents", async () => {
+  function fixtureAgents() {
     const cli = join(root, "codex");
     writeFileSync(cli, "#!/bin/sh\necho codex-cli 0.177.0\n", { mode: 0o755 });
-    const agents = new AgentRegistry(join(root, "agents.json"), {
+    return new AgentRegistry(join(root, "agents.json"), {
       ORBIT_CODEX_DIR: cli,
       PATH: "/usr/bin:/bin",
     });
-    const deps = { agents } as PlanningDeps;
+  }
+
+  it("warns about a recorded profile default without changing the rerun command", async () => {
+    const auth = new AuthStore(join(root, "auth.json"));
+    const profile = { name: "p", harness: "codex", kind: "api-key", secret: "fixture" } as const;
+    auth.put({ ...profile, model: "model-a" });
+    const deps = { agents: fixtureAgents(), auth } as PlanningDeps;
+    const spec = { ...job.spec, methods: [{ name: "cx", agent: "codex", auth: "p" }] };
+    const revisions = await resolveRevisions(deps, spec, {});
+    const [exp] = experimentConfig([{ ...detail, job: { ...job, spec, revisions } }], meta).jobs;
+    if (!exp) throw new Error("missing job");
+    expect(exp.methods[0]?.model).toBe("model-a");
+    expect(exp.rerun.methods[0]).not.toHaveProperty("model");
+    const strict = BenchJobSubmission.parse(rerunBody(exp, true));
+    await expect(resolveRevisions(deps, strict, strict)).resolves.toBeDefined();
+    auth.put({ ...profile, model: "model-b" });
+    const ordinary = BenchJobSubmission.parse(rerunBody(exp, false));
+    expect((await resolveRevisions(deps, ordinary, ordinary)).cx?.basis.model).toBe("model-b");
+    await expect(resolveRevisions(deps, strict, strict)).rejects.toThrow("expected identity");
+    expect(exp.warnings.join(" ")).toContain("default model model-a");
+  });
+
+  it("round trips the same host executable, but requires exact identities for all agents", async () => {
+    const deps = { agents: fixtureAgents() } as PlanningDeps;
     const revisions = await resolveRevisions(deps, job.spec, {});
     const exp = experimentConfig([{ ...detail, job: { ...job, revisions } }], meta).jobs[0];
     if (!exp) throw new Error("missing job");
+    expect(exp.warnings.join(" ")).not.toContain("default model");
     const body = BenchJobSubmission.parse(rerunBody(exp, true));
     expect(body.expectedIdentities?.cx).toBe(revisions.cx?.identity?.digest);
     await expect(resolveRevisions(deps, body, body)).resolves.toBeDefined();

@@ -369,6 +369,17 @@ try {
   assert.equal(new URL(page.url()).searchParams.get("result"), "invalid");
   await exact("Matrix").click();
   assert.equal(await page.locator(".matrix tbody a").count(), 3);
+  const cells = page.locator(".matrix tbody a.score");
+  const middle = cells.nth(1);
+  const middleHref = await middle.getAttribute("href");
+  await middle.press("Enter");
+  await page.locator(".trial-head").waitFor();
+  await page.goBack();
+  const focusedCell = page.locator(".matrix tbody a.score:focus");
+  await focusedCell.waitFor();
+  assert.equal(await focusedCell.getAttribute("href"), middleHref);
+  await page.keyboard.press("Tab");
+  assert(await cells.nth(2).evaluate((el) => el === document.activeElement));
   await version.selectOption("3");
   await score.getByText("70.0%").waitFor();
   assert.equal(await page.locator(".matrix tbody a").count(), 2);

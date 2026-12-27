@@ -180,9 +180,13 @@ export function resolveTaskFile(
     throw new UserError("task file exceeds 8 MiB");
   if (fileSha256(input.content) !== input.sha256) throw new UserError("task file SHA-256 mismatch");
   const ids = parseTaskFile(input.content);
+  if (tasks.length) {
+    const submitted = new Set(tasks);
+    if (submitted.size !== tasks.length) throw new UserError("duplicate task IDs");
+    if (submitted.size !== ids.length || ids.some((id) => !submitted.has(id)))
+      throw new UserError("task file and submitted task set differ");
+  }
   const taskSet = taskSetDigest(ids);
-  if (tasks.length && taskSetDigest(tasks) !== taskSet)
-    throw new UserError("task file and submitted task set differ");
   if (input.frozen) {
     const { manifest, partition } = input.frozen;
     const expected = manifest.files[partition];

@@ -75,7 +75,8 @@
 CLI 会自动启动本地后台服务。
 
 ```bash
-orbit bench init demo "$HOME/orbit-demo" &&
+demo_home=$(cd "$HOME" && pwd -P) &&
+orbit bench init demo "$demo_home/orbit-demo" &&
 orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only &&
 orbit bench coverage demo &&
 orbit bench calibrate demo --sample 1

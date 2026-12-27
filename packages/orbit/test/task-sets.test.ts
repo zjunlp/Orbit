@@ -326,6 +326,22 @@ describe("frozen task files", () => {
       reopened.close();
     }
   });
+  it("rejects duplicate task IDs before a file can replace the submitted selection", async () => {
+    const f = fixture();
+    await f.split();
+    const selected = readTaskFile(join(f.out, "gate.txt"));
+    const input = {
+      benchmark: "fixture",
+      methods: [{ name: "empty", agent: "empty" }],
+      tasksFile: selected.tasksFile,
+      tasks: selected.tasks.toReversed(),
+    };
+    expect((await f.client.benchCheck(input)).tasks).toEqual(selected.tasks);
+    const duplicate = { ...input, tasks: input.tasks.concat(input.tasks.slice(0, 1)) };
+    await expect(f.client.benchCheck(duplicate)).rejects.toThrow(/duplicate task IDs/);
+    await expect(f.client.benchSubmit(duplicate)).rejects.toThrow(/duplicate task IDs/);
+    expect(f.store.listJobs(10)).toEqual([]);
+  });
   it("rejects tampered bytes, selection digests and split metadata before creating jobs", async () => {
     const f = fixture();
     await f.split();

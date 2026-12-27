@@ -5,9 +5,12 @@ import { BenchSubmissionConflict, JobDeletionConflict } from "../../bench/servic
 import { BenchInitRequest } from "../../contracts/bench-init.ts";
 import type {
   BenchCompare,
+  BenchJob,
   BenchJobDetail,
+  BenchJobSummaryList,
   BenchReport,
   BenchReportVersion,
+  MethodList,
   PolicyList,
 } from "../../contracts/index.ts";
 import {
@@ -26,8 +29,12 @@ import { num } from "../http.ts";
 export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   const { bench, benchmarks } = deps;
   const generation = randomUUID();
-  // Both views depend on stored Jobs, Trials and Runs. Never reuse a tag across daemons or views.
-  function snapshot(c: Context, key: string[], read: () => BenchJobDetail | BenchCompare) {
+  // Only for views derived entirely from stored records. Keep each daemon and query distinct.
+  function snapshot(
+    c: Context,
+    key: string[],
+    read: () => BenchJobDetail | BenchCompare | BenchJobSummaryList | MethodList,
+  ) {
     c.header("Cache-Control", "no-store");
     if (deps.store.db.isTransaction) return c.json(read());
     const tag = `"${contentDigest([generation, key, deps.store.readVersion()])}"`;
@@ -129,15 +136,26 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
       name === undefined ? bench.compatibility() : await bench.benchmarkCompatibility(name),
     );
   });
-  api.get("/methods", (c) => c.json(bench.methods(c.req.query("metric"))));
+  api.get("/methods", (c) => {
+    const metric = c.req.query("metric");
+    return snapshot(c, metric === undefined ? ["methods"] : ["methods", metric], () =>
+      bench.methods(metric),
+    );
+  });
   api.get("/bench/catalog", (c) => {
     if (c.req.query("static") === "1")
       return c.json({ entries: [], supported: bench.library.supported() });
     return c.json(bench.catalog((c.req.query("refresh") ?? "").split(",").filter(Boolean)));
   });
-  api.post("/bench/calibrations", async (c) =>
-    c.json(await bench.calibrate(await c.req.json()), 201),
-  );
+  async function submitted(c: Context, job: Promise<BenchJob>) {
+    try {
+      return c.json(await job, 201);
+    } catch (error) {
+      if (error instanceof BenchSubmissionConflict) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  }
+  api.post("/bench/calibrations", async (c) => submitted(c, bench.calibrate(await c.req.json())));
   api.get("/bench/jobs", (c) => {
     const view = c.req.query("view") ?? "full";
     if (view !== "summary" && view !== "methods" && view !== "full")
@@ -150,20 +168,18 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
       state: c.req.query("state"),
     });
     if (view === "methods") return c.json(bench.jobMethods(filter.limit, filter));
-    if (view === "summary") return c.json(bench.jobSummaries(filter.limit, filter));
+    if (view === "summary")
+      return snapshot(c, ["summary", JSON.stringify(filter)], () =>
+        bench.jobSummaries(filter.limit, filter),
+      );
     return c.json(bench.jobs(filter.limit, filter));
   });
   api.post("/bench/jobs/check", async (c) =>
     c.json(await bench.check(await c.req.json(), { folder: c.req.query("folder") })),
   );
-  api.post("/bench/jobs", async (c) => {
-    try {
-      return c.json(await bench.submit(await c.req.json(), { folder: c.req.query("folder") }), 201);
-    } catch (error) {
-      if (error instanceof BenchSubmissionConflict) return c.json({ error: error.message }, 409);
-      throw error;
-    }
-  });
+  api.post("/bench/jobs", async (c) =>
+    submitted(c, bench.submit(await c.req.json(), { folder: c.req.query("folder") })),
+  );
   api.get("/bench/submissions/:requestId", (c) => {
     c.header("Cache-Control", "no-store");
     return c.json(bench.submission(c.req.param("requestId")));
@@ -217,9 +233,12 @@ export function registerBenchRoutes(api: Hono, deps: AppDeps): void {
   api.post("/bench/jobs/:id/consolidate", async (c) =>
     c.json(await bench.consolidate(c.req.param("id"), await c.req.json())),
   );
-  api.post("/bench/jobs/:id/rescore", async (c) =>
-    c.json(bench.rescore(c.req.param("id"), await c.req.json().catch(() => ({})))),
-  );
+  api.post("/bench/jobs/:id/rescore", async (c) => {
+    if (new URL(c.req.url).searchParams.size)
+      throw new UserError("Put rescore filters in the JSON body using tasks, methods or trials.");
+    const text = await c.req.text();
+    return c.json(bench.rescore(c.req.param("id"), text ? JSON.parse(text) : {}));
+  });
   api.post("/bench/jobs/:id/delete", async (c) => {
     const expected = BenchDeleteJob.parse(await c.req.json());
     try {

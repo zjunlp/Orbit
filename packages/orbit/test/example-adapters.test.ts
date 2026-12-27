@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { catalogEntry } from "../src/bench/catalog.ts";
+import { catalogEntry, catalogHistory } from "../src/bench/catalog.ts";
 import { supportedBenchmarks } from "../src/bench/library/benchmarks/index.ts";
 import { toRunSpec } from "../src/bench/run-spec.ts";
 import {
@@ -130,7 +130,7 @@ finally:
     if (name === "posttrainbench" && method.agent === "empty")
       expect(run.command).toEqual(["true"]);
   }
-  const entry = catalogEntry(
+  const history = catalogHistory(
     benchmark,
     {
       at: "2026-11-17T00:00:00Z",
@@ -139,8 +139,8 @@ finally:
       refreshing: false,
     },
     [],
-    [],
   );
+  const entry = catalogEntry(history, new Map(), []);
   expect(entry.identitySource).toBe("adapter");
   expect(supportedBenchmarks([entry]).find((row) => row.id === name)?.registrationNames).toEqual([
     benchmark.name,

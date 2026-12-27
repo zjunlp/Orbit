@@ -80,9 +80,12 @@ export function daemonPaths(env: NodeJS.ProcessEnv = process.env) {
     throw new Error(
       'ORBIT_HOME contains an unexpanded ~. Use "$HOME/..." or prefix a literal directory with "./".',
     );
-  const home = env.ORBIT_HOME ? resolve(env.ORBIT_HOME) : join(env.HOME ?? homedir(), ".orbit");
-  if (!validAbsolutePath(home))
+  const root = env.ORBIT_HOME || (env.HOME ?? homedir());
+  if (!env.ORBIT_HOME && !validAbsolutePath(root))
     throw new Error("HOME must be an absolute path. Set ORBIT_HOME to a dedicated directory.");
+  const home = env.ORBIT_HOME
+    ? resolveStoragePath(root, "ORBIT_HOME")
+    : join(resolveStoragePath(root, "HOME"), ".orbit");
   return {
     home,
     daemonFile: join(home, "daemon.json"),
@@ -254,6 +257,27 @@ function stateFiles(home: string) {
   };
 }
 
+/** Check new selections before resolve() folds link/.. into the link's lexical parent. */
+export function resolveStoragePath(
+  value: string,
+  source: "config data" | "ORBIT_DATA" | "ORBIT_HOME" | "HOME",
+): string {
+  if (!value) throw new Error(`${source} requires a path`);
+  if (!value.isWellFormed() || value.includes("\0"))
+    throw new Error(`${source} contains an invalid path`);
+  for (const step of value.matchAll(/\/\.\.(?=\/|$)/g)) {
+    const child = resolve(value.slice(0, step.index + 1));
+    if (
+      lstatSync(child, { throwIfNoEntry: false })?.isSymbolicLink() &&
+      directoryIdentity(`${child}/..`, true) !== directoryIdentity(dirname(child), true)
+    )
+      throw new Error(
+        `${source} crosses a symbolic link with "..". Use the intended directory's absolute path. For an existing installation, keep the original location.`,
+      );
+  }
+  return resolve(value);
+}
+
 export function orbitPaths(env: NodeJS.ProcessEnv = process.env): OrbitPaths {
   const daemon = daemonPaths(env);
   const { home } = daemon;
@@ -261,9 +285,11 @@ export function orbitPaths(env: NodeJS.ProcessEnv = process.env): OrbitPaths {
   if (env.ORBIT_DATA && !validAbsolutePath(env.ORBIT_DATA))
     throw new Error("ORBIT_DATA must be an absolute path");
   const configured = readConfig(files.config).dataDir;
-  const explicit = env.ORBIT_DATA || configured;
+  const explicit = env.ORBIT_DATA
+    ? resolveStoragePath(env.ORBIT_DATA, "ORBIT_DATA")
+    : configured && resolve(configured);
   const legacy = !explicit && hasDataDirectories(home);
-  const data = explicit ? resolve(explicit) : legacy ? home : join(home, "data");
+  const data = explicit ?? (legacy ? home : join(home, "data"));
   const dataSource = env.ORBIT_DATA ? "env" : configured ? "config" : legacy ? "legacy" : "default";
   const gpus = (env.ORBIT_GPUS ?? "")
     .split(",")
@@ -425,10 +451,25 @@ export function checkDataDirectory(paths: OrbitPaths, directory: string, saved?:
   }
 }
 
-export function checkDataRoot(paths: OrbitPaths): void {
+export function dataStartupError(paths: OrbitPaths, cause: unknown): DaemonStartupError {
+  return new DaemonStartupError(
+    `Cannot prepare the data directory at ${paths.data}. Check directory permissions and the data disk mount before retrying.`,
+    { cause },
+  );
+}
+
+export function checkDataRoot(paths: OrbitPaths, mode: "inspect" | "start" = "inspect"): void {
   const saved = paths.dataSource === "env" ? readConfig(paths.config).dataDir : undefined;
   if (saved) checkConfigHome(paths, saved);
-  checkDataDirectory(paths, paths.data, saved);
+  const parent = checkDataDirectory(paths, paths.data, saved);
+  // Existing data can be read-only. The home has its own write check and diagnostic.
+  if (mode === "start" && parent !== paths.data && parent !== paths.home) {
+    try {
+      accessSync(parent, constants.W_OK | constants.X_OK);
+    } catch (cause) {
+      throw dataStartupError(paths, cause);
+    }
+  }
   if (
     paths.dataSource === "default" &&
     lstatSync(paths.data, { throwIfNoEntry: false })?.isSymbolicLink()
@@ -694,7 +735,7 @@ export function checkNewHistory(paths: OrbitPaths): void {
 }
 
 export function ensureHome(paths: OrbitPaths): void {
-  checkDataRoot(paths);
+  checkDataRoot(paths, "start");
   ensureStateHome(paths);
   ensureDataDirectory(paths);
 }

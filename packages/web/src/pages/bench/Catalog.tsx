@@ -137,7 +137,7 @@ export function BenchCatalogView() {
       receivedAt: new Date().toISOString(),
     }),
     [],
-    { poll: true, pollMs: 4000 },
+    { enabled: !submission.requestId && !submission.error, poll: true, pollMs: 4000 },
   );
   const entries = useMemo(() => catalog.data?.entries ?? [], [catalog.data]);
   const checking = entries.filter((entry) => entry.refreshing).length;
@@ -280,7 +280,7 @@ export function BenchCatalogView() {
           key={submission.requestId}
           requestId={submission.requestId}
           knownJobId={submission.jobId}
-          progress={flow.progress}
+          knownConflict={submission.conflict}
           onRetry={flow.retry}
         />
       </>

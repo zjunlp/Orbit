@@ -5,13 +5,13 @@ import type { OrbitClient } from "../client/index.ts";
 import { BenchInitRequest, BenchmarkInput, ProfileName } from "../contracts/index.ts";
 import { shellQuote } from "../contracts/naming.ts";
 import type { Print } from "./auth.ts";
-import { resolveCliPath } from "./options.ts";
+import { optionPath } from "./options.ts";
 
 const ENTRY_LIMIT = 10_000;
 
 /** Read directory entries only. Even an adapter's task listing can run untrusted code. */
 export function inspectBenchmark(path: string, entryLimit = ENTRY_LIMIT) {
-  const directory = resolveCliPath(path);
+  const directory = optionPath("bench inspect", path);
   if (!lstatSync(directory).isDirectory())
     throw new Error("Choose a local directory directly. Files and symbolic links are unsupported.");
   const matches: { kind: "manifest" | "adapter" | "harbor"; paths: string[]; count: number }[] = [];
@@ -140,7 +140,7 @@ export function registerBenchInit(
     .action(async (name, directory, opts) => {
       const request = BenchInitRequest.safeParse({
         name,
-        directory: resolveCliPath(directory),
+        directory: optionPath("bench init", directory),
         template: opts.template,
       });
       if (!request.success)

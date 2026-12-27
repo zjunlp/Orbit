@@ -1310,9 +1310,10 @@ it("indexes dispatch and registration recovery on upgrade from v19", () => {
   const prepared = vi.spyOn(migrated.db, "prepare");
   expect([...migrated.queuedRuns("dispatch")]).toEqual([queued]);
   expect(migrated.queuedCount("dispatch")).toBe(1);
+  expect(migrated.dispatchIds()).toEqual(new Set([queued.id]));
   const queries = prepared.mock.calls.map(([sql]) => sql);
   prepared.mockRestore();
-  expect(queries).toHaveLength(2);
+  expect(queries).toHaveLength(3);
   for (const query of queries) {
     const plan = migrated.db.prepare(`EXPLAIN QUERY PLAN ${query}`).all();
     expect(plan.some((step) => String(step.detail).includes("runs_dispatch"))).toBe(true);

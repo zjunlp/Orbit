@@ -14,6 +14,7 @@ import {
   SchedulingDecision,
 } from "../src/contracts/index.ts";
 import * as docker from "../src/executor/docker.ts";
+import * as allocation from "../src/resources/allocate.ts";
 import * as pressure from "../src/resources/pressure.ts";
 import * as cleanupModule from "../src/runs/cleanup.ts";
 import type { RemoteNode } from "../src/runs/placement.ts";
@@ -596,6 +597,25 @@ it.each(["startup", "docker", "cpu", "memory"])(
   },
 );
 
+it("reuses matching local denials only until the next lease", async () => {
+  const f = fixture(4, ":memory:");
+  vi.mocked(f.internal.localBlocker).mockRestore();
+  for (let i = 0; i < 64; i++) queue(f, `blocked-${i}`, i % 2 ? 16 : 18, 10_000 - i * 100);
+  queue(f, "fits", 2, 2000);
+  queue(f, "after", 18, 1000);
+  const checks = vi.spyOn(allocation, "allocateRoles");
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("fits");
+  expect(checks.mock.calls.length).toBeLessThan(10);
+  const before = f.runs.get("blocked-0")?.reason;
+  expect(before).toContain("18 GiB reserved");
+  expect(f.runs.get("blocked-1")?.reason).toContain("16 GiB reserved");
+  expect(f.runs.get("blocked-2")?.reason).toBe(before);
+  const after = f.runs.get("after")?.reason;
+  expect(after).toContain("18 GiB reserved");
+  expect(after).not.toBe(before);
+});
+
 it("skips unchanged mature rejections while the live queue head still protects capacity", async () => {
   const f = fixture(4, ":memory:");
   f.resources.cpu.count = 2;
@@ -712,6 +732,46 @@ it("rechecks a worker pin after the worker returns and preserves cancellation wh
   expect(f.runs.get("cancel")?.state).toBe("cancelled");
   expect(dispatch).toHaveBeenCalledOnce();
   expect(f.launch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["manual", -5],
+  ["auto", -5],
+  ["auto", 10],
+] as const)(
+  "dispatches the older head during repeated %s placements at priority %i",
+  async (mode, priority) => {
+    const f = fixture(1);
+    queue(f, "head", 0, 600_000, { priority: 10, resources: { cpus: 1, memGB: 1 } });
+    const tail = Array.from({ length: 4 }, (_, i) => queue(f, `tail-${i}`, 18, 100, { priority }));
+    if (mode === "auto")
+      for (const run of tail) f.store.putRun({ ...run, placement: { mode: "manual" } });
+    let probesBeforeLease = 0;
+    f.probe.mockImplementation(async () => {
+      if (!f.launch.mock.calls.length) probesBeforeLease++;
+      const next = tail.shift();
+      if (next) await f.runs.place(next.id, { mode });
+      return f.resources;
+    });
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith("head");
+    expect(probesBeforeLease).toBe(1);
+    expect(tail).toHaveLength(0);
+  },
+);
+
+it("reorders the queue before granting a slot when an older request becomes eligible", async () => {
+  const f = fixture(1);
+  const resources = { cpus: 1, memGB: 1 };
+  const older = queue(f, "older", 0, 600_000, { resources });
+  f.store.putRun({ ...older, placement: { mode: "manual" } });
+  queue(f, "younger", 0, 300_000, { resources });
+  f.probe.mockImplementationOnce(async () => {
+    await f.runs.place(older.id, { mode: "auto" });
+    return f.resources;
+  });
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("older");
 });
 
 it("allows cancellation and placement changes while decoding a single ordered queue", async () => {
@@ -1328,6 +1388,75 @@ const hinted = (chain: string, gapMs: number) => ({
   workload: { chain, batch: "0", solveMs: 100, verifyMs: 15, next: { gapMs, workMs: 10 } },
   resources: { cpus: 1, memGB: 1 },
 });
+const timedWork = (chain: string, solveMs: number, node?: string) => ({
+  resources: { cpus: 1, memGB: 1, node },
+  workload: { chain, batch: "0", solveMs },
+});
+
+it.each(["ordinary barrier", "worker pin"])(
+  "keeps the feedback head moving during unrelated releases behind a %s",
+  async (mode) => {
+    const f = withPolicy("sjf-cp");
+    queue(f, "head", 0, 5000, timedWork("a", 1000));
+    if (mode === "ordinary barrier")
+      queue(f, "ordinary", 0, 4000, { resources: { cpus: 1, memGB: 1 } });
+    const tail = Array.from({ length: 4 }, (_, i) => {
+      const work = timedWork("b", 100, mode === "worker pin" ? "worker" : undefined);
+      const run = queue(f, `tail-${i}`, 0, 1000, work);
+      f.store.putRun({ ...run, placement: { mode: "manual" } });
+      return run.id;
+    });
+    let probes = 0;
+    f.probe.mockImplementation(async () => {
+      if (!f.launch.mock.calls.length) probes++;
+      const next = tail.shift();
+      if (next) await f.runs.place(next, { mode: "auto" });
+      return f.resources;
+    });
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith("head");
+    expect(probes).toBe(1);
+    expect(tail).toHaveLength(0);
+  },
+);
+
+it.each([
+  ["peer", 3000, 0, "released"],
+  ["sibling", 1000, -1, "other"],
+] as const)(
+  "reranks when a held %s joins the feedback decision",
+  async (chain, age, priority, winner) => {
+    const f = withPolicy("sjf-cp");
+    queue(f, "head", 0, 5000, timedWork("a", 1000));
+    queue(f, "other", 0, 4000, timedWork("b", 2000));
+    queue(f, "ordinary", 0, 2000, { resources: { cpus: 1, memGB: 1 } });
+    const released = queue(f, "released", 0, age, {
+      ...timedWork(chain === "peer" ? "c" : "a", chain === "peer" ? 100 : 60_000),
+      priority,
+    });
+    f.store.putRun({ ...released, placement: { mode: "manual" } });
+    f.probe.mockImplementationOnce(async () => {
+      await f.runs.place(released.id, { mode: "auto" });
+      return f.resources;
+    });
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith(winner);
+  },
+);
+
+it.each(["hold", "stop"])("reranks after a %s removes an ordinary queue barrier", async (mode) => {
+  const f = withPolicy("sjf-cp");
+  queue(f, "head", 0, 3000, timedWork("a", 1000));
+  queue(f, "ordinary", 0, 2000, { resources: { cpus: 1, memGB: 1 } });
+  queue(f, "short", 0, 1000, timedWork("b", 100));
+  f.probe.mockImplementationOnce(async () => {
+    if (mode === "hold") await f.runs.place("ordinary", { mode: "manual" });
+    else f.runs.markQueuedStops(["ordinary"]);
+    return f.resources;
+  });
+  await f.runs.tick();
+  expect(f.launch).toHaveBeenCalledExactlyOnceWith("short");
+});
 
 it.each(["fifo", "caas-adapted", "feedback-first", "lookahead"])(
   "shares adaptive admission and leaves registered leases intact for %s",
@@ -1500,6 +1629,130 @@ it("compares only feasible peers and rechecks hard constraints after ranking", a
 });
 
 it.each([
+  ["manual", 0, 0],
+  ["cancel", -1, 0],
+  ["manual", 0, 32],
+  ["cancel", -1, 32],
+] as const)(
+  "excludes a sibling marked %s during the probe (priority %i, %i unrelated Runs)",
+  async (change, priority, unrelated) => {
+    const f = withPolicy("sjf-cp");
+    const work = (chain: string, solveMs: number) => ({
+      resources: { cpus: 1, memGB: 1 },
+      workload: { chain, batch: "0", solveMs },
+    });
+    queue(f, "short", 0, 3000, work("a", 1000));
+    queue(f, "other", 0, 2000, work("b", 2000));
+    queue(f, "sibling", 0, 1000, { ...work("a", 60_000), priority });
+    for (let i = 0; i < unrelated; i++) queue(f, `other-${i}`, 1, 0, { priority: -2 });
+    const scans = vi.spyOn(f.store, "dispatchIds");
+    f.probe.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      if (change === "manual") await f.runs.place("sibling", { mode: "manual" });
+      else f.runs.markQueuedStops(["sibling"]);
+      return f.resources;
+    });
+    await f.runs.tick();
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith("short");
+    expect(scans).toHaveBeenCalledTimes(unrelated ? 0 : 1);
+    const event = f.store.events("short").find((e) => e.kind === "scheduling");
+    expect(JSON.parse(event?.message ?? "{}")).toMatchObject({
+      feasibleRuns: 2,
+      feasibleChains: 2,
+    });
+  },
+);
+
+function addFeedbackWorker(f: ReturnType<typeof fixture>) {
+  const worker = {
+    name: "worker",
+    online: true,
+    resources: f.resources,
+    leases: [],
+    profiles: [],
+    datasets: [],
+  };
+  f.runs.setRemote({
+    nodes: () => [worker],
+    dispatch: async () => ({ ok: true }),
+    cancel: async () => {},
+  });
+}
+
+it.each(["manual", "stop", "cancel", "worker"] as const)(
+  "drops a sibling moved to %s during the winner's final check",
+  async (change) => {
+    const f = withPolicy("sjf-cp");
+    addFeedbackWorker(f);
+    for (const [id, chain, solveMs, priority] of [
+      ["short", "a", 1000, 0],
+      ["other", "b", 2000, 0],
+      ["sibling", "a", 60_000, -1],
+    ] as const) {
+      const run = queue(f, id, 0, solveMs, {
+        priority,
+        resources: { cpus: 1, memGB: 1 },
+        workload: { chain, batch: "0", solveMs },
+      });
+      f.store.putRun({ ...run, placement: { mode: "target", node: "fixture" } });
+    }
+    let checks = 0;
+    vi.mocked(f.internal.localBlocker).mockImplementation(async (spec) => {
+      if (spec.name === "other" && ++checks === 2) {
+        if (change === "stop") f.runs.markQueuedStops(["sibling"]);
+        else if (change === "cancel") await f.runs.cancel("sibling");
+        else if (change === "manual") await f.runs.place("sibling", { mode: "manual" });
+        else await f.runs.place("sibling", { mode: "target", node: "worker" });
+      }
+      return null;
+    });
+    await f.runs.tick();
+    expect(checks).toBeGreaterThanOrEqual(2);
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith("short");
+  },
+);
+
+it.each(["resource probe", "peer check"] as const)(
+  "leaves a sibling moved to a worker during a %s out of local feedback",
+  async (when) => {
+    const f = withPolicy("sjf-cp");
+    addFeedbackWorker(f);
+    const work = (chain: string, solveMs: number) => ({
+      resources: { cpus: 1, memGB: 1 },
+      workload: { chain, batch: "0", solveMs },
+    });
+    for (const run of [
+      queue(f, "short", 0, 3000, work("a", 1000)),
+      queue(f, "other", 0, 2000, work("b", 2000)),
+      queue(f, "sibling", 0, 1000, work("a", 60_000)),
+    ])
+      f.store.putRun({ ...run, placement: { mode: "target", node: "fixture" } });
+    const move = async () => {
+      await Promise.resolve();
+      await f.runs.place("sibling", { mode: "target", node: "worker" });
+    };
+    if (when === "resource probe")
+      f.probe.mockImplementationOnce(async () => {
+        await move();
+        return f.resources;
+      });
+    else
+      vi.mocked(f.internal.localBlocker).mockImplementationOnce(async () => {
+        await move();
+        return null;
+      });
+    await f.runs.tick();
+    expect(f.runs.get("sibling")?.lease?.node).toBe("worker");
+    expect(f.launch).toHaveBeenCalledExactlyOnceWith("short");
+    const event = f.store.events("short").find((e) => e.kind === "scheduling");
+    expect(JSON.parse(event?.message ?? "{}")).toMatchObject({
+      feasibleRuns: 2,
+      feasibleChains: 2,
+    });
+  },
+);
+
+it.each([
   ["fixture", "b", 3],
   ["worker", "a", 2],
 ] as const)(
@@ -1507,19 +1760,7 @@ it.each([
   async (node, winner, slots) => {
     const f = withPolicy("sjf-cp", 2);
     vi.mocked(f.internal.localBlocker).mockRestore();
-    const worker = {
-      name: "worker",
-      online: true,
-      resources: f.resources,
-      leases: [],
-      profiles: [],
-      datasets: [],
-    };
-    f.runs.setRemote({
-      nodes: () => [worker],
-      dispatch: async () => ({ ok: true }),
-      cancel: async () => {},
-    });
+    addFeedbackWorker(f);
     const resources = { cpus: 1, memGB: 1 };
     const sibling = queue(f, "sibling", 0, 3000, {
       resources,
@@ -1836,6 +2077,25 @@ it("protects a mature request inside its own static share only", async () => {
   expect(f.runs.get("small")?.reason).toContain("protected for queued run needs-four");
   await f.runs.tick();
   expect(f.runs.get("small")?.state).toBe("queued");
+});
+
+it("passes a static share to the next mature request when the first is cancelled", async () => {
+  const f = splitFixture(8);
+  queue(f, "holder", 0, 700_000, { ...hinted("a", 1), resources: { cpus: 5, memGB: 1 } });
+  await f.runs.tick();
+  const large = { ...hinted("a", 1), resources: { cpus: 4, memGB: 1 } };
+  queue(f, "first", 0, 620_000, large);
+  queue(f, "second", 0, 600_000, large);
+  queue(f, "peer", 0, 2000, hinted("b", 1));
+  queue(f, "small", 0, 1000, hinted("a", 1));
+  f.probe.mockImplementationOnce(async () => {
+    await f.runs.cancel("first");
+    return f.resources;
+  });
+  await f.runs.tick();
+  expect(f.runs.get("first")?.state).toBe("cancelled");
+  expect(f.launch.mock.calls.map(([id]) => id)).toEqual(["holder", "peer"]);
+  expect(f.runs.get("small")?.reason).toContain("protected for queued run second");
 });
 
 it("restricts a static scheduling decision to the available shares after outside load", async () => {

@@ -3,12 +3,18 @@ import { useAsync } from "../../lib/use.ts";
 
 export function evaluationProgress({ job, trials }: BenchJobDetail) {
   const counts = { pending: 0, solving: 0, verifying: 0, done: 0 };
+  const unconfirmedCleanup: string[] = [];
   let attempts = 0;
   let stopping = false;
   for (const trial of trials) {
     counts[trial.state]++;
     if (trial.state === "done") {
-      attempts += 1 + (trial.priorAttempts?.length ?? 0) + trial.history.length;
+      // Consolidation moves the previous solve's scorings into its archived attempt.
+      attempts += 1 + trial.history.length;
+      for (const prior of trial.priorAttempts ?? []) attempts += 1 + prior.history.length;
+      // A cleanup repair can publish a revision without adding an attempt.
+      if (trial.outcome && trial.outcome.cleanup !== "done")
+        unconfirmedCleanup.push(trial.id, trial.outcome.cleanup);
     } else if (
       job.state === "cancelled" &&
       (!trial.history.length || trial.history.at(-1)?.automaticRetry)
@@ -21,7 +27,12 @@ export function evaluationProgress({ job, trials }: BenchJobDetail) {
     counts,
     active,
     stopping,
-    generation: job.reportDue || active ? -1 : attempts,
+    generation:
+      job.reportDue || active
+        ? -1
+        : unconfirmedCleanup.length
+          ? JSON.stringify([attempts, unconfirmedCleanup])
+          : attempts,
     busy: job.state === "running" || !!job.reportDue || active > 0,
   };
 }

@@ -3,6 +3,7 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   copyFileSync,
@@ -299,9 +300,8 @@ export function readRegular(file: string, maxBytes = Infinity): string {
   return st?.isFile() && st.size <= maxBytes ? readFileSync(file, "utf8") : "";
 }
 
-/** Replace `file` with a private (0600) file; a symlink at `file` is replaced, not written through. */
-export function writePrivateFile(file: string, text: string, beforeRename?: () => void): void {
-  using scope = new DisposableStack();
+/** Pin the destination while a writer prepares a complete file in the same directory. */
+export function stageFile(scope: DisposableStack, file: string) {
   const parent = dirname(file);
   // Resolve the selected directory alias (including an existing /proc/self/fd handle).
   const pinned = pinDirectory(scope, `${parent}/.`);
@@ -311,44 +311,80 @@ export function writePrivateFile(file: string, text: string, beforeRename?: () =
   const anchored = existsSync(handle) && directoryIdentity(handle, true) === pinned.identity;
   const target = anchored ? join(handle, basename(file)) : file;
   const tmp = `${dirname(target)}/.orbit-${randomUUID()}.tmp`;
-  const version = () => {
-    const st = lstatSync(target, { bigint: true, throwIfNoEntry: false });
-    return st && `${st.dev}:${st.ino}:${st.ctimeNs}`;
-  };
+  const version = () => lstatSync(target, { bigint: true, throwIfNoEntry: false });
   const original = version();
-  const { fd, stat } = openPrivateAppend(tmp, "create");
+  let owner: BigIntStats | undefined;
+  let written: BigIntStats | undefined;
   const candidate = () => {
     const st = lstatSync(tmp, { bigint: true, throwIfNoEntry: false });
-    return st?.dev === stat.dev && st.ino === stat.ino ? st : undefined;
+    if (!st || st.dev !== owner?.dev || st.ino !== owner.ino) return;
+    // After close the filesystem can immediately reuse the inode for a different file.
+    if (written && (st.ctimeNs !== written.ctimeNs || st.size !== written.size)) return;
+    return st;
   };
-  let published = false;
   scope.defer(() => {
-    if (!published && (anchored || sameParent()) && candidate()) unlinkSync(tmp);
+    if (owner && (anchored || sameParent()) && candidate()) unlinkSync(tmp);
   });
+  function verify(mode: "create" | "replace") {
+    const current = sameParent() ? candidate() : undefined;
+    const dest = mode === "replace" ? version() : undefined;
+    if (
+      !written ||
+      current?.nlink !== 1n ||
+      (mode === "replace" &&
+        (dest?.dev !== original?.dev ||
+          dest?.ino !== original?.ino ||
+          dest?.ctimeNs !== original?.ctimeNs))
+    )
+      throw new StorageUnavailable(`${file}: file or directory changed before publication`);
+  }
+  function publish(mode: "create" | "replace") {
+    verify(mode);
+    if (mode === "create") {
+      linkSync(tmp, target);
+      // Linking changes ctime. Only remove the temporary name of the published inode.
+      written = undefined;
+    } else {
+      renameSync(tmp, target);
+      owner = undefined;
+    }
+  }
+  return {
+    tmp,
+    original,
+    track(fd: number, stat = fstatSync(fd, { bigint: true })) {
+      owner = stat;
+      return {
+        [Symbol.dispose]() {
+          written = fstatSync(fd, { bigint: true });
+        },
+      };
+    },
+    verify,
+    publish,
+  };
+}
+
+/** Replace `file` with a private (0600) file; a symlink at `file` is replaced, not written through. */
+export function writePrivateFile(file: string, text: string, beforeRename?: () => void): void {
+  using scope = new DisposableStack();
+  const stage = stageFile(scope, file);
+  const { fd, stat } = openPrivateAppend(stage.tmp, "create");
   try {
-    writeFileSync(fd, text);
-    fchmodSync(fd, 0o600);
-    const written = fstatSync(fd, { bigint: true });
-    const verify = () => {
-      const current = sameParent() ? candidate() : undefined;
-      if (
-        current?.ctimeNs !== written.ctimeNs ||
-        current.size !== written.size ||
-        current.nlink !== 1n ||
-        version() !== original
-      )
-        throw new StorageUnavailable(`${file}: file or directory changed before publication`);
-    };
-    verify();
+    {
+      using _writing = stage.track(fd, stat);
+      writeFileSync(fd, text);
+      fchmodSync(fd, 0o600);
+    }
     if (beforeRename) {
+      // Keep the inode pinned if the callback replaces the temporary name.
+      stage.verify("replace");
       beforeRename();
-      verify();
     }
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, target);
-  published = true;
+  stage.publish("replace");
 }
 
 /**

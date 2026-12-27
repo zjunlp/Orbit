@@ -19,6 +19,31 @@ def _task_line(task):
     return task + "\n"
 
 
+def _page_progress(page, cursor, totals, received, position):
+    """Validate a whole page before yielding it. Filtered report positions can have gaps."""
+    counts = page.get("counts")
+    rows = page.get("samples")
+    if not isinstance(counts, dict) or not isinstance(rows, list) or "nextCursor" not in page:
+        raise EvaluationError("invalid evidence page", job_id=page["job"])
+    planned, matched = counts.get("planned"), counts.get("matched")
+    if (type(planned) is not int or type(matched) is not int or not 0 <= matched <= planned
+            or (totals is not None and totals != (planned, matched))):
+        raise EvaluationError("inconsistent evidence counts", job_id=page["job"])
+    received += len(rows)
+    more = page["nextCursor"]
+    if more is None:
+        if received != matched:
+            raise EvaluationError("incomplete evidence selection", job_id=page["job"])
+    elif received >= matched or not rows or not isinstance(more, str) or not more or more == cursor:
+        raise EvaluationError("invalid evidence continuation", job_id=page["job"])
+    for row in rows:
+        current = row.get("position") if isinstance(row, dict) else None
+        if type(current) is not int or not position < current < planned:
+            raise EvaluationError("invalid evidence sample order", job_id=page["job"])
+        position = current
+    return (planned, matched), received, position
+
+
 class EvaluationResult(dict):
     """The ``orbit.evaluation-result/1`` dictionary, with queries bound to its job and revision.
 
@@ -59,13 +84,16 @@ class EvaluationResult(dict):
                 "format": format, "reasoning": reasoning, "sensitiveText": sensitive_text}
         if page_size is not None or not content:
             body["limit"] = 1000 if page_size is None else page_size
-        cursor = None
+        cursor = totals = None
+        received, position = 0, -1
         while True:
             page = self._client.query_evidence({**body, **({"cursor": cursor} if cursor else {})})
-            if page.get("job") != self.job_id or page.get("reportRevision") != self.report_revision:
+            if (not isinstance(page, dict) or page.get("job") != self.job_id
+                    or page.get("reportRevision") != self.report_revision):
                 raise EvaluationError("evidence page belongs to another report", job_id=self.job_id)
+            totals, received, position = _page_progress(page, cursor, totals, received, position)
             yield from page["samples"]
-            cursor = page.get("nextCursor")
+            cursor = page["nextCursor"]
             del page  # Release inline evidence before decoding the next page.
             if not cursor:
                 return

@@ -125,6 +125,49 @@ it("uses older storage reads only on 404 or the Orbit entry page", async () => {
   expect(fetch).toHaveBeenCalledTimes(7);
 });
 
+it("keeps method and evaluation validators local to a metric or filtered page", async () => {
+  const headers = { ETag: 'W/"stored"' };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ methods: [] }, { headers }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers }))
+    .mockResolvedValueOnce(Response.json({ methods: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 304 }))
+    .mockResolvedValueOnce(Response.json({ jobs: [], next: null }, { headers }))
+    .mockResolvedValueOnce(new Response(null, { status: 304 }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: '"other"' } }))
+    .mockResolvedValueOnce(Response.json({ jobs: [], next: null }))
+    .mockResolvedValueOnce(Response.json({ jobs: [], next: null }));
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  const first = await api.methods(undefined, signal);
+  expect(await api.methods(undefined, signal, first)).toBe(first);
+  const legacy = await api.methods("latency", signal, first);
+  await expect(api.methods("latency", signal, legacy)).rejects.toMatchObject({ status: 304 });
+  const filter = { search: "α & β", limit: 50 };
+  const page = await api.benchJobSummaries(filter, signal);
+  expect(await api.benchJobSummaries(filter, signal, page)).toBe(page);
+  await expect(api.benchJobSummaries(filter, signal, page)).rejects.toMatchObject({ status: 304 });
+  await api.benchJobSummaries({ ...filter, state: "running" }, signal, page);
+  await api.benchJobSummaries({ ...filter, before: { id: "a", createdAt: "now" } }, signal, page);
+  expect(
+    fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("If-None-Match")),
+  ).toEqual([null, headers.ETag, null, null, null, headers.ETag, headers.ETag, null, null]);
+});
+
+it("rejects malformed list responses even when the server offers a validator", async () => {
+  const headers = { ETag: '"wrong-list"' };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ jobs: [] }, { headers }))
+      .mockResolvedValueOnce(Response.json({ jobs: null }, { headers })),
+  );
+  await expect(api.methods()).rejects.toThrow(/list is missing/);
+  await expect(api.benchJobSummaries()).rejects.toThrow(/list is missing/);
+});
+
 it("paginates evaluation summaries and copyable methods with the same filters", async () => {
   const fetch = vi.fn(async (_path: string, _init: RequestInit) =>
     Response.json({ jobs: [], next: null }),

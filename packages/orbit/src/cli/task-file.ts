@@ -1,3 +1,4 @@
+import { constants as bufferLimits } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname, sep } from "node:path";
@@ -11,7 +12,7 @@ import {
 } from "../contracts/index.ts";
 import { parseInput, resolveCliPath } from "./options.ts";
 
-export function readBounded(file: string, limit: number): Buffer {
+export function readBounded(file: string, limit: number = bufferLimits.MAX_STRING_LENGTH): Buffer {
   const fd = openSync(resolveCliPath(file, "input"), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
@@ -32,6 +33,31 @@ export function readBounded(file: string, limit: number): Buffer {
   }
 }
 
+export async function readInput(
+  file: string,
+  label: string,
+  limit: number = bufferLimits.MAX_STRING_LENGTH,
+  input: AsyncIterable<Buffer> = process.stdin,
+): Promise<Buffer> {
+  if (file !== "-") return readBounded(file, limit);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of input) {
+    size += chunk.length;
+    if (size > limit) throw new Error(`${label} exceeds ${limit} bytes`);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+export function decodeText(label: string, bytes: Buffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new SyntaxError(`${label} requires UTF-8 text`);
+  }
+}
+
 export function readDefinition<T extends z.ZodType>(schema: T, label: string, file: string) {
   return parseInput(schema, readJsonFile(label, file), label);
 }
@@ -42,8 +68,7 @@ export function readJsonFile(label: string, file: string, limit = 1024 * 1024): 
 
 export function parseJson(label: string, input: string | Buffer): unknown {
   try {
-    const text =
-      typeof input === "string" ? input : new TextDecoder("utf-8", { fatal: true }).decode(input);
+    const text = typeof input === "string" ? input : decodeText(label, input);
     return JSON.parse(text);
   } catch {
     throw new SyntaxError(`${label} requires UTF-8 JSON`);

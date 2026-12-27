@@ -83,7 +83,7 @@ export function ScoreCell({
     </>
   );
   return href ? (
-    <Link href={href} className={`score ${cls}`} style={style} title={title}>
+    <Link href={href} data-return-focus="" className={`score ${cls}`} style={style} title={title}>
       {body}
     </Link>
   ) : (

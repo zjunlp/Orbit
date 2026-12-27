@@ -12,7 +12,10 @@ export function BenchmarksPage() {
   const { query } = useLocation();
   const adding = query.get("mode") === "add";
   const preparing = query.get("mode") === "resources";
-  const local = !adding && !preparing && (query.get("mode") === "local" || query.has("ev"));
+  const local =
+    !adding &&
+    !preparing &&
+    (query.get("mode") === "local" || query.has("ev") || query.has("requestId"));
   const library = !local && !adding && !preparing;
   const launch = (
     <Link className="btn primary" href="/bench/new">

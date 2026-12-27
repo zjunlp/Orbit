@@ -6,8 +6,10 @@ import {
   type AgentCatalogEntry,
   type AgentDefinition,
   type AgentInfo,
+  type AgentUsageJob,
   type AuthProfile,
   type BenchCapabilities,
+  type BenchCatalogJob,
   type BenchCompatibility,
   type BenchJob,
   type Benchmark,
@@ -42,6 +44,7 @@ import {
 } from "./summary.ts";
 
 export type JobWithSummary = BenchJob & { summary: MethodSummary[] };
+type AgentJob = AgentUsageJob & { summary: MethodSummary[] };
 type Cap = keyof AgentCapabilities;
 
 /** Why an Agent cannot take a benchmark with these requirements (core of submission checks), or null. */
@@ -84,11 +87,11 @@ interface Usage {
   benchmarks: Set<string>;
   lastAt: string | null;
   /** The newest job with a valid trial, and the capabilities its benchmark required. */
-  evidenceJob: JobWithSummary | null;
+  evidenceJob: AgentJob | null;
   evidenced: Set<Cap>;
 }
 
-function usageByAgent(jobs: JobWithSummary[]): Map<string, Usage> {
+function usageByAgent(jobs: AgentJob[]): Map<string, Usage> {
   const out = new Map<string, Usage>();
   for (const j of jobs) {
     if (j.spec.calibration) continue;
@@ -142,7 +145,7 @@ export function authTests(runs: Run[], profiles: AuthProfile[], passed: (r: Run)
 
 export function agentCatalog(
   infos: AgentInfo[],
-  jobs: JobWithSummary[],
+  jobs: AgentJob[],
   profiles: AuthProfile[],
   tests: Map<string, { ok: boolean; at: string; run: string }>,
   /** A valid trial id of a job and method, for the evidence link. */
@@ -270,7 +273,7 @@ export function agentCompatibility(
 export function compatibility(
   defs: AgentDefinition[],
   entries: { benchmark: Benchmark; listing: Listing }[],
-  jobs: JobWithSummary[],
+  jobs: (BenchCatalogJob & { summary: MethodSummary[] })[],
   profiles: AuthProfile[],
 ): BenchCompatibility {
   const byBenchmark = Map.groupBy(jobs, (j) => j.spec.benchmark);
@@ -344,10 +347,15 @@ function needsComparison(group: { job: BenchJob }[]) {
   if (group.length < 2) return false;
   const revisions = new Map<string, string>();
   for (const { job } of group) {
-    for (const { name } of job.spec.methods) {
+    for (const method of job.spec.methods) {
+      const { name } = method;
       const lineage = job.spec.lineage[name];
+      if (lineage?.parent || lineage?.parentRef) return true;
       const rev = job.revisions[name];
-      if (!rev || lineage?.parent || lineage?.parentRef) return true;
+      if (!rev) {
+        if (isAgentMethod(method)) return true;
+        continue;
+      }
       const key = exactIdentity(rev) ?? rev.revision;
       const previous = revisions.get(name);
       if (previous && previous !== key) return true;

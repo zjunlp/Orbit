@@ -407,6 +407,8 @@ try {
   await capacity.getByText("4.9 GB", { exact: true }).waitFor();
   await panel.getByRole("button", { name: "Refresh system checks" }).click();
   await capacity.getByText(blocked, { exact: true }).waitFor();
+  await capacity.getByRole("button", { name: "Copy data disk check" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), blocked);
   assert(await capacity.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   disk.freeGB = 5;
   report = {
@@ -533,7 +535,7 @@ try {
     name: "orbit data",
     ok: false,
     warn: false,
-    detail: "Restore the original data disk.",
+    detail: `${disk.path} is unavailable. Restore the original data disk.`,
   };
   holdStorage = true;
   await recheck.focus();
@@ -545,10 +547,89 @@ try {
   storageGate.resolve();
   await capacity.getByText("Unavailable", { exact: true }).waitFor();
   await capacity.getByText(/Saved setting in config.json/).waitFor();
-  await capacity.getByText("Restore the original data disk.").waitFor();
+  await capacity.getByText("Data path is unavailable. Restore the original data disk.").waitFor();
   await stateDisk.getByText("Passed", { exact: true }).waitFor();
   assert.equal(await capacity.locator(".num strong").count(), 0);
   assert.equal(await capacity.getByText("Active data directory").count(), 0);
+  const copyDiagnostic = capacity.getByRole("button", { name: "Copy data disk check" });
+  await copyDiagnostic.click();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    storageReport.dataCheck.detail,
+  );
+  const manualCopy = async (name: string, text: string) => {
+    const button = storage.getByRole("button", { name, exact: true });
+    await button.press("Enter");
+    const dialog = page.getByRole("dialog", { name, exact: true });
+    const input = dialog.getByRole("textbox", { name: /Copy the selected text manually/ });
+    await input.waitFor();
+    assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    assert.equal(
+      await input.evaluate((el) =>
+        el instanceof HTMLTextAreaElement && el.readOnly && el === document.activeElement
+          ? el.value.slice(el.selectionStart, el.selectionEnd)
+          : null,
+      ),
+      text,
+    );
+    assert.equal(await input.inputValue(), text);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert(await button.evaluate((el) => el === document.activeElement));
+  };
+  assert(await page.evaluate(() => window.isSecureContext));
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async () => {
+          throw new DOMException("Synthetic denial", "NotAllowedError");
+        },
+      },
+    }),
+  );
+  await manualCopy("Copy data disk check", storageReport.dataCheck.detail);
+  await manualCopy("Copy state disk check", storageReport.stateCheck.detail);
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }),
+  );
+  await manualCopy("Copy required data directory", required);
+  await manualCopy("Copy data directory", disk.path);
+  await manualCopy("Copy Orbit home", storageReport.home);
+  await manualCopy("Copy orbit config --json", "orbit config --json");
+  const delayed = await page.evaluateHandle(() => {
+    const gate = Promise.withResolvers<void>();
+    let attempted = false;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: () => {
+          attempted = true;
+          return gate.promise;
+        },
+      },
+    });
+    return () => {
+      gate.reject(new DOMException("Late denial", "NotAllowedError"));
+      return attempted;
+    };
+  });
+  await copyDiagnostic.click();
+  await recheck.focus();
+  assert(await delayed.evaluate((reject) => reject()));
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  assert(await recheck.evaluate((el) => el === document.activeElement));
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await delayed.dispose();
+  await page.evaluate(() => Reflect.deleteProperty(navigator, "clipboard"));
+  checks.push(
+    "Storage copies only the requested path, command or full diagnostic. A denied or unavailable clipboard selects the text at 320px. A late denial preserves focus.",
+  );
   failStorage = true;
   await recheck.click();
   await storage
@@ -570,6 +651,7 @@ try {
   failStorage = false;
   await retry.click();
   await capacity.getByText(/Default location under Orbit home/).waitFor();
+  assert.equal(await copyDiagnostic.count(), 0);
   assert.equal(await capacity.getByText("Data directory locked").count(), 0);
   assert.equal(await storage.getByRole("alert").count(), 0);
   storageReport.dataSource = "legacy";

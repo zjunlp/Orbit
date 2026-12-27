@@ -312,6 +312,8 @@ for (const button of copies) {
   button.addEventListener("click", async () => {
     clearCopy();
     const request = { button };
+    const focus = document.activeElement;
+    const selected = window.getSelection()?.toString();
     activeCopy = request;
     const code = document.getElementById(button.dataset.copy);
     notice.classList.toggle("above", code.getBoundingClientRect().top > innerHeight / 2);
@@ -322,9 +324,12 @@ for (const button of copies) {
       notice.textContent = label("已复制", "Copied");
     } catch {
       if (activeCopy !== request) return;
+      const selection = window.getSelection();
+      // A permission prompt can outlive the reader's original selection.
+      if (!selection || document.activeElement !== focus || selection.toString() !== selected)
+        return clearCopy();
       const range = document.createRange();
       range.selectNodeContents(code);
-      const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
       notice.textContent = label("已选中文字，请手动复制", "Text selected. Copy manually.");

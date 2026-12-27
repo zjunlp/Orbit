@@ -2,6 +2,7 @@
 // and non-secret settings; `passEnv` names variables read from the daemon environment at launch.
 import {
   type BenchCapabilities,
+  type BenchCatalogJob,
   type BenchJob,
   Benchmark,
   BenchmarkInput,
@@ -39,7 +40,7 @@ export function matchesRegistration(
   content?: { benchmarkContentDigest?: string; benchmarkContentIssue?: string },
 ) {
   const digest = benchmarkExecutionDigest(benchmark);
-  return (job: BenchJob) =>
+  return (job: BenchCatalogJob) =>
     !job.benchmarkContentIssue &&
     !content?.benchmarkContentIssue &&
     job.benchmarkContent?.digest === content?.benchmarkContentDigest &&

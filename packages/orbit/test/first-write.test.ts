@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerConfig } from "../src/cli/config.ts";
+import { prepareOutputFile } from "../src/cli/options.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { DEFAULT_SAMPLING, loadSampling } from "../src/config/sampling.ts";
 import { acquireProcessLock } from "../src/lib/lock.ts";
-import { preparePrivateRecord, writePrivateFile } from "../src/lib/safe-fs.ts";
+import { preparePrivateRecord, stageFile, writePrivateFile } from "../src/lib/safe-fs.ts";
 
 // Faults and competing publications are injected at the filesystem boundary.
 vi.mock("node:fs", async (original) => {
@@ -119,6 +120,48 @@ it("works without procfs and leaves a detached directory alone", () => {
   expect(() => writePrivateFile(file, "new", detach)).toThrow("changed before publication");
   expect(fs.readdirSync(state)).toEqual([]);
   expect(fs.readFileSync(join(previous, "record"), "utf8")).toBe("old");
+});
+
+it.each([true, false])(
+  "keeps the previous export on a partial write (existing %s)",
+  async (existing) => {
+    const path = join(home, "study.yaml");
+    if (existing) fs.writeFileSync(path, "original");
+    async function* partial() {
+      yield Buffer.from("incomplete");
+      throw new Error("disk full");
+    }
+    {
+      using scope = new DisposableStack();
+      const save = prepareOutputFile(scope, path, "replace");
+      if (!save) throw new Error("missing output");
+      await expect(save(partial())).rejects.toThrow("disk full");
+    }
+    expect(fs.readdirSync(home)).toEqual(existing ? ["study.yaml"] : []);
+    if (existing) expect(fs.readFileSync(path, "utf8")).toBe("original");
+  },
+);
+
+it("leaves a different file at the temporary name after closing the writer", () => {
+  const target = join(home, "download");
+  {
+    using scope = new DisposableStack();
+    const stage = stageFile(scope, target);
+    const fd = fs.openSync(stage.tmp, "wx");
+    try {
+      using _writing = stage.track(fd);
+      fs.writeFileSync(fd, "bytes");
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.unlinkSync(stage.tmp);
+    fs.writeFileSync(stage.tmp, "replacement");
+    expect(() => stage.publish("create")).toThrow("changed before publication");
+  }
+  expect(fs.existsSync(target)).toBe(false);
+  const remaining = fs.readdirSync(home);
+  expect(remaining).toHaveLength(1);
+  expect(fs.readFileSync(join(home, remaining[0] as string), "utf8")).toBe("replacement");
 });
 
 it.each(["sampling.json", "daemon.lock"])(

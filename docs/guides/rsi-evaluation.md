@@ -111,6 +111,9 @@ declared files and task descriptors, with no guarantee about external services o
 Use a separate `checkpoint` directory per logical measurement on a filesystem that supports
 POSIX file locks. Keep it, the candidate snapshot and framework metadata together. The SDK writes `ticket.json` before submission. It can contain
 paths, commands and public task inputs. **Keep checkpoints and runtime artifacts out of Git.**
+The SDK checks that the submission body, including defaults, fits the CLI's 1 MiB UTF-8
+input limit before saving a new ticket. If the body is too large, reduce it and retry
+with the same unused checkpoint.
 
 ```python
 from orbit_evals import EvaluationClient
@@ -142,6 +145,10 @@ cancellation. Once acknowledged, a ticket binds the original Job ID. Another `su
 reconnects. If the Job is missing or replaced, `submit`, `wait` and `cancel` stop before acting.
 Use a fresh request ID for a new measurement. Older tickets without a saved Job ID cannot
 verify this binding. The CLI offers the corresponding submission and inspection commands.
+
+Omit `request_id` to let the SDK generate a UUID. If you supply one, the SDK normalizes
+it and asks the CLI to validate it during local planning. A rejected ID creates no ticket.
+You can correct the ID and retry with the same unused checkpoint directory.
 
 For an implicit selection of all tasks, keep the ticket saved by `submit`. It records the tasks
 returned in the first acknowledgement. Retrying with that ticket preserves the selection even if

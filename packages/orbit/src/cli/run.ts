@@ -15,7 +15,7 @@ import { detectAgent } from "./agent.ts";
 import { parseDataset } from "./cluster.ts";
 import { formatDoctor } from "./format.ts";
 import { runWaitError } from "./logs.ts";
-import { collect, integer, kv, num, resolveCliPath } from "./options.ts";
+import { collect, integer, kv, num, optionPath, resolveCliPath } from "./options.ts";
 
 export interface RunOpts {
   name?: string;
@@ -203,14 +203,18 @@ async function gitRoot(dir: string): Promise<string | null> {
 }
 
 export async function buildSpec(o: RunOpts, command: string[]): Promise<RunSpecInput> {
-  if (!o.image && !o.dockerfile) throw new Error("--image or --dockerfile is required");
+  const dockerfile =
+    o.dockerfile === undefined ? undefined : optionPath("--dockerfile", o.dockerfile);
+  if (!o.image && !dockerfile) throw new Error("--image or --dockerfile is required");
+  if (o.trajectory === "") throw new Error("--trajectory requires a path");
+  if (o.smoke !== undefined && !o.smoke.trim()) throw new Error("--smoke requires a command");
   if (o.manual && o.smoke) throw new Error("--manual cannot be combined with --smoke");
   if (o.folder) {
     const folder = Folder.safeParse(o.folder);
     if (!folder.success) throw new Error(folder.error.issues[0]?.message ?? "invalid folder");
   }
   let project: string | undefined;
-  if (typeof o.project === "string") project = resolveCliPath(o.project);
+  if (typeof o.project === "string") project = optionPath("--project", o.project);
   else if (o.project !== false && (await gitRoot(process.cwd()))) project = process.cwd();
   const mounts = o.mount.map((m) => {
     const parts = m.split(":");
@@ -235,7 +239,7 @@ export async function buildSpec(o: RunOpts, command: string[]): Promise<RunSpecI
     manual: o.manual,
     project,
     image: o.image,
-    dockerfile: o.dockerfile ? resolveCliPath(o.dockerfile) : undefined,
+    dockerfile,
     command,
     resources: {
       // Pinned GPUs without a count: one per pinned id.

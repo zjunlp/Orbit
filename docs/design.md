@@ -153,13 +153,15 @@ Web 的地址、侧栏与快捷键只在 `packages/web/src/routes.ts` 定义一�
   校验可读性与完整性后再替换同版本备份。目标带有附属文件或在校验期间发生变化时停止。提交迁移前复核目录身份与历史，失败则回滚。
   Run 更新与其事件一起提交。SQLite 自动回滚后保留原始错误，并禁止在失效的外层事务中继续写入。
 - **[本地存储](guides/local-data.md)**：`ORBIT_HOME`（默认 `~/.orbit`，入口转绝对路径）保留数据库、配置、凭据与端点。大文件按需分目录，优先级为 `ORBIT_DATA`、`config.json` 的 `dataDir`、已有旧版平铺目录、新装的 `<home>/data`。两处都有数据时须显式选定，禁止隐式搬迁。
+  选择状态根或数据根时，若跨符号链接的 `..` 指向不同父目录，要求显式指定目标。已保存的配置沿用原有路径语义。
   若环境变量选中了其他路径，保存配置时不创建备用目录。私有文件独占写入临时文件，发布和回滚前核对目标与临时文件的归属。
   配置与登记文件按 UTF-8 严格读取。路径必须能无损编码，配置错误时保留原文件。
   自动启动的 daemon 仅在确认私有日志与当前输出描述符一致时原地保留近期日志。进程锁等待期间只读，回收中断发布的临时名须核对原持有者和文件身份。
   daemon 仅向内置 manifest 适配器传入绑定的数据根及其身份。命令枚举任务成功后按需写入 `cache/manifest-tasks/`；缓存不可用时仍可枚举。提交时冻结的任务清单独立保存在 Job 目录中。
+  有未完成 Trial 的 Job 须有暂存目录。重评在事务提交前恢复目录，最后一个 Trial 结束后仅回收本进程创建、身份未变的空目录。
 - **受管进程**。下载、准备与 Agent 安装的计划随 Run 私有保存，提交成功前回滚未发布目录。旧版计划仍按原路径读取。
   恢复下载和准备任务时，用局部索引筛选两个专用分组中执行成功的 Run，仍需确认清理完成且尚无登记结果事件。
-- **目录绑定**。状态根与数据根不能嵌入已知的 Run、Job 或 Agent 版本目录。数据库记录数据根的真实路径。迁移前核对数据根和所有未完成评测的目录。有 Run 历史时至少匹配一个本地 Run 目录，全部为远端 Run 时至少匹配一个主节点镜像目录。空库可换盘。运行期间按设备和 inode 校验数据根、`runs/` 和 `bench/`，防止在换盘后误读或删除同名记录。
+- **目录绑定**。状态根与数据根不能嵌入已知的 Run、Job 或 Agent 版本目录。数据库记录数据根的真实路径。需要创建数据根时，启动前先检查父目录写权限。迁移前核对数据根和所有未完成评测的目录。有 Run 历史时至少匹配一个本地 Run 目录，全部为远端 Run 时至少匹配一个主节点镜像目录。空库可换盘。运行期间按设备和 inode 校验数据根、`runs/` 和 `bench/`，防止在换盘后误读或删除同名记录。
   Run 大小只在完整扫描后记录。结束后写入轨迹会使旧扫描和旧大小失效，写完再测量。读不到目录或检查到目录变更时保留未知值，重启后重试。
 - **证据与删除**。日志、指标和代码差异通过同一文件描述符检查并读取，拒绝链接和非普通文件。删除时持有各 Run 与 Job 的目录描述符，提交前检查可用余量。清理时分批让出事件循环，遇到目录替换停止该项并在 `leftovers` 中报告。
 - **主目录**在 daemon 加锁前解析为物理路径并记录设备与 inode。运行时切换别名不会转移配置、凭据、锁或端点。原目录消失或被替换时，拒绝新任务和私有注册表读写，保留替代目录的内容。
@@ -189,6 +191,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   清理状态（cleanup）与评测有效性（bench 中）独立；异步收尾只更新所属字段，迟到结果不能回退已确认的终态或清理。
 - **创建身份**：`POST /runs` 可用 `{requestId: UUID, spec}` 封装，`Run.submission={requestId, payloadDigest}`；
   同身份不同输入拒绝，接受后的重试返回原 Run；`GET /runs/submissions/:requestId` 精确查找。无身份的 flat spec 保持兼容。
+  新 Run 的 CLI 计划、预检、提交和适配器输出共用 `RunSubmissionSpec`，拒绝 `resources` 内的未知字段。历史记录继续按 `RunSpec` 读取。
   新 Run 与 Job 独占创建目录，新增记录拒绝覆盖同 ID。冲突时本地换号重试，worker 保留主节点分配的 ID。
 - 普通 Run 提交时保留根目录、日志及所需输入，可行分配确定后、获租或派发前创建输出和指标。恢复的记录和重新排队的输出不得截断。
   同一 daemon 内，派发前核对预留目录和日志的文件身份，远端拒绝后仍保留检查。重启后按已绑定的数据目录和现有日志检查，不持久化 inode。
@@ -253,7 +256,8 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
 - **[反馈排序](guides/feedback-scheduling.md)** 由 daemon 的 `ORBIT_SCHEDULING_POLICY` 显式启用。BenchJob 的可选 `workload` 随请求冻结并传给 Run，只对同优先级、未老化的可行本地队列给出顺序建议。框架声明的实测进度与可选耗时、后继预测相互独立。各策略只因自身所需信息缺失或冲突而保序。硬约束照常复核，实际选择与同状态各策略的回退原因随租约同事务写入，旧时间线可读。
 - **排队容量保护**：等待超过 `ORBIT_QUEUE_GRACE_SEC`（默认 300 s）的请求在资源不足时，用联合分配器推算活动租约清理后的
   可容纳分配并保护该容量；每节点最多保护一个请求。保护只在本轮调度内以临时分配表示，不写租约、不承诺开始时间。
-  同一轮的容量快照可跳过等待原因未变且无新保护可申请的本机拒绝项。每次复核保护者，获租前仍重读 Run 与实时账本。
+  同一份容量快照可复用角色约束完全相同的本机拒绝结果。等待原因未变且无新保护可申请时跳过重复更新。每次复核保护者，获租前仍重读 Run 与实时账本。
+  反馈排序在探测后重读派发索引，获租前如有写入则复核参与排序的排队任务。手动挂起或已请求停止的 Run 退出候选和排队工时估计，也释放本轮静态份额保护。改派从受影响的决策开始重算，无关的队尾改派不阻塞队首。
 - **资源归属**。新实例按主目录的真实路径生成 `orbit.home` 标签。升级时仍有活跃租约的实例沿用原路径生成的标签，直到清理完成。复制的状态目录不能接管原实例的活跃租约。
 - **进程快照清理**。进程组和子资源已退出的 Run 可合并检查同时匹配 `orbit.home` 和 `orbit.parent` 的镜像，包含未命名快照。检查开始后才就绪的 Run 另查。仅确认所属快照已移除后才释放租约。
 - **对账回收**（`runs/reconcile.ts`）：每 10 分钟（或 `orbit reconcile`）列出带本 home 标签的容器、网络与卷，只删除其 Run
@@ -339,11 +343,11 @@ CLI 命令与 API 一一对应，`--json` 输出供 Agent 使用。
 - **事件历史**。`GET /runs/:id/events` 保留 `after` 增量读取。指定 `limit` 时按序号升序分页，`through` 固定上界，`next` 用作下一次的 `after`，`offset` 在选定区间内跳行。
   `view=review` 附带区间统计和最近的生命周期事件，`view=samples` 只取资源采样。SQLite 的局部索引跳过采样，供生命周期和调度计时读取。
 - **列表**按 `createdAt DESC, id DESC` 游标分页，返回 `{ runs | jobs, next }`；筛选在 daemon 中分页前进行。
-- **评测摘要**通过 `GET /bench/jobs?view=summary` 读取，默认视图仍含完整配置。daemon 每次查询匹配项和顺序，只在内存复用未变的摘要，写入 Job 或 Trial 即失效。
+- **评测摘要**通过 `GET /bench/jobs?view=summary` 读取，默认视图仍含完整配置。需要返回正文时，daemon 重新查询匹配项和顺序，只在内存复用未变的摘要和对应搜索文本，写入 Job 或 Trial 即失效。事务和只读连接直接查库。
   复用配置用 `view=methods` 读取完整方法、评测 ID、名称和基准名，沿用同一游标，跳过样本计划和 Trial 统计。
   `GET /bench/jobs/:id?view=job` 只读指定 Job 的冻结配置和元数据。默认详情仍含 Trial、方法统计和校准结果。
   `bench show` 文本表格使用 `?display=table`，非校准 Job 可省去当前批次计划和评审正文，保留重评历史。JSON 和 Web 仍请求完整详情。
-- **评测详情和对比**。`GET /bench/jobs/:id` 完整视图和 `GET /bench/compare` 用当前服务实例、视图、按顺序选择的 Job 和 SQLite 变化计数生成弱 ETag。工作台仅为同一选择发送 `If-None-Match`，匹配时返回 304 并复用内存结果。事务内跳过复用。
+- **条件读取**。评测摘要页、评测详情完整视图、`GET /bench/compare` 和 `GET /methods` 用服务实例、视图、查询条件和 SQLite 变化计数生成弱 ETag。工作台只为相同指标、分页筛选或相同顺序的 Job 发送 `If-None-Match`，匹配时返回 304 并复用当前页面的内存结果。事务内跳过复用。
 - **评测等待**。CLI 通过 `GET /bench/jobs/:id?view=wait` 查询现有状态，运行中只读 Job 状态。结束时按 Trial 引用核对历次执行、重评、清理和持有的租约，通过后默认返回完整详情，文本等待同样可用 `display=table` 省去当前批次计划和评审正文。仅在事务外、SQLite 变化计数不变时短路已确认的等待状态。等待不会触发报告发布。
 - **登录**：`orbit web --open` 用一次性 30 秒 code 换取 HttpOnly / SameSite=Strict cookie，浏览器参数不携带 token。
 - **文件**：`files/*` 只发送输出根目录内的普通文件（`O_NOFOLLOW` + realpath 校验），以 `Content-Security-Policy: sandbox` 返回。
@@ -461,11 +465,14 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
   solve Run 的 `verification` 标签保存该声明，重启后认领未关联的 solve 时据此恢复。runner 验证的 solve 保留适配器给出的 Run 时限
   （runner 已把时间预算用于自身的 Agent 阶段，并为准备与验证留出时间）。
   `BenchService` 监听 Run 变化推进，daemon 重启后从库中恢复。adapter 调用在后台依次进行，不阻塞 API。
-  daemon 只复用最近一个 Job 的只读执行计划，写入、删除或合并该 Job 时失效。事务和独立只读连接直接查询数据库。
+  daemon 按数量和总字符数限制只读执行计划缓存。超大计划单独保留。写入、删除或合并 Job 时对应计划失效。事务和独立只读连接直接查询数据库。
   存储暂时不可写时保留已接受的 Trial，从上次提交的状态继续推进。评分结果提交后才追加 Run 指标。
   取消 Job 时同步提交待停队列成员的 `stopRequested`。调度跳过这些成员，重启恢复未完成的停止。已运行的任务仍走原有停止和清理流程。
 - **请求预检**。`GET /benchmarks/:name/tasks?method=...` 标记逐题限制。`POST /bench/jobs/check` 与提交共用 `freezePlan`，核对任务、能力、安装、profile 和固定身份，返回任务集与配置修订。预检不登记请求或占用资源，提交时重查。
+  新请求在列举任务前拒绝提交顶层和方法上的未知字段，避免误选全部任务或丢失版本约束。适配器选项、历史记录与已受理请求的回执保持兼容。
 - **提交身份**：`BenchJobSubmission.requestId` 与 Run 创建身份同一语义（§4.1）；`GET /bench/submissions/:requestId` 精确查询。
+  普通评测与校准复用同一 ID 提交不同输入时均返回 HTTP 409。冲突请求无法通过该 ID 认领已有作业。
+  Python SDK 在保存票据前将规范化的请求 ID 交给 CLI 离线校验。请求 ID 不参与提交内容的摘要。
   已受理后的等待错误用 `wait_failed` 并保留作业 ID。SDK 在首次确认时保存隐式全选的任务范围。首次追加任务时，Job 保留原始 `submittedTaskSet` 供回执丢失后核验。见[提交恢复](guides/evaluation-recovery.md)。
 - **任务集冻结**：`orbit bench split` 按 SHA-256(seed, suite, task) 确定性生成 evolve/gate/final 任务文件与 `split.json` 清单；
   `bench run --tasks-file` 提交时 daemon 校验原始字节哈希、清单与重算的划分摘要，job 保存 `taskSet` 与已验证原文。见[任务集](guides/task-sets.md)。
@@ -524,7 +531,8 @@ Outcome       = { execution, evaluation: valid|invalid|unknown, score?, maxScore
 - **自动重试**。daemon 的 `ORBIT_BENCH_SCORER_RETRIES` 默认关闭，可设为 1 或 2。仅运行中的非校准、非批处理任务在求解成功、清理完成且评分为 `invalid/scorer_error` 时重试。独立验证复用解答，历史评分用 `automaticRetry` 标记，取消仍跟随作业。由 runner 验证时会消耗新的求解预算，旧尝试保存在 `priorAttempts`。有效零分、显式重评与共享 after 阶段不触发重试。
 
 - **重新评分**（`orbit bench rescore`）：不重跑 Agent。对已结束 job 中 solve 输出仍在本机的 trial，把当前 verify 与 outcome 移入
-  `Trial.history`，由同一状态机提交新的 verify Run；当前结果始终是最新一次。shared verifier（after 阶段）的 trial 不能重评。
+  `Trial.history`，由同一状态机提交新的 verify Run。当前结果始终是最新一次。shared verifier（after 阶段）的 trial 不能重评。
+  HTTP 重评只接受 JSON 请求体中的 `tasks`、`methods`、`trials`。空请求仍表示全部。查询参数、非法 JSON 和未知字段在重评前拒绝。
 - **重试归并**（`orbit bench consolidate <job> [sources...]`，默认只预览，`--apply` 携带预览 `digest` 执行）：来源 job 须同 benchmark、
   配置版本、options 与指标，按 task × method × seed 对齐。原则是**有效重试只替换无效位置**，不覆盖真正有效的成绩（包括 0 分），
   不从多份有效成绩中挑选。预览摘要绑定目标与来源的报告修订、待发布状态和原始 Trial，重评分后须重新预览。归并前重新复核 solve 的模型访问故障，可把旧 valid / unknown 改为 invalid（原始分数保留）。
@@ -635,6 +643,7 @@ calibration  empty / oracle / 重复的期望，及其依据
   `integrations[].execution` 区分直连 Harbor、经适配器委托 Harbor、原生任务和原生 Policy。实际运行仍由登记配置决定。
   本机没有登记时也能浏览；一个家族一条记录，接入路径、suite、recipe 与验证事实放在详情。`entries[]` 是本地登记及其证据
   （最近校准、真实运行），两者分开呈现，本机证据不推广到整个家族。目录不是运行注册表或成绩库。见 [catalog](catalog.md)。
+  目录按登记快照和内容摘要匹配历史。每种配置统计所有匹配的作业，只汇总最新作业的成绩。兼容性证据仍包含较早的有效 Trial。
 - **资源准备**（`bench/library/preparation-recipes.ts`，`contracts/preparation.ts`）：每个家族有准备配方（官方来源、版本/校验和、许可入口、步骤）。
   `orbit bench prepare <family> --plan` 只读本地元数据，列出缺项与待执行的校验。显式解释器优先于节点 `ORBIT_HARBOR_PYTHON`，执行时仍校验并固定版本。
   `orbit bench prepare <family>` 创建普通 process Run 执行下载与准备，成功且清理完成后由 daemon 校验并写登记；不托管或再分发上游数据，
@@ -747,6 +756,8 @@ hub 自带的队列与数据库只作为产物单向导入，不成为第二个�
 - **证据查询**（`POST /evidence/query`，`orbit evidence query`，SDK `EvaluationResult`）：绑定一个已发布修订，按报告顺序分页返回样本、冻结裁决、`attempt`/`scoring`/`cleanup`、pass/fail 与所选证据（Agent 轨迹、环境轨迹、产物、验证、用量），统计整个选择的计划、命中与排除原因。
   不指定修订时读取 D3 的当前报告，运行、重判或待发布期间拒绝，不退回旧版；指定修订总可读取。按 D3 的一基序号在 `priorAttempts` 与 `history` 中定位采用项，旧报告缺序号时才按 Run 引用匹配；验证方式与归并来源取自该尝试，清理状态取冻结值。
   SDK `client.result(job, report_revision)` 用 `--latest`/`--revision` 读单一修订，其 `trials` 由该修订的查询行组成，`scores`、`evaluation_samples` 与导出看到同一组样本、尝试、裁决与清理状态。
+  SDK 每页交付前核验总数、命中数、续读游标与报告位置。筛选后允许位置跳号，整次迭代正常结束时交付数必须等于命中数。
+  指定修订的只读查询可共享最近一份大小受限的报告。逐次复核修订仍在，实时读取 Run 和文件。可写副本和事务内读取不共享该对象。
   游标绑定 job、修订和选择摘要，改条件或修订即拒绝。列出只读记录；`content` 才内联轨迹，按页限 100 个样本或约 32 MiB。每件证据单独给出状态（可交付、截断、缺失、无法转换、不可读、已替换、越界、不支持、被扣留），与评测有效性分开，不以当前版本补洞。
   Web 历史报告和导出共用 `contracts/metrics.ts` 的尝试与评分定位逻辑。报告中的 Agent 和环境轨迹通过同一查询接口读取，缺失的 Agent 版本不以当前 Run 替代。
   导出 `include` 可加 `scores` 等类型，写成与同一选择查询结果相同的 `samples.jsonl`，仅含分数时不要求 Agent 轨迹。共享 Run 只在其全部样本都在选择内时交付。交付内容复用导出的推理策略、脱敏与密钥扫描（`sessions/export/deliver.ts`）。本地与 worker 的读取统一在 `daemon/evidence-sources.ts`。

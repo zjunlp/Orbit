@@ -20,12 +20,13 @@ import {
   RunCompletion,
   RunSubmissionFailure,
   sampleLabel,
+  submissionFieldIssue,
   trialRunIds,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
 import { formatEvaluation, formatWaitSummary } from "./bench-format.ts";
 import { checkInput, parseInput } from "./options.ts";
-import { parseJson, readBounded } from "./task-file.ts";
+import { parseJson, readInput } from "./task-file.ts";
 
 /** Refuse a version-pinned method on a daemon that would run its default CLI instead. */
 export function requireAgentVersionChecks(health: Health): void {
@@ -54,25 +55,20 @@ export async function readBenchSubmission(
   file: string,
   input: AsyncIterable<Buffer> = process.stdin,
 ) {
-  let bytes: Buffer;
-  if (file !== "-") bytes = readBounded(file, MAX_SUBMISSION_BYTES);
-  else {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of input) {
-      size += chunk.length;
-      if (size > MAX_SUBMISSION_BYTES)
-        throw new Error(`Benchmark submission exceeds ${MAX_SUBMISSION_BYTES} bytes`);
-      chunks.push(chunk);
-    }
-    bytes = Buffer.concat(chunks);
-  }
+  const bytes = await readInput(file, "Benchmark submission", MAX_SUBMISSION_BYTES, input);
   const raw = parseJson("bench submit", bytes);
   const normalized = parseInput(BenchJobSubmission, raw, "bench submit");
-  for (const key of Object.keys(raw as object)) {
-    if (!Object.hasOwn(normalized, key)) throw new Error("bench submit: unknown submission field");
-  }
+  checkSubmissionFields(raw, normalized, "bench submit");
   return normalized;
+}
+
+export function checkSubmissionFields(
+  raw: unknown,
+  normalized: BenchJobSubmissionInput,
+  label: string,
+) {
+  const issue = submissionFieldIssue(raw, normalized);
+  if (issue) throw new Error(`${label}: ${issue}`);
 }
 
 /** Read-only completion barrier; retained attempts and scorings also own resources. */

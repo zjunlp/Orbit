@@ -615,6 +615,78 @@ try {
   assert.equal(unloads, beforeReload + 1);
   assert(await task.isChecked());
   assert.equal(posts, 1);
+
+  // Registration can finish in another tab or in the CLI while the launch form is open.
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") writes.push(request.url());
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  const list = "**/api/v1/benchmarks";
+  await page.route(list, (route) => route.fulfill({ json: { benchmarks: [] } }), { times: 1 });
+  await page.route("**/api/v1/benchmarks/fresh/tasks", (route) =>
+    route.fulfill({
+      json: {
+        registration: registration("fresh"),
+        capabilities: { ...capabilities, methods: ["cli", "empty"] },
+        metrics: [],
+        tasks: [{ id: "new", title: "New task", supported: true, reason: null, tags: {} }],
+      },
+    }),
+  );
+  await page.route(
+    "**/api/v1/benchmarks/fresh/tasks",
+    (route) => route.fulfill({ status: 404, json: { error: "Missing registration" } }),
+    { times: 1 },
+  );
+  const freshCheck = "**/api/v1/bench/compatibility?benchmark=fresh";
+  await page.route(
+    freshCheck,
+    (route) => route.fulfill({ status: 404, json: { error: "Missing compatibility" } }),
+    { times: 1 },
+  );
+  const failedCheck = page.waitForResponse(freshCheck);
+  await page.goto(`${base}/bench/new?benchmark=fresh`);
+  const reload = page.getByRole("button", { name: "Refresh registrations" });
+  await reload.waitFor();
+  await page.route(
+    list,
+    (route) => route.fulfill({ status: 503, json: { error: "Registry offline" } }),
+    { times: 1 },
+  );
+  await reload.press("Enter");
+  const alert = page.getByRole("alert");
+  await alert
+    .filter({ hasText: "Registry offline" })
+    .getByRole("button", { name: "Retry" })
+    .click();
+  assert.equal((await failedCheck).status(), 404);
+  await alert
+    .filter({ hasText: "Missing registration" })
+    .getByRole("button", { name: "Retry" })
+    .press("Enter");
+  await page.getByText("1 selected", { exact: true }).waitFor();
+  const environment = page.getByLabel("Registered environment", { exact: true });
+  assert.equal(await environment.inputValue(), "fresh");
+  assert.equal(await environment.locator("option:checked:disabled").count(), 0);
+  await configuration();
+  await feedback()
+    .getByText(/Cannot submit.*Synthetic MCP/)
+    .waitFor();
+  assert(await continueButton().isDisabled());
+  await setup.fill("kept-method");
+  state = "allowed";
+  await refreshChecks();
+  await feedback()
+    .getByText(/Declared configuration checks allow/)
+    .waitFor();
+  await continueButton().click();
+  await folder.fill("kept-folder");
+  await refreshChecks();
+  assert.equal(await folder.inputValue(), "kept-folder");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await setup.inputValue(), "kept-method");
+  assert.deepEqual(writes, []);
   assert.deepEqual(errors, []);
   console.log(
     "passed: synthetic HTTP fresh blocked despite history, selected auth kinds, unknown/error/legacy handling, method history retry and deduplication, copy recovery, import, superseded checks, special methods, refresh preservation, review blocking, late benchmark response, task pagination and restrictions, multi-setup review, unsaved edits and narrow keyboard layout",

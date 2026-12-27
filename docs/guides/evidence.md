@@ -4,6 +4,10 @@ Query a published report revision for its samples, their scores and the evidence
 Runs recorded. Every page, export and SDK view reads one `(job, revision)`. A retry, rescore or
 newer revision never mixes in, and missing evidence is reported rather than replaced.
 
+In the workbench, **Current results** reflects a cleanup repair after the next refresh.
+A saved report keeps its original cleanup status. Use **Report version** to open the
+new revision once it appears.
+
 ## Select samples
 
 A selection combines `methods`, `tasks`, `trials`, `samples` (report sample keys), `validOnly` and
@@ -85,6 +89,9 @@ orbit evidence query <job> --report 2 --tasks-file tasks.txt --include verificat
 orbit evidence query --input query.json --json      # or --input - for stdin
 ```
 
+For `--tasks-file`, use a regular UTF-8 file with one task ID per line. To stream a query,
+pass the complete JSON query to `--input -`.
+
 When querying by Job ID, add the options shown after `Next page` to your original command.
 If you started with the latest report, the first page includes `--report` to pin that revision.
 Keep the filters and `--report` on later pages. Replace only the `--cursor` value.
@@ -117,6 +124,10 @@ old = client.result("job-id", report_revision=2)
 
 `result.samples()` requests 1,000 rows per page by default. Use `page_size` for smaller batches.
 With `content=True` the daemon caps each page at 100 samples.
+The SDK checks the selection counts, report positions and continuation before yielding each page.
+Gaps between positions are normal for filtered samples. If a page repeats or a response ends early,
+the iterator raises `EvaluationError`. Wait for iteration to finish before treating the selection
+as complete.
 
 `trajectories(..., strict=True)` raises instead of yielding an undeliverable sample. `export`
 writes a [trajectory export](trajectory-export.md) package on the daemon host for that revision.

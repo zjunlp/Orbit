@@ -1,21 +1,23 @@
 // A benchmark job end to end through the daemon: process-backend solve and verify runs, scoring and
-// aggregation. The "python" of the ASI benchmark is a fake runner, so no Docker or model is needed.
+// aggregation. The ASI runner and default Docker inventories are synthetic. No model is needed.
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type OrbitClient, tryConnect } from "../src/client/index.ts";
 import { orbitPaths } from "../src/config/paths.ts";
 import { type StartedDaemon, startDaemon } from "../src/daemon/server.ts";
+import * as docker from "../src/executor/docker.ts";
 import { builtinRegistry } from "../src/harness/registry.ts";
 import { probeNode } from "../src/resources/probe.ts";
 
@@ -91,7 +93,26 @@ process.stdin.on("end", () => {
 });
 `;
 
+// Subsequent submission guards compare the whole retained list, including reportDue.
+async function waitForFinalReport(id: string) {
+  await expect
+    .poll(async () => (await client.benchJobOnly(id)).state, { timeout: 10_000 })
+    .toBe("done");
+  await expect
+    .poll(async () => (await client.benchJobOnly(id)).reportDue, { timeout: 15_000 })
+    .toBeUndefined();
+}
+
 beforeAll(async () => {
+  // These process fixtures never create containers, networks, volumes or images.
+  if (process.env.ORBIT_E2E !== "1") {
+    vi.spyOn(docker, "containersWithLabel").mockResolvedValue([]);
+    vi.spyOn(docker, "networksWithLabel").mockResolvedValue([]);
+    vi.spyOn(docker, "volumesWithLabel").mockResolvedValue([]);
+    vi.spyOn(docker, "snapshotImages").mockImplementation(
+      async (ids) => new Map(ids.map((id) => [id, []])),
+    );
+  }
   for (const [task, status] of [
     ["math.a", "final"],
     ["math.b", "final"],
@@ -139,6 +160,7 @@ afterAll(async () => {
     await new Promise((r) => setTimeout(r, 100));
   }
   await daemon?.stop();
+  vi.restoreAllMocks();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -356,9 +378,7 @@ describe("bench jobs", () => {
     expect(job.benchmarkSnapshot).toEqual(updated);
     expect(job.resources).toBeNull();
     expect(job.spec).not.toHaveProperty("expectedBenchmarkDigest");
-    await expect
-      .poll(async () => (await client.benchJob(job.id)).job.state, { timeout: 10_000 })
-      .toBe("done");
+    await waitForFinalReport(job.id);
     await client.benchmarkRemove(input.name);
   }, 30_000);
 
@@ -408,9 +428,7 @@ describe("bench jobs", () => {
     // The fixture adapter edits the file during seed validation, after the digest check.
     expect((await client.benchInfo(name)).resourceOverrides).toEqual({ t1: { timeoutMin: 5 } });
     expect(job.resources).toEqual({ t1: { timeoutMin: 1 } });
-    await expect
-      .poll(async () => (await client.benchJob(job.id)).job.state, { timeout: 10_000 })
-      .toBe("done");
+    await waitForFinalReport(job.id);
     await client.benchmarkRemove(name);
   }, 30_000);
 
@@ -532,10 +550,8 @@ describe("bench jobs", () => {
     await expect(client.benchScheduleTrace({ jobIds: [job.id, "missing"] })).rejects.toMatchObject({
       status: 404,
     });
-    // Staging copies are removed when trials finish.
-    expect(
-      existsSync(join(paths.bench, job.id)) ? readdirSync(join(paths.bench, job.id)) : [],
-    ).toEqual([]);
+    // The final trial also releases the empty directory reserved at submission.
+    expect(existsSync(join(paths.bench, job.id))).toBe(false);
 
     const c = await client.benchCompare([job.id]);
     expect(c.metrics.map((m) => m.name)).toEqual(["score", "fullMarks"]);
@@ -784,10 +800,37 @@ describe("bench jobs", () => {
     const before = first.trials[0];
     if (!before?.solveRunId || !before.verifyRunId) throw new Error("trial without runs");
     expect(before.outcome?.score).toBe(7);
+    const staging = join(paths.bench, job.id);
+    expect(existsSync(staging)).toBe(false);
 
+    const rescoreUrl = `${client.info.url}/api/v1/bench/jobs/${job.id}/rescore`;
+    for (const [query, body, reason] of [
+      ["?trials=nope", undefined, /JSON body/],
+      ["", '{"trials":[', /invalid JSON/],
+      ["", JSON.stringify({ trial: [before.id] }), /Unrecognized key/],
+      ["", JSON.stringify({ methods: ["oracle"], task: ["nope"] }), /Unrecognized key/],
+    ] as const) {
+      const response = await fetch(rescoreUrl + query, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${client.info.token}`,
+          "content-type": "application/json",
+        },
+        body,
+      });
+      const error = await response.json();
+      expect(response.status).toBe(400);
+      expect(error).toMatchObject({ error: expect.stringMatching(reason) });
+    }
+    expect((await client.benchJob(job.id)).trials).toEqual(first.trials);
     await expect(client.benchRescore(job.id, { tasks: ["nope"] })).rejects.toThrow(
       /not in job .*: task nope/,
     );
+    expect(existsSync(staging)).toBe(false);
+    symlinkSync(home, staging);
+    await expect(client.benchRescore(job.id, {})).rejects.toThrow(/directory without symlinks/);
+    expect((await client.benchJob(job.id)).trials).toEqual(first.trials);
+    renameSync(staging, join(home, "redirected-staging"));
     // A changed grader, as seen through the solve output it reads.
     writeFileSync(join(paths.runs, before.solveRunId, "orbit", "output", "answer"), "5\n");
     const r = await client.benchRescore(job.id, { methods: ["oracle"] });
@@ -804,6 +847,7 @@ describe("bench jobs", () => {
       { verifyRunId: before.verifyRunId, outcome: before.outcome, endedAt: before.endedAt },
     ]);
     expect(d.summary[0]?.metrics.answer?.mean).toBe(5);
+    expect(existsSync(staging)).toBe(false);
 
     // The earlier verify run still belongs to the job and goes with it.
     await expect(client.deleteRuns([before.verifyRunId])).rejects.toThrow(/delete the job instead/);

@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
 import { extname } from "node:path";
-import { text as readText } from "node:stream/consumers";
 import type { Command } from "commander";
 import { BenchSubmissionProtocolError, type OrbitClient } from "../client/index.ts";
 import {
@@ -20,11 +18,13 @@ import { contentDigest } from "../lib/content-digest.ts";
 import type { Print } from "./auth.ts";
 import { benchJobPages } from "./bench-jobs.ts";
 import {
+  checkSubmissionFields,
   requireAgentVersionChecks,
   requireIdentityChecks,
   requireStructureChecks,
 } from "./bench-submission.ts";
-import { collect, outputFile, resolveCliPath } from "./options.ts";
+import { collect, outputFile, parseInput, prepareOutputFile } from "./options.ts";
+import { decodeText, readInput } from "./task-file.ts";
 
 const HEADER =
   "# Orbit experiment config: what these evaluations ran with and how to rerun them.\n# Rerun on a node with the same registrations: orbit bench rerun <file> [--check]\n";
@@ -54,11 +54,12 @@ export function formatExperiment(config: ExperimentConfig): string {
 
 export async function readExperiment(file: string): Promise<ExperimentConfig> {
   const { parse } = await import("yaml");
-  const text =
-    file === "-"
-      ? await readText(process.stdin)
-      : readFileSync(resolveCliPath(file, "input"), "utf8");
-  return ExperimentConfig.parse(parse(text));
+  const text = decodeText("bench rerun", await readInput(file, "Experiment config"));
+  const raw = parse(text, { prettyErrors: false });
+  const config = parseInput(ExperimentConfig, raw, "bench rerun");
+  for (const [i, job] of config.jobs.entries())
+    checkSubmissionFields(raw.jobs[i].rerun, job.rerun, `bench rerun job ${i + 1}`);
+  return config;
 }
 
 /** Strict replay requires every evaluated method to have an exact identity. */
@@ -208,6 +209,8 @@ export function registerExperiment(
         const folder = o.folder ? Folder.parse(o.folder.replace(/\/+$/, "")) : undefined;
         if (!ids.length && folder === undefined)
           throw new Error("name jobs (orbit bench jobs) or --folder");
+        using scope = new DisposableStack();
+        const save = prepareOutputFile(scope, o.output, "replace");
         const c = await client();
         if (folder !== undefined) {
           for await (const page of benchJobPages(c, { limit: 1000 }))
@@ -220,11 +223,11 @@ export function registerExperiment(
             : format === "text"
               ? `${formatExperiment(config)}\n`
               : HEADER + (await import("yaml")).stringify(config, { lineWidth: 0 });
-        if (o.output === undefined) {
+        if (!save || o.output === undefined) {
           process.stdout.write(text);
           return;
         }
-        writeFileSync(o.output, text, { mode: 0o644 });
+        await save(text);
         const warnings = config.jobs.reduce((sum, job) => sum + job.warnings.length, 0);
         console.error(`Wrote ${o.output} · jobs ${config.jobs.length} · warnings ${warnings}`);
         if (format !== "text") {

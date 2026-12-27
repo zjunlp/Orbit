@@ -34,8 +34,40 @@ it("separates rescores from cancellation and advances the report generation on c
   trial.state = "done";
   trial.priorAttempts = [{ outcome, verifyRunId, solveRunId: null, history: [] }];
   expect(evaluationProgress(detail)).toMatchObject({ active: 0, generation: 4, stopping: false });
+  // Consolidating a new solve archives its predecessor's verification retries.
+  trial.priorAttempts.push({
+    outcome,
+    verifyRunId,
+    solveRunId: trial.solveRunId,
+    history: trial.history,
+  });
+  trial.history = [];
+  trial.solveRunId = "new-solve";
+  expect(evaluationProgress(detail).generation).toBe(5);
   detail.job.reportDue = { reason: "rescore" };
   expect(evaluationProgress(detail)).toMatchObject({ active: 0, generation: -1, busy: true });
+});
+
+it("detects cleanup repairs without a new attempt or an observed publication delay", () => {
+  const detail = conversationJob();
+  const first = detail.trials[0]?.outcome;
+  const second = detail.trials[1]?.outcome;
+  if (!first || !second) throw new Error("Missing scored trials");
+  const generation = () => evaluationProgress(detail).generation;
+  const clean = generation();
+  first.cleanup = "pending";
+  const pending = generation();
+  expect(pending).not.toBe(clean);
+  first.cleanup = "failed";
+  const failed = generation();
+  expect(failed).not.toBe(pending);
+  expect(failed).not.toBe(clean);
+  expect(evaluationProgress(structuredClone(detail)).generation).toBe(failed);
+  first.cleanup = "done";
+  second.cleanup = "failed";
+  expect(generation()).not.toBe(failed);
+  second.cleanup = "done";
+  expect(generation()).toBe(clean);
 });
 
 it("slows settled evaluation reads, including fixed report evidence, and detects rechecks", () => {

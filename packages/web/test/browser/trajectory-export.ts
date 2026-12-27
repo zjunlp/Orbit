@@ -37,6 +37,8 @@ const runs = [
   ...selectedRuns,
   { ...conversationRun("pending-cleanup"), cleanup: "pending" },
   conversationRun("unselected"),
+  conversationRun("solve-many-turns"),
+  conversationRun("verify-many-turns"),
 ];
 const release = Promise.withResolvers<void>();
 const requests: TrajectoryExportRequest[] = [];
@@ -164,9 +166,9 @@ await page.route("**/api/v1/**", async (route) => {
       return route.fulfill({ json: { series: [], summary: {}, invalidLines: 0 } });
     if (path.endsWith("/trajectory"))
       return route.fulfill({ contentType: "application/json", body: "null" });
-    if (/^\/runs\/(solve|verify)-many-turns$/.test(path))
-      return route.fulfill({ json: conversationRun(path.slice("/runs/".length)) });
-    if (path === `/runs/${run.id}`) return route.fulfill({ json: run });
+    // A complete list omitting a Run would supersede its detail read as a deletion.
+    const detail = runs.find((item) => path === `/runs/${item.id}`);
+    if (detail) return route.fulfill({ json: detail });
   }
   errors.push(`${req.method()} ${path}`);
   return route.fulfill({ status: 404, json: { error: "Unexpected fixture route" } });

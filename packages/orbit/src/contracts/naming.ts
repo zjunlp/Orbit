@@ -1,6 +1,25 @@
-// Shared display names and ordering for the CLI and Web. No runtime imports, so the Web bundle can
+// Shared names and ordering for daemon, CLI and Web. No runtime imports, so the Web bundle can
 // use this module directly (`@zjunlp/orbit/naming`).
 import type { FolderStat } from "./folders.ts";
+
+/**
+ * Method kinds that are not Agent CLIs. They cannot be registered as Agent names (`policy` is
+ * reserved for independently registered model services).
+ */
+export const RESERVED_METHOD_AGENTS = ["external", "oracle", "empty", "policy"] as const;
+
+export function isAgentMethod(m: { agent: string; policySnapshot?: { kind?: string } }): boolean {
+  return (
+    isCliMethod(m) ||
+    m.agent === "external" ||
+    (m.agent === "policy" && m.policySnapshot?.kind !== "calibration")
+  );
+}
+
+/** Any method whose agent is not a reserved kind runs an Agent CLI from the registry. */
+export function isCliMethod(m: { agent: string }): boolean {
+  return !(RESERVED_METHOD_AGENTS as readonly string[]).includes(m.agent);
+}
 
 const COMMAND_NAME_MAX_LENGTH = 60;
 export const RUN_NAME_MAX_LENGTH = 512;

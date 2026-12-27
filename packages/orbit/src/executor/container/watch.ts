@@ -128,7 +128,7 @@ async function watchContainer(
       );
   }
   ctx.disarmTimeout(id);
-  const preCollected = join(phaseStateDir(ctx, id), "solve-collected");
+  const preCollected = spec.after ? join(phaseStateDir(ctx, id), "solve-collected") : undefined;
   const setupTimeout = readRegular(join(dirs.root, AGENT_SETUP_TIMEOUT), 4096);
   const setupTimedOut = Boolean(setupTimeout);
   if (setupTimeout) ctl.fail ??= setupTimeout;
@@ -188,7 +188,7 @@ async function watchContainer(
         await attempt(() => runHooks(ctx, id, containerId, "main"));
         if (!spec.after) await docker.stopContainer(containerId);
         await attempt(() => runHooks(ctx, id, containerId, "services"));
-        if (spec.after) {
+        if (preCollected) {
           if (!existsSync(preCollected)) {
             await attempt(() => collect(ctx, ctx.mustGet(id), containerId));
             writeFileSync(preCollected, "done");
@@ -237,7 +237,8 @@ async function watchContainer(
       ),
       resumeMs: 600_000,
       run: async () => {
-        if (!existsSync(preCollected)) await collect(ctx, ctx.mustGet(id), containerId);
+        if (!preCollected || !existsSync(preCollected))
+          await collect(ctx, ctx.mustGet(id), containerId);
         await collectAfter(ctx, id, containerId);
       },
     },

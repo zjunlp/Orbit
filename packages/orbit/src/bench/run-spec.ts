@@ -10,8 +10,8 @@ import {
   CandidateRequest,
   isCliMethod,
   type Method,
-  RunSpec,
   type RunSpecInput,
+  RunSubmissionSpec,
 } from "../contracts/index.ts";
 import { agentCommand } from "../harness/index.ts";
 import { agentToolsBundle } from "../harness/mcp.ts";
@@ -186,7 +186,7 @@ export function toRunSpec(
   spec.env = withoutPassed(spec.env, spec.passEnv);
   if (spec.after)
     spec.after = { ...spec.after, env: withoutPassed(spec.after.env, spec.after.passEnv) };
-  const r = RunSpec.safeParse(spec);
+  const r = RunSubmissionSpec.safeParse(spec);
   if (!r.success) throw new AdapterError(`invalid ${phase} run: ${describeIssues(r.error)}`);
   return spec;
 }

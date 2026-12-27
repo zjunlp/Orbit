@@ -86,6 +86,7 @@ let fail = true,
   holdScore = false,
   omitAlpha = false,
   empty = false;
+let initialTag = 'W/"initial-methods"';
 const held = Promise.withResolvers<void>(),
   release = Promise.withResolvers<void>();
 const server = await createServer({
@@ -123,10 +124,13 @@ await page.route("**/api/v1/**", async (route) => {
     }
     if (fail)
       return route.fulfill({ status: 503, json: { error: "Explicit configuration read failure" } });
+    const headers = initialTag ? { ETag: initialTag } : undefined;
+    if (initialTag && route.request().headers()["if-none-match"] === initialTag)
+      return route.fulfill({ status: 304, headers });
     const body = data(metric);
     if (empty) body.methods = [];
     else if (omitAlpha) body.methods = body.methods.filter((line) => line.name !== "alpha");
-    return route.fulfill({ json: body });
+    return route.fulfill({ json: body, headers });
   }
   unexpected.push(path);
   return route.fulfill({ status: 404, json: { error: "Unexpected fixture request" } });
@@ -146,6 +150,20 @@ try {
   await page.getByRole("button", { name: "Retry configurations", exact: true }).click();
   await page.getByRole("img", { name: "Score by evaluation", exact: true }).waitFor();
   const status = page.getByRole("region", { name: "configurations read status", exact: true });
+  const first = await status.locator("time").getAttribute("datetime");
+  const unchanged = page.waitForResponse("**/api/v1/methods");
+  await status.getByRole("button", { name: "Refresh configurations" }).click();
+  assert.equal((await unchanged).status(), 304);
+  initialTag = "";
+  await page.waitForFunction(
+    (time) =>
+      document
+        .querySelector('[aria-label="configurations read status"] time')
+        ?.getAttribute("datetime") !== time,
+    first,
+  );
+  assert(await page.getByRole("img", { name: "Score by evaluation" }).isVisible());
+  checks.push("An unchanged method read renews the receipt and retains the selected chart");
   const receipt = await status.locator("time").getAttribute("datetime");
   fail = true;
   await page.getByRole("button", { name: "Refresh configurations", exact: true }).click();

@@ -18,6 +18,7 @@ import {
   checkDataRoot,
   checkNewHistory,
   dataDirectoryIssue,
+  dataStartupError,
   ensureDataDirectory,
   type OrbitPaths,
   physicalPath,
@@ -107,7 +108,7 @@ export async function startDaemon(
   selected: OrbitPaths,
   opts: DaemonOptions = {},
 ): Promise<StartedDaemon> {
-  checkDataRoot(selected);
+  checkDataRoot(selected, "start");
   const paths = bindStateHome(selected, opts.expectedHome);
   const blocked = stateWriteIssue(paths);
   if (blocked) throw new DaemonStartupError(blocked);
@@ -184,10 +185,7 @@ export async function startDaemon(
       ensureDataDirectory(paths);
       if (realpathSync(paths.data) !== data) throw new Error("Data directory changed");
     } catch (cause) {
-      throw new DaemonStartupError(
-        `Cannot prepare the data directory at ${paths.data}. Check directory permissions and the data disk mount before retrying.`,
-        { cause },
-      );
+      throw dataStartupError(paths, cause);
     }
     const opened = original ?? bindDataDirectory(paths);
     tightenPrivateState(opened);

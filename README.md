@@ -82,7 +82,8 @@ Pick a benchmark name you haven't registered and a
 The CLI starts the local daemon automatically.
 
 ```bash
-orbit bench init demo "$HOME/orbit-demo" &&
+demo_home=$(cd "$HOME" && pwd -P) &&
+orbit bench init demo "$demo_home/orbit-demo" &&
 orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only &&
 orbit bench coverage demo &&
 orbit bench calibrate demo --sample 1

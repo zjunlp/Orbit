@@ -175,8 +175,11 @@ stdin 是一个 JSON 请求，stdout 必须是一个 JSON 回复；出错时写 
 `initialStates: {countsBySeed}` 声明。分区键使用无前导零的非负十进制安全整数。
 `tags.initialStateCounts` 已废弃写入。提交仍识别旧适配器的有效 `tags.initialStateCount` 和 `tags.initialStateCounts`。
 
-Run 描述就是 `orbit run` 的 RunSpec 字段（`image` 或 `dockerfile`、`resources`、`mounts`、`env`、`network`、`workdir`、
-`collect`、`timeoutMin`、`backend: "process"`、`cwd`……），另有两条规则：
+Run 描述使用 `orbit run` 的 RunSpec 字段（`image` 或 `dockerfile`、`resources`、`mounts`、`env`、`network`、`workdir`、
+`collect`、`timeoutMin`、`backend: "process"`、`cwd` 等）。
+返回 Run 时，`resources` 内的字段名区分大小写，未知字段会使适配器返回值校验失败。
+例如 `{"resources":{"cpus":2,"memGB":6,"gpus":0},"timeoutMin":30}` 将超时放在 Run 顶层。
+若从 `trial.resources` 读取了任务资源覆盖值，请先分离 `timeoutMin`。
 
 - **Agent 交给 Orbit**：`trial.method.agent` 是 `codex` / `claude-code` 时，solve 给 `"agentTask": {"instruction": "..."}`
   而不是 `command`。Orbit 生成对应 CLI 命令并注入 auth、配置 bundle 和网络；适配器不要拼 `codex exec` 之类的参数。

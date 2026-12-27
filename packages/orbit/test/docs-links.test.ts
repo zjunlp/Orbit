@@ -183,7 +183,7 @@ it("connects homepage controls and keeps the first run in sync with the guide an
   expect(examples.get("check-install")).toBe("orbit --version &amp;&amp; orbit config");
   expect(examples.get("doctor")).toBe("orbit doctor");
   expect(examples.get("check-image")).toContain("docker image ls --quiet python:3.12-slim");
-  expect(examples.get("tutorial")).toMatch(/^orbit bench init /);
+  expect(examples.get("tutorial")).toContain('orbit bench init demo "$demo_home/orbit-demo"');
   for (const id of [...shared, "calibrate", "read-cli", "read-python"]) {
     const language = id === "read-python" ? "python" : "bash";
     expect(examples.get(id), id).toBeTruthy();

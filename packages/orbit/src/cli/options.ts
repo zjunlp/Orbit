@@ -1,6 +1,9 @@
+import { accessSync, constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
+import { stageFile } from "../lib/safe-fs.ts";
 
 type InputLabels = Readonly<Record<string, string>>;
 
@@ -93,8 +96,66 @@ export function optionPath(option: string, value: string): string {
 }
 
 export function outputFile(value: string): string {
-  if (!value) throw new Error("--output requires a file path");
+  if (!value || value.endsWith("/")) throw new Error("--output requires a file path");
   return resolveCliPath(value, "input");
+}
+
+/** A terminal interrupt skips finally. Clean up first and keep the original signal status. */
+function cleanUpOnExit(scope: DisposableStack) {
+  const opened = Promise.withResolvers<void>();
+  const dispose = () => scope.dispose();
+  process.once("exit", dispose);
+  scope.defer(() => process.off("exit", dispose));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    if (process.listenerCount(signal)) continue;
+    const stop = async () => {
+      // open() can create the file before the caller has its descriptor to track.
+      await opened.promise;
+      try {
+        dispose();
+      } finally {
+        process.kill(process.pid, signal);
+      }
+    };
+    process.on(signal, stop);
+    scope.defer(() => process.off(signal, stop));
+  }
+  return opened.resolve;
+}
+
+/** Check the destination before connecting. Only expose completed, closed output files. */
+export function prepareOutputFile(
+  scope: DisposableStack,
+  file: string | undefined,
+  mode: "new" | "replace",
+) {
+  if (file === undefined) return;
+  accessSync(dirname(file), constants.W_OK | constants.X_OK);
+  const stage = stageFile(scope, file);
+  const current = stage.original;
+  if (current) {
+    if (mode === "new") throw new Error(`${file} already exists. Choose a new --output file.`);
+    if (!current.isFile() || current.nlink !== 1n)
+      throw new Error(`${file}: choose a regular file without links for --output`);
+    accessSync(file, constants.W_OK);
+  }
+  return async (data: string | AsyncIterable<Uint8Array>) => {
+    const opened = cleanUpOnExit(scope);
+    try {
+      await using handle = await open(stage.tmp, "wx", 0o600);
+      using _writing = stage.track(handle.fd);
+      opened();
+      await handle.writeFile(data);
+      if (mode === "replace") {
+        const permissions = current ? Number(current.mode & 0o777n) : 0o644 & ~process.umask();
+        await handle.chmod(permissions);
+      }
+      await handle.sync();
+    } finally {
+      opened(); // Release a pending interrupt even if opening the file failed.
+    }
+    stage.publish(current ? "replace" : "create");
+  };
 }
 
 export function numericOption(kind: "number" | "integer" | "float" = "number", flag?: string) {

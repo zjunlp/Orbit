@@ -5,6 +5,9 @@ import type { NodeResources, Run, RunState } from "./api.ts";
 
 export { shellQuote };
 
+export const amount = (count: number, singular: string, plural = `${singular}s`) =>
+  `${count} ${count === 1 ? singular : plural}`;
+
 export const STATE_LABEL: Record<RunState, string> = {
   queued: "Queued",
   starting: "Starting",

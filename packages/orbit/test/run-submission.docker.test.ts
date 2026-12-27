@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ServerType, serve } from "@hono/node-server";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFailed } from "vitest";
 import { OrbitClient } from "../src/client/index.ts";
 import { orbitPaths, updateConfig } from "../src/config/paths.ts";
 import { isTerminal, Run, type RunSubmissionInput } from "../src/contracts/index.ts";
@@ -42,6 +42,14 @@ async function until(id: string, test: (run: Run) => boolean): Promise<Run> {
     await delay();
   }
 }
+
+async function finishRun(run: Run) {
+  if (!isTerminal(run.state)) await client.cancel(run.id);
+  const done = await until(run.id, (value) => isTerminal(value.state) && value.cleanup === "done");
+  if (done.lease && done.lease.state !== "released")
+    throw new Error(`Lease not released: ${done.id}`);
+}
+
 const restart = async () => {
   daemon = await startDaemon(orbitPaths({ ORBIT_HOME: home }), {
     port: 0,
@@ -72,16 +80,9 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable run creation", (
       });
     let safe = true;
     try {
-      if (client)
-        for (const run of await client.list({ limit: 100 })) {
-          if (!isTerminal(run.state)) await client.cancel(run.id);
-          const done = await until(
-            run.id,
-            (value) => isTerminal(value.state) && value.cleanup === "done",
-          );
-          if (done.lease && done.lease.state !== "released")
-            throw new Error(`Lease not released: ${done.id}`);
-        }
+      if (client) {
+        for (const run of await client.list({ limit: 100 })) await finishRun(run);
+      }
     } catch (error) {
       safe = false;
       throw error;
@@ -196,6 +197,7 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable run creation", (
     // Inject a write fault in this disposable database without filling the host filesystem.
     const fixture = new DatabaseSync(orbitPaths({ ORBIT_HOME: home }).db);
     let id: string;
+    let containerId: string;
     try {
       fixture.exec(`CREATE TRIGGER reject_start BEFORE UPDATE ON runs
         WHEN NEW.state IN ('running','failed')
@@ -207,22 +209,26 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real recoverable run creation", (
         timeoutMin: 2,
         command: ["sh", "-c", 'echo once >> "$ORBIT_OUTPUT/created"; exec sleep 90'],
       }));
+      // A failed assertion must not leave this sleeper holding the next test's only Docker slot.
+      onTestFailed(async () => finishRun(await client.get(id)), 40_000);
       await expect
         .poll(async () => (await client.logs(id, 0)).text, { timeout: 30_000 })
         .toContain("startup write blocked");
+      const live = await docker.inspectContainer(containerName(id));
+      if (!live) throw new Error("missing live container");
+      expect(live.running).toBe(true);
+      containerId = live.id;
       expect(await client.get(id)).toMatchObject({
         state: "starting",
         lease: { state: "active" },
-        containerId: null,
+        containerId,
       });
     } finally {
       fixture.exec("DROP TRIGGER IF EXISTS reject_start");
       fixture.close();
     }
-    const live = await docker.inspectContainer(containerName(id));
-    expect(live?.running).toBe(true);
     const recovered = await until(id, (run) => run.state === "running");
-    expect(recovered.containerId).toBe(live?.id);
+    expect(recovered.containerId).toBe(containerId);
     await client.cancel(id);
     const ended = await until(id, (run) => isTerminal(run.state) && run.cleanup === "done");
     expect(ended).toMatchObject({ state: "cancelled", lease: { state: "released" } });
@@ -274,6 +280,7 @@ echo '{"step":0,"placed":1}' >> "$ORBIT_METRICS"`,
     renameSync(original, dirs.log);
     const done = await until(held.id, (r) => isTerminal(r.state) && r.cleanup === "done");
     expect(readFileSync(replacement, "utf8")).toBe("unrelated");
+    expect(existsSync(join(dirs.root, "phase-state"))).toBe(false);
     expect(done).toMatchObject({
       state: "succeeded",
       lease: { state: "released", node: target.node },

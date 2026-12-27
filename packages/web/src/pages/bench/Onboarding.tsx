@@ -258,7 +258,16 @@ export function OnboardingView() {
               type="button"
               className="btn primary"
               onClick={() => {
-                setDefinition(JSON.stringify(result.definition, null, 2));
+                const generated = JSON.stringify(result.definition, null, 2);
+                if (
+                  definition.trim() &&
+                  definition !== generated &&
+                  !window.confirm(
+                    "Replace your unsaved definition with this tutorial? Cancel to keep your draft under Import definition.",
+                  )
+                )
+                  return;
+                setDefinition(generated);
                 setMode("import");
               }}
             >

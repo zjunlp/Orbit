@@ -1,9 +1,9 @@
 import type { DoctorCheck, DoctorReport, StorageStatus } from "@zjunlp/orbit/contracts";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { IconBell, IconFolder, IconKey, IconLoader, IconRefresh } from "../components/icons.tsx";
 import { PageHeader } from "../components/PageHeader.tsx";
 import { ReadStatus } from "../components/ReadStatus.tsx";
-import { CopyButton, Link, toast } from "../components/ui.tsx";
+import { ActionDialog, CopyButton, Link, toast } from "../components/ui.tsx";
 import { type AuthProfile, api, type NotifyTarget } from "../lib/api.ts";
 import { browserNotify } from "../lib/browser-notify.ts";
 import { ago, dateTime, diskReading, harnessLabel, runPath } from "../lib/format.ts";
@@ -206,10 +206,60 @@ function Storage({ doctor }: { doctor: ChecksState }) {
             <code>ORBIT_DATA</code> environment variable overrides the saved directory. Changing the
             setting leaves existing files in place.
           </p>
-          <CopyButton text={configCommand} label={`Copy ${configCommand}`} />
+          <StorageCopy text={configCommand} title={`Copy ${configCommand}`} showLabel />
         </details>
       </div>
     </section>
+  );
+}
+
+function StorageCopy({
+  text,
+  title,
+  showLabel,
+}: {
+  text: string;
+  title: string;
+  showLabel?: boolean;
+}) {
+  const id = useId();
+  const [manual, setManual] = useState<string>();
+  const close = () => setManual(undefined);
+  return (
+    <>
+      <CopyButton
+        text={text}
+        title={title}
+        label={showLabel ? title : undefined}
+        onFailure={() => setManual(text)}
+      />
+      {manual !== undefined && (
+        <ActionDialog titleId={id} onClose={close}>
+          <div className="dialog-h" id={id}>
+            {title}
+          </div>
+          <div className="dialog-b">
+            <label htmlFor={`${id}-text`}>
+              Clipboard unavailable. Copy the selected text manually.
+            </label>
+            <textarea
+              id={`${id}-text`}
+              className="input mono"
+              readOnly
+              spellCheck={false}
+              rows={5}
+              value={manual}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+          </div>
+          <div className="dialog-f">
+            <button type="button" className="btn primary" onClick={close}>
+              Close
+            </button>
+          </div>
+        </ActionDialog>
+      )}
+    </>
   );
 }
 
@@ -217,7 +267,7 @@ function Directory({ path, title }: { path: string; title: string }) {
   return (
     <div className="row settings-directory">
       <code className="mono">{path}</code>
-      <CopyButton text={path} title={title} />
+      <StorageCopy text={path} title={title} />
     </div>
   );
 }
@@ -275,7 +325,12 @@ function StorageDisks({ report, stale }: { report: StorageStatus; stale: boolean
     <>
       <section aria-label="Data disk">
         <div className="row settings-section-heading">
-          <strong>Data disk</strong>
+          <span className="row">
+            <strong>Data disk</strong>
+            {(!dataCheck.ok || dataCheck.warn) && (
+              <StorageCopy text={dataCheck.detail} title="Copy data disk check" />
+            )}
+          </span>
           {!stale && <CheckStatus check={dataCheck} />}
         </div>
         <DataDirectory path={data} disk={disk} stale={stale} available={dataCheck.ok} />
@@ -310,7 +365,7 @@ function StorageDisks({ report, stale }: { report: StorageStatus; stale: boolean
         <div className="row settings-section-heading">
           <span className="row">
             <strong>State disk</strong>
-            <CopyButton text={stateCheck.detail} title="Copy state disk check" />
+            <StorageCopy text={stateCheck.detail} title="Copy state disk check" />
           </span>
           {!stale && <CheckStatus check={stateCheck} />}
         </div>
@@ -364,6 +419,7 @@ function LegacyDisks({ doctor }: { doctor: ChecksState }) {
               </button>
             </div>
             <p className="system-check-detail">{dataCheck.detail}</p>
+            <StorageCopy text={dataCheck.detail} title="Copy data disk check" />
           </div>
         )}
         {disk && (
@@ -380,7 +436,7 @@ function LegacyDisks({ doctor }: { doctor: ChecksState }) {
           <span className="row">
             <strong>State disk</strong>
             {home && !doctor.error && <CheckStatus check={home} />}
-            {home && <CopyButton text={home.detail} title="Copy state disk check" />}
+            {home && <StorageCopy text={home.detail} title="Copy state disk check" />}
           </span>
           <ReadStatus state={doctor} label="state disk" compact />
         </div>

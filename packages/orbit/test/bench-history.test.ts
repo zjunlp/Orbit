@@ -1,5 +1,14 @@
 // Real SQLite and HTTP routing with synthetic retained jobs; execution is never started.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -148,6 +157,76 @@ it("searches all retained jobs before limiting, with Unicode case and literal pu
   expect((await f.get("search=absent")).jobs).toEqual([]);
 });
 
+it("uses the same literal search on a read-only snapshot without retaining a writer's results", () => {
+  const f = setup();
+  const a = f.put("a", "done", "旧版 ÉVALUATION 50%_", "reference-v1");
+  f.put("b", "done", "旧版 ÉVALUATION 50%_", "reference-v2");
+  const reader = new Store(orbitPaths({ ORBIT_HOME: f.home }).db, { readOnly: true });
+  cleanups.push(() => reader.close());
+  const filter = { search: "évaluation 50%_", state: "done" as const };
+  const rows = () => reader.listJobKeys(10, filter);
+  reader.db.exec("BEGIN");
+  const initial = rows();
+  expect(initial).toEqual(f.store.listJobKeys(10, filter));
+  expect(reader.listJobKeys(1, { ...filter, before: initial[0] })).toEqual([
+    { id: "a", createdAt: at },
+  ]);
+  expect(reader.listJobs(10, { search: "REFERENCE-V2" }).map((job) => job.id)).toEqual(["b"]);
+  f.put("b", "done", "changed");
+  expect(rows()).toEqual(initial);
+  reader.db.exec("ROLLBACK");
+  expect(rows()).toEqual([{ id: "a", createdAt: at }]);
+  expect(() => reader.putJob(a)).toThrow(/readonly/i);
+});
+
+it("keeps literal search stable when a job name contains an unpaired surrogate", () => {
+  const f = setup();
+  f.put("split", "done", "left\ud800middle\udc00right");
+  f.put("plain", "done", "Été 🚀\0%_");
+  const reader = new Store(orbitPaths({ ORBIT_HOME: f.home }).db, { readOnly: true });
+  cleanups.push(() => reader.close());
+  const terms = ["left\ufffdmiddle", "middle\ufffdright", "middle", "été 🚀\0%_"];
+  const matches = (store: Store) =>
+    terms.map((search) => store.listJobKeys(10, { search }).map((row) => row.id));
+  const expected = matches(reader);
+  expect(expected.slice(2)).toEqual([["split"], ["plain"]]);
+  expect(matches(f.store)).toEqual(expected);
+  f.bench.jobSummaries(2);
+  expect(matches(f.store)).toEqual(expected);
+});
+
+it("keeps cached and uncached history search identical across edits and rollbacks", () => {
+  const f = setup();
+  const plain = f.put("plain");
+  f.store.putJob({ ...plain, spec: { ...plain.spec, name: undefined } });
+  const base = f.put("scored", "done", "Été 50%_", "one");
+  const job = BenchJob.parse({
+    ...base,
+    spec: { ...base.spec, methods: [...base.spec.methods, { name: "two", agent: "oracle" }] },
+  });
+  f.store.putJob(job);
+  const ids = (search: string) => f.store.listJobKeys(10, { search }).map((row) => row.id);
+  const terms = ["plain PLAIN", "été 50%_ scored", "FIXTURE one TWO", "fixture one missing"];
+  const expected = [["plain"], ["scored"], ["scored"], []];
+  expect(terms.map(ids)).toEqual(expected);
+  f.bench.jobSummaries(2);
+  expect(terms.map(ids)).toEqual(expected);
+  expect(() =>
+    f.store.tx(() => {
+      f.put("scored", "running", "temporary");
+      expect(ids("temporary")).toEqual(["scored"]);
+      expect(ids("one two")).toEqual([]);
+      f.bench.jobSummaries(2);
+      throw new Error("rollback");
+    }),
+  ).toThrow("rollback");
+  expect(terms.map(ids)).toEqual(expected);
+  f.bench.jobSummaries(2);
+  f.put("scored", "running", "renamed");
+  expect(ids("one two")).toEqual([]);
+  expect(ids("RENAMED")).toEqual(["scored"]);
+});
+
 it("filters verification progress using the same current outcomes as method summaries", async () => {
   const f = setup();
   const running = f.put("running", "running"),
@@ -256,6 +335,55 @@ it("returns only list fields and the same scores and cursors for large plans", a
     `view=summary&${filter}&before=${encodeURIComponent(JSON.stringify(full.next))}`,
   );
   expect(BenchJobSummaryList.parse(await next.json()).jobs.map((j) => j.id)).toEqual(["a"]);
+});
+
+it("revalidates stored history only for the same view, metric and page", async () => {
+  const f = setup();
+  const job = f.put("a", "done", "alpha");
+  f.trial(job, true);
+  const methods = vi.spyOn(f.store, "methodJobs");
+  const summaries = vi.spyOn(f.store, "summarizedJobs");
+  const read = (path: string, tag = "") =>
+    f.app.request(`/api/v1/${path}`, {
+      headers: { authorization: "Bearer fixture", "If-None-Match": tag },
+    });
+  const list = "bench/jobs?view=summary&limit=5&search=alpha";
+  const metric = "methods?metric=score";
+  const metricTag = (await read(metric)).headers.get("etag") ?? "";
+  const listTag = (await read(list)).headers.get("etag") ?? "";
+  methods.mockClear();
+  summaries.mockClear();
+  for (const [path, tag] of [
+    [metric, metricTag],
+    [list, listTag],
+  ] as const) {
+    const same = await read(path, tag);
+    expect(same.status).toBe(304);
+    expect(same.headers.get("etag")).toBe(tag);
+    expect(same.headers.get("cache-control")).toBe("no-store");
+    expect(await same.text()).toBe("");
+  }
+  expect(methods).not.toHaveBeenCalled();
+  expect(summaries).not.toHaveBeenCalled();
+  expect((await read("methods", metricTag)).status).toBe(200);
+  expect((await read("methods?metric=time", metricTag)).status).toBe(200);
+  expect((await read(list, metricTag)).status).toBe(200);
+  const before = encodeURIComponent(JSON.stringify({ createdAt: at, id: "a" }));
+  for (const path of [
+    list.replace("alpha", "beta"),
+    list.replace("limit=5", "limit=1"),
+    `${list}&state=verifying`,
+    `${list}&before=${before}`,
+    "bench/jobs?view=methods",
+    "bench/jobs",
+  ])
+    expect((await read(path, listTag)).status).toBe(200);
+  expect((await read(`${list}&state=unknown`, listTag)).status).toBe(400);
+  f.trial(job, false);
+  const changed = await read(list, listTag);
+  expect(changed.status).toBe(200);
+  expect(BenchJobSummaryList.parse(await changed.json()).jobs[0]?.summary[0]?.valid).toBe(1);
+  expect((await read(metric, metricTag)).status).toBe(200);
 });
 
 it("revalidates a full evaluation without reading the same unchanged Trials", async () => {
@@ -619,6 +747,55 @@ it("supports CLI history search, full traversal and JSON page envelopes", async 
   }
 });
 
+it("overwrites an existing export but protects links and changes during export", async () => {
+  const f = setup();
+  f.put("job");
+  const file = join(f.home, "study.json");
+  const client = vi.fn(async () => f.client());
+  const run = () => {
+    const program = new Command().exitOverride();
+    registerBench(program, client, vi.fn());
+    return program.parseAsync(["bench", "export-config", "job", "-o", file], { from: "user" });
+  };
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const target = join(f.home, "notes");
+  writeFileSync(target, "notes");
+  for (const link of [symlinkSync, linkSync]) {
+    link(target, file);
+    await expect(run()).rejects.toThrow(/regular file/);
+    expect(client).not.toHaveBeenCalled();
+    expect(readFileSync(target, "utf8")).toBe("notes");
+    rmSync(file);
+  }
+  client.mockImplementationOnce(async () => {
+    writeFileSync(file, "new notes");
+    return f.client();
+  });
+  await expect(run()).rejects.toThrow(/EEXIST/);
+  expect(readFileSync(file, "utf8")).toBe("new notes");
+  client.mockImplementationOnce(async () => {
+    rmSync(file);
+    symlinkSync(target, file);
+    return f.client();
+  });
+  await expect(run()).rejects.toThrow();
+  expect(readFileSync(target, "utf8")).toBe("notes");
+  rmSync(file);
+  writeFileSync(file, "previous".repeat(1000));
+  client.mockImplementationOnce(async () => {
+    renameSync(target, file);
+    return f.client();
+  });
+  await expect(run()).rejects.toThrow(/changed before publication/);
+  expect(readFileSync(file, "utf8")).toBe("notes");
+
+  rmSync(file);
+  writeFileSync(file, "previous".repeat(1000), { mode: 0o600 });
+  await run();
+  expect(JSON.parse(readFileSync(file, "utf8")).jobs[0].id).toBe("job");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+});
+
 it("exports the entire folder across pages, deduplicating IDs and batching large URLs", async () => {
   const f = setup();
   const expected: string[] = [];
@@ -669,6 +846,25 @@ async function rerunFixture() {
   };
   return { f, client, config, file, print, progress, run };
 }
+
+it("rejects misspelled rerun fields before a task selection can expand to all tasks", async () => {
+  const { client, config, file, run } = await rerunFixture();
+  const health = vi.spyOn(client, "health");
+  const jobs = config.jobs.map((job, index) =>
+    index === 1 ? { ...job, rerun: { ...job.rerun, tasks: undefined, task: ["one"] } } : job,
+  );
+  writeFileSync(file, JSON.stringify({ ...config, jobs }));
+  const error = /bench rerun job 2: unknown submission field/;
+  await expect(run("--check")).rejects.toThrow(error);
+  await expect(run()).rejects.toThrow(error);
+  const [first] = config.jobs;
+  if (!first) throw new Error("missing fixture job");
+  const methods = first.rerun.methods.map((method) => ({ ...method, modal: "fixture" }));
+  const job = { ...first, rerun: { ...first.rerun, methods } };
+  writeFileSync(file, JSON.stringify({ ...config, jobs: [job] }));
+  await expect(run("--check")).rejects.toThrow("bench rerun job 1: methods[0]: unknown field");
+  expect(health).not.toHaveBeenCalled();
+});
 
 it("rejects incomplete job selection and missing lookup support before submitting", async () => {
   const { client, run } = await rerunFixture();

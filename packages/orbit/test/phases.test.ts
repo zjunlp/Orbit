@@ -153,7 +153,13 @@ it("does not start an expired recovered phase", async () => {
   expect(f.run.phases[0]?.state).toBe("timeout");
 });
 
-it("RunService reattaches during finalize without restarting the claimed hook or losing evidence", async () => {
+it("RunService reattaches during finalize without restarting the claimed hook or losing evidence", () =>
+  recoverFinalize(true));
+
+it("recovers ordinary collection without creating an empty phase directory", () =>
+  recoverFinalize(false));
+
+async function recoverFinalize(withHook: boolean) {
   const home = mkdtempSync(join(tmpdir(), "orbit-phase-recovery-"));
   const paths = orbitPaths({ ORBIT_HOME: home });
   ensureHome(paths);
@@ -165,7 +171,7 @@ it("RunService reattaches during finalize without restarting the claimed hook or
     spec: {
       image: "fixture",
       command: ["true"],
-      hooks: [{ command: "non-idempotent-finalize" }],
+      hooks: withHook ? [{ command: "non-idempotent-finalize" }] : [],
       collect: ["/verdict"],
     },
     state: "running",
@@ -197,7 +203,7 @@ it("RunService reattaches during finalize without restarting the claimed hook or
   writeFileSync(dirs.log, "");
   store.putRun(run);
   let running = true;
-  let claimedEffects = 1; // The first daemon already launched the hook.
+  let claimedEffects = withHook ? 1 : 0; // The first daemon launched any configured hook.
   const claims = new Set([`/tmp/orbit-${run.id}-hook-0`]);
   vi.mocked(docker.execDetached).mockImplementation(async (_id, argv) => {
     if (!claims.has(argv[4] as string)) {
@@ -222,7 +228,9 @@ it("RunService reattaches during finalize without restarting the claimed hook or
   try {
     await runs.start();
     await expect.poll(() => runs.get(run.id)?.cleanup).toBe("done");
-    expect(claimedEffects).toBe(1);
+    expect(claimedEffects).toBe(withHook ? 1 : 0);
+    expect(existsSync(join(dirs.root, "phase-state"))).toBe(withHook);
+    expect(readFileSync(join(dirs.output, "collected", "verdict"), "utf8")).toBe("evidence");
     expect(runs.get(run.id)?.phases.find((p) => p.name === "finalize")).toMatchObject({
       state: "done",
       attempts: 1,
@@ -234,7 +242,7 @@ it("RunService reattaches during finalize without restarting the claimed hook or
     store.close();
     rmSync(home, { recursive: true, force: true });
   }
-});
+}
 
 it("reconciles a completed durable phase after downtime without extending its saved deadline", async () => {
   const f = fixture();

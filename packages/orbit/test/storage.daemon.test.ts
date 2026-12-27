@@ -22,6 +22,7 @@ import { Command } from "commander";
 import { afterAll, expect, it, vi } from "vitest";
 import { savedPlanFile } from "../src/bench/library/preparation-plan.ts";
 import { registerConfig } from "../src/cli/config.ts";
+import { connect } from "../src/cli/daemon.ts";
 import { tryConnect } from "../src/client/index.ts";
 import { ensureHome, orbitPaths, writeConfig } from "../src/config/paths.ts";
 import { BenchJob, Lease, Trial } from "../src/contracts/index.ts";
@@ -44,6 +45,18 @@ const options = {
     disk: { path: root, totalGB: 100, freeGB: 100 },
   }),
 };
+
+function writeVersion16(file: string, lease?: Lease) {
+  const store = new Store(file);
+  try {
+    if (lease) store.putLease(lease);
+    store.db.exec(
+      "DROP TABLE storage_root; DROP INDEX runs_pending_cleanup; PRAGMA user_version = 16",
+    );
+  } finally {
+    store.close();
+  }
+}
 
 async function history() {
   const parent = mkdtempSync(join(root, "fixture-"));
@@ -476,11 +489,7 @@ it("accepts a new home on a data disk with unrelated files and empty record dire
 
 it("does not recreate an unavailable disk, including the first startup after an upgrade", async () => {
   const { paths, id } = await history();
-  const store = new Store(paths.db);
-  store.db.exec(
-    "DROP TABLE storage_root; DROP INDEX runs_pending_cleanup; PRAGMA user_version = 16",
-  );
-  store.close();
+  writeVersion16(paths.db);
   const moved = `${paths.data}-unmounted`;
   renameSync(paths.data, moved);
   await expect(startDaemon(paths, options)).rejects.toThrow(/existing records.*missing/);
@@ -555,14 +564,39 @@ it.each(["data", "runs", "bench"] as const)(
   },
 );
 
+it.skipIf(process.geteuid?.() === 0)(
+  "rejects a missing data directory on a read-only disk before creating or upgrading state",
+  async () => {
+    const parent = mkdtempSync(join(root, "missing-data-"));
+    const disk = join(parent, "disk");
+    const paths = orbitPaths({
+      ORBIT_HOME: join(parent, "state"),
+      ORBIT_DATA: join(disk, "new", "data"),
+    });
+    mkdirSync(disk, { mode: 0o500 });
+    try {
+      const error = /Cannot prepare the data directory/;
+      await expect(startDaemon(paths, options)).rejects.toThrow(error);
+      expect(existsSync(paths.home)).toBe(false);
+      await expect(connect(paths)).rejects.toThrow(error);
+      expect(existsSync(paths.home)).toBe(false);
+      mkdirSync(paths.home);
+      writeVersion16(paths.db);
+      await expect(startDaemon(paths, options)).rejects.toThrow(error);
+      expect(existsSync(`${paths.db}.backups`)).toBe(false);
+      const unchanged = new Store(paths.db, { readOnly: true });
+      expect(unchanged.db.prepare("PRAGMA user_version").get()?.user_version).toBe(16);
+      unchanged.close();
+    } finally {
+      chmodSync(disk, 0o700);
+    }
+  },
+);
+
 it("rejects invalid paths and sampling settings before upgrading an empty database", async () => {
   const home = mkdtempSync(join(root, "pre-migration-"));
   const paths = orbitPaths({ ORBIT_HOME: home });
-  const store = new Store(paths.db);
-  store.db.exec(
-    "DROP TABLE storage_root; DROP INDEX runs_pending_cleanup; PRAGMA user_version = 16",
-  );
-  store.close();
+  writeVersion16(paths.db);
   const file = join(home, "regular-file");
   writeFileSync(file, "untouched");
   const invalid = orbitPaths({ ORBIT_HOME: home, ORBIT_DATA: file });
@@ -915,7 +949,6 @@ it("retains legacy Docker ownership until cleanup and never transfers active lea
   symlinkSync(home, alias);
   const paths = orbitPaths({ ORBIT_HOME: alias, ORBIT_DATA: data });
   ensureHome(paths);
-  const store = new Store(paths.db);
   const lease = Lease.parse({
     id: "test-lease",
     runId: "test-owner",
@@ -927,11 +960,7 @@ it("retains legacy Docker ownership until cleanup and never transfers active lea
     createdAt: new Date().toISOString(),
     releasedAt: null,
   });
-  store.putLease(lease);
-  store.db.exec(
-    "DROP TABLE storage_root; DROP INDEX runs_pending_cleanup; PRAGMA user_version = 16",
-  );
-  store.close();
+  writeVersion16(paths.db, lease);
   const direct = orbitPaths({ ORBIT_HOME: home, ORBIT_DATA: data });
   for (const start of [paths, direct]) {
     const daemon = await startDaemon(start, options);

@@ -19,18 +19,18 @@ import {
 import { PageHeader } from "../../components/PageHeader.tsx";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
-import { api, type BenchJobFilter, type BenchJobSummaryList } from "../../lib/api.ts";
+import { api, type BenchJobFilter, type SummaryRead } from "../../lib/api.ts";
 import { ago, dateTime, jobPath } from "../../lib/format.ts";
 import { overlayOpen, useHotkeys } from "../../lib/hotkeys.ts";
 import { navigate, setQuery, useLocation } from "../../lib/router.ts";
 import { useRunsState } from "../../lib/runs-store.ts";
 import { useScrollRestore } from "../../lib/scroll.ts";
 import { useAsync } from "../../lib/use.ts";
-import { jobLabel, summaryTitle } from "./common.tsx";
+import { jobLabel, summaryTitle, useRegistrationRefreshOnFocus } from "./common.tsx";
 import { MAX_COMPARE_JOBS } from "./conditions.ts";
 import "./evaluations.css";
 
-type Job = BenchJobSummaryList["jobs"][number];
+type Job = SummaryRead["jobs"][number];
 const states = {
   all: "All",
   running: "Running",
@@ -98,8 +98,8 @@ export function BenchJobs() {
   const typed = useRef("");
   const submitSearch = useRef<(() => void) | null>(null);
   const list = useRef<HTMLTableSectionElement>(null);
-  const jobs = useAsync(
-    async (signal) => {
+  const jobs = useAsync<SummaryRead & { receivedAt: string }>(
+    async (signal, previous) => {
       // Only typing waits. The URL and resetKey already reflect the current input.
       if (term && typed.current === term) {
         typed.current = "";
@@ -132,6 +132,7 @@ export function BenchJobs() {
           before: cursor,
         },
         signal,
+        previous,
       );
       if (before && page.next === undefined)
         throw new Error(
@@ -166,11 +167,7 @@ export function BenchJobs() {
     }
   }, [noJobs, hasRows, reloadRegistrations]);
   const needsSetup = noJobs && registered === 0 && !benchmarks.loading && !benchmarks.error;
-  useEffect(() => {
-    if (!needsSetup) return;
-    window.addEventListener("focus", reloadRegistrations);
-    return () => window.removeEventListener("focus", reloadRegistrations);
-  }, [needsSetup, reloadRegistrations]);
+  useRegistrationRefreshOnFocus(needsSetup, reloadRegistrations);
   const canCompare = selected.length > 0 && selected.length <= MAX_COMPARE_JOBS;
   const toggle = (id: string) => {
     const next = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];

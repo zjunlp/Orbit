@@ -3,9 +3,15 @@ import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { useAsync } from "../../lib/use.ts";
+import type { EvaluationProgress } from "./evaluation-detail.ts";
 import { invalidReportVersion, reportSelection } from "./inspection.ts";
 
-export function useReports(id: string, query: URLSearchParams, browse = false, generation = 0) {
+export function useReports(
+  id: string,
+  query: URLSearchParams,
+  browse = false,
+  generation: EvaluationProgress["generation"] = 0,
+) {
   const { requested, invalid, revision } = reportSelection(query);
   const index = useAsync(
     async (signal) => ({

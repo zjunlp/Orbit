@@ -4,11 +4,12 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { chromium, type Route } from "playwright-core";
 import { createServer } from "vite";
+import { buildReport, summarize } from "../../../orbit/src/bench/summary.ts";
 import { usageRow, usageRows } from "../../../orbit/src/bench/usage.ts";
-import { BenchJob, Run, Trial } from "../../../orbit/src/contracts/index.ts";
-import { conversationRun } from "../fixtures/conversation.ts";
+import { BenchJob, BenchReportVersion, Run, Trial } from "../../../orbit/src/contracts/index.ts";
+import { conversationJob, conversationRun } from "../fixtures/conversation.ts";
 
 const output = await mkdtemp(join(tmpdir(), "orbit-resource-usage-browser-"));
 const checks: string[] = [];
@@ -217,6 +218,7 @@ rows.push(legacy);
 
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
+  cacheDir: join(output, "vite-cache"),
   logLevel: "error",
   server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
 });
@@ -442,6 +444,106 @@ try {
   assert.equal(await panel.getByRole("searchbox").count(), 0);
   assert.equal(await page.locator(".resource-usage article").count(), 0);
   checks.push("Changing evaluation clears old evidence and shows the empty-state explanation");
+
+  // A successful retry can replace a rescored trial while the tab is hidden.
+  const original = conversationJob().trials[0];
+  assert(original?.outcome);
+  const measurements = provenanceRun.usage;
+  assert(measurements);
+  const trial = Trial.parse({
+    ...original,
+    jobId: source.id,
+    method: "agent",
+    task: "task-1",
+    solveRunId: "first",
+    outcome: { ...original.outcome, evaluation: "invalid", score: null },
+  });
+  assert(trial.outcome);
+  trial.history = [{ verifyRunId: "first-check", outcome: trial.outcome, endedAt: trial.endedAt }];
+  const usage = () =>
+    usageRows([{ job: source, trials: [trial] }], (id) => ({
+      ...provenanceRun,
+      id,
+      spec: { ...provenanceRun.spec, resources: { gpus: 0, cpus: 1, memGB: 8, devices: [] } },
+      usage: { ...measurements, peakMemGB: id === "first" ? 1 : 7 },
+    }));
+  const oldRows = usage();
+  const version = (revision: number, reason: "rescore" | "consolidate") =>
+    BenchReportVersion.parse(buildReport(source, [trial], reason, revision, source.createdAt));
+  const reports = [version(1, "rescore")];
+  await page.route("**/api/v1/bench/jobs/usage-job/reports?view=versions", (route) =>
+    route.fulfill({ json: { reports } }),
+  );
+  await page.route("**/api/v1/bench/jobs/usage-job", (route) =>
+    route.fulfill({
+      json: { job: source, trials: [trial], summary: summarize(["agent"], [trial]) },
+    }),
+  );
+  const usageUrl = "**/api/v1/bench/usage?jobs=usage-job";
+  let automaticReads = 0;
+  await page.route(usageUrl, (route) => {
+    automaticReads++;
+    return route.fulfill({ json: { jobs: [source.id], rows: usage() } });
+  });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.clock.install();
+  const visible = (state: DocumentVisibilityState) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+  await page.goto(`${base}/bench/usage-job`);
+  const picker = page.getByLabel("Report version");
+  await picker.locator('option[value="1"]').waitFor({ state: "attached" });
+  await panel.locator("summary").click();
+  await panel.getByText("1 of 1 finished runs sampled").waitFor();
+  const search = panel.getByRole("searchbox", { name: "Find a task" });
+  await search.fill("task-1");
+  const held = Promise.withResolvers<Route>();
+  await page.route(usageUrl, (route) => held.resolve(route), { times: 1 });
+  await panel.getByRole("button", { name: "Refresh usage" }).click();
+  const stale = await held.promise;
+  await visible("hidden");
+  trial.priorAttempts = [
+    {
+      solveRunId: trial.solveRunId,
+      verifyRunId: trial.verifyRunId,
+      outcome: trial.outcome,
+      history: trial.history,
+    },
+  ];
+  trial.solveRunId = "retry";
+  trial.verifyRunId = "retry-check";
+  trial.history = [];
+  trial.outcome = { ...original.outcome, score: 1 };
+  reports.push(version(2, "consolidate"));
+  await page.clock.fastForward(120_000);
+  assert.equal(automaticReads, 1);
+  assert.equal(await picker.locator('option[value="2"]').count(), 0);
+  await visible("visible");
+  await page.getByText("Attempt 2 · Scoring 1").waitFor();
+  await panel.getByText("2 of 2 finished runs sampled").waitFor();
+  await picker.locator('option[value="2"]').waitFor({ state: "attached" });
+  await stale.fulfill({ json: { jobs: [source.id], rows: oldRows } }).catch(() => {});
+  trial.history = [
+    { verifyRunId: trial.verifyRunId, outcome: trial.outcome, endedAt: trial.endedAt },
+  ];
+  trial.verifyRunId = "second-check";
+  reports.push(version(3, "rescore"));
+  await page.clock.fastForward(31_000);
+  await page.getByText("Attempt 2 · Scoring 2").waitFor();
+  await picker.locator('option[value="3"]').waitFor({ state: "attached" });
+  assert.equal(automaticReads, 2);
+  assert.equal(await search.inputValue(), "task-1");
+  assert.equal(await evidence("RAM total / main request").textContent(), "7 / 8 GiB");
+  await panel.getByText("RAM (GiB): 8 → 12", { exact: true }).waitFor();
+  await panel.locator("summary").click();
+  await search.waitFor({ state: "detached" });
+  await page.clock.fastForward(61_000);
+  assert.equal(automaticReads, 2);
+  checks.push(
+    "Consolidation refreshes retained solves and report versions without losing search; stale reads, scoring and closed panels do not replace usage",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   await writeFile(

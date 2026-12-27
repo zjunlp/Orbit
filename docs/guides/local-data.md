@@ -31,7 +31,8 @@ The release and a source build can report the same version. If `orbit config --h
 To use another disk, verify that it is mounted and writable. Choose a **dedicated** directory
 before starting the daemon. On the v0.3.0 release, [create the home first](https://zjunlp.github.io/Orbit/guide/?lang=en#install-data)
 if it is missing. Otherwise that release can create the data directory but fail to save the setting.
-On current builds the command creates the home as needed.
+On current builds the CLI checks write access to the chosen directory or its nearest existing
+parent before creating the Orbit home.
 
 This Bash example prompts for an absolute path. If `ORBIT_DATA` is already set, it only shows
 the selected paths because the variable takes precedence.
@@ -56,6 +57,12 @@ orbit doctor
 `orbit config data <dir>` saves the setting in `config.json` under your Orbit home. The CLI resolves
 relative paths from the current directory. `orbit config data "~/Orbit data"` expands the leading `~/`
 under your user home. Use `./~/` for a directory literally named `~`.
+If a path such as `~/link/../data` leads to different parent directories depending on whether
+the shell follows the link first, supply the target directory directly. Orbit rejects ambiguous
+paths in new `config data` selections and `ORBIT_DATA`. Existing saved settings keep their
+previous meaning.
+`orbit config data` prints the current setting. An explicit empty path such as `orbit config data ""`
+or `orbit data add images ""` is rejected. Pass `.` to select the current directory deliberately.
 The same rule applies to `orbit pull --to`, `orbit bench prepare --directory`, resource
 paths passed to `--reuse`, folder or trajectory export destinations, and local files saved
 with `bench export-config --output` or `artifact --output`.
@@ -63,9 +70,19 @@ It also applies to local inputs such as `orbit submit "~/spec.json" --plan`,
 `bench run --tasks-file`, an inline `bundle=~/skills`, and the host side of `run --mount`.
 Orbit leaves paths inside JSON or YAML, container targets and command arguments unchanged.
 
+Use a new filename for `orbit artifact <id> <path> --output <file>`. Orbit writes to a private
+temporary file in the same directory. The destination appears only after the download finishes.
+[Experiment exports](experiment-config.md#export-an-experiment-config) can replace an existing
+regular file after the new content is written. Both commands need read, write and search
+access to the parent directory.
+Creating a new destination requires hard-link support. Use stdout to stream to another filesystem.
+After a power loss or a forced kill, an unfinished `.orbit-*.tmp` file may remain in that directory.
+
 If `ORBIT_DATA` selects a different directory, saving a setting leaves the new path uncreated.
 Unset the variable before starting the daemon to use the saved setting. When an existing
 database is present, the daemon checks it before creating the new directory.
+If the directory is missing, startup checks the nearest existing parent for write access
+before creating or upgrading the database. You can still inspect your settings offline.
 In `orbit config --json`, `configuredData` shows the saved directory
 or `null`, and `data` shows the path selected for the next start.
 
@@ -75,6 +92,8 @@ or GPUs. The authenticated `GET /api/v1/storage` endpoint returns these checks e
 original disk is unavailable. The CLI shows what a new daemon would use in this shell.
 If **Local storage** and **System checks** disagree about a disk, choose **Recheck both**
 to update both reports. This also runs the other system checks.
+Use the copy button beside a disk warning to save its details. If clipboard access is blocked,
+the workbench selects the text for manual copying. Press Escape to return to the button.
 
 If the disk becomes read-only, you can still browse readable history. Orbit checks the
 destination for new Run and evaluation records before creating their directories. Restore
@@ -298,7 +317,7 @@ Free space on the affected filesystem without deleting live SQLite files, then r
 | `<home>/*.json` | Configuration, sampling, private profiles and registrations. `daemon.json` contains a live access token | As needed, including sampling defaults at first start |
 | `<home>/daemon.log`, locks and `tmp/` | Background daemon output, process ownership and short-lived private inputs | On use |
 | `<data>/runs/` | Per-Run logs, snapshots, agent homes, private process plans and outputs | First Run |
-| `<data>/bench/` | Trial staging and frozen task lists | When an evaluation needs files |
+| `<data>/bench/` | Trial staging and frozen task lists | First evaluation |
 | `<data>/datasets/` and `bench-resources/` | Default destinations for dataset pulls and benchmark preparation | On download or preparation |
 | `<data>/agent-versions/` and `cache/bundles/` | Installed Agent releases and code received by a worker | On install or transfer |
 | `<data>/cache/manifest-tasks/` | Reusable task lists keyed by image and listing command | After a successful listing with a resolved image |
@@ -333,6 +352,10 @@ During evaluation, Orbit can prepare a candidate source copy or an Agent bundle 
 benchmark tools. If the Run cannot be saved, Orbit removes the copy for that attempt
 before retrying. The adapter's inputs and the original source stay in place. A successful
 submission keeps the prepared files for the Trial, including while it waits in the queue.
+While any Trial is open, its Job needs a directory under `<data>/bench/` for restart
+checks. Rescoring recreates a missing Job directory before reopening Trials. When the
+last Trial finishes, the daemon removes the empty Job directory if it created it in
+this session. Directories containing frozen task lists or other files stay in place.
 
 Dataset pulls, benchmark preparation and Agent installs keep their private instructions in
 `<data>/runs/<id>/process-plan.json`, outside the container mount. These operations do not
@@ -356,6 +379,13 @@ working directory, so changing projects can switch histories. Use an absolute pa
 `export ORBIT_HOME="$HOME/.orbit"`. Orbit rejects an unexpanded `~/` in
 this variable to avoid switching databases. If an older setup used a literal `~` directory,
 use its full path to keep that history. Pointing at an empty directory opens a separate history.
+
+Orbit checks `ORBIT_HOME`, or `HOME` when it supplies the default, before reading or writing
+state. A path such as `/work/link/../history` is ambiguous when the link points to a directory
+under a different parent. Older versions removed `link/..` first. To reconnect to that history,
+confirm the location of the existing `orbit.db` and set `ORBIT_HOME` to its directory
+explicitly, including when stopping an older daemon.
+
 Avoid sharing a home between users or running two homes against the same data.
 Keep both roots outside existing `runs/`,
 `bench/` and `agent-versions/` subtrees. Deleting a Run, Job or Agent release can remove an

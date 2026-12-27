@@ -70,7 +70,8 @@ the sample benchmark with empty and reference answers. Registration checks the g
 definition. You can skip the separate `--check` preview for this unmodified example.
 
 ```bash
-orbit bench init demo "$HOME/orbit-demo" &&
+demo_home=$(cd "$HOME" && pwd -P) &&
+orbit bench init demo "$demo_home/orbit-demo" &&
 orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only &&
 orbit bench coverage demo &&
 orbit bench calibrate demo --sample 1

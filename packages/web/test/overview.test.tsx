@@ -27,12 +27,23 @@ it("checks only remaining activity slots for running and verifying jobs beyond r
     .mockResolvedValueOnce({ jobs: [{ ...job, id: "old-running", state: "running" }], next: null })
     .mockResolvedValueOnce({ jobs: [], next: null });
   try {
-    const list = await overviewJobs(new AbortController().signal);
-    expect(list.at(-1)?.id).toBe("old-running");
+    const signal = new AbortController().signal;
+    const list = await overviewJobs(signal);
+    expect(list.jobs.at(-1)?.id).toBe("old-running");
     expect(fetch.mock.calls.map(([filter]) => filter)).toEqual([
       {},
       { state: "running", before, limit: 1 },
       { state: "verifying", before, limit: 1 },
+    ]);
+    fetch.mockImplementation(async (_filter, _signal, previous) => {
+      if (!previous) throw new Error("lost the previous summary page");
+      return previous;
+    });
+    const same = await overviewJobs(signal, list);
+    expect(same.jobs).toEqual(list.jobs);
+    expect(fetch.mock.calls.slice(3).map(([, , previous]) => previous)).toEqual([
+      list.page,
+      ...(list.older ?? []),
     ]);
   } finally {
     fetch.mockRestore();
@@ -59,7 +70,11 @@ const loaded = (data: unknown, error: string | null = null) => ({
 });
 beforeEach(() => vi.mocked(useAsync).mockReset());
 const emptyCatalog = { entries: [], supported: [] };
-function render(catalog = loaded(emptyCatalog), methods = loaded([]), jobs = loaded([])) {
+function render(
+  catalog = loaded(emptyCatalog),
+  methods = loaded({ methods: [] }),
+  jobs = loaded({ jobs: [] }),
+) {
   vi.mocked(useAsync)
     .mockReturnValueOnce(catalog)
     .mockReturnValueOnce(loaded({ agents: [], external: [] }))
@@ -79,10 +94,10 @@ it("uses summary method types and excludes calibrations from evaluation progress
       { ...job, id: "evaluation", spec, summary },
     ],
   });
-  const calibration = render(undefined, undefined, loaded(jobs.slice(0, 1)));
+  const calibration = render(undefined, undefined, loaded({ jobs: jobs.slice(0, 1) }));
   expect(calibration).toContain("0/4 complete");
   expect(calibration).not.toContain("calibration?result=issues");
-  const withEvaluation = render(undefined, undefined, loaded(jobs));
+  const withEvaluation = render(undefined, undefined, loaded({ jobs }));
   expect(withEvaluation).toContain("1/4 complete");
   expect(withEvaluation).toContain("evaluation?result=issues");
 });
@@ -115,40 +130,42 @@ it("waits for evaluations before treating the workspace as idle or free of issue
 it("uses each comparison's metric unit and improvement direction", () => {
   const html = render(
     loaded(emptyCatalog),
-    loaded([
-      {
-        name: "candidate",
-        agents: ["codex"],
-        revisions: [
-          {
-            revision: "bbbbbbbbbbbb",
-            lineage: null,
-            results: [
-              {
-                job: "next",
-                benchmark: "latency-check",
-                at: "2026-11-06T00:00:00Z",
-                condition: "condition",
-                taskSet: "tasks",
-                metric: {
-                  name: "latency",
-                  label: "Latency",
-                  unit: "s",
-                  higherIsBetter: false,
-                  primary: true,
+    loaded({
+      methods: [
+        {
+          name: "candidate",
+          agents: ["codex"],
+          revisions: [
+            {
+              revision: "bbbbbbbbbbbb",
+              lineage: null,
+              results: [
+                {
+                  job: "next",
+                  benchmark: "latency-check",
+                  at: "2026-11-06T00:00:00Z",
+                  condition: "condition",
+                  taskSet: "tasks",
+                  metric: {
+                    name: "latency",
+                    label: "Latency",
+                    unit: "s",
+                    higherIsBetter: false,
+                    primary: true,
+                  },
+                  versus: {
+                    revision: "aaaaaaaaaaaa",
+                    pairedTasks: 3,
+                    subset: false,
+                    diff: { mean: 2, ci: [1, 3] },
+                  },
                 },
-                versus: {
-                  revision: "aaaaaaaaaaaa",
-                  pairedTasks: 3,
-                  subset: false,
-                  diff: { mean: 2, ci: [1, 3] },
-                },
-              },
-            ],
-          },
-        ],
-      },
-    ]),
+              ],
+            },
+          ],
+        },
+      ],
+    }),
   );
   expect(html).toContain("delta-down");
   expect(html).toContain("Latency");

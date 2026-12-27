@@ -1,6 +1,8 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   AdmissionRun,
+  AgentUsageJob,
+  BenchCatalogJob,
   BenchJob,
   type BenchJobCursor,
   type BenchJobFilter,
@@ -38,11 +40,17 @@ const QUEUE_CANDIDATE = `json_extract(doc, '$.placement.mode') IS NOT 'manual'
 const QUEUE_PROTECTION = `state = 'queued' AND ${QUEUE_CANDIDATE}
   AND json_extract(doc, '$.queue.protectedOn') = ?`;
 const REPORT_VERSION_LIMIT = 256;
+const PINNED_REPORT_CHARS = 4 * 1024 ** 2;
 const SIZE_SCAN_BATCH = 512;
 const RemoteLease = Run.pick({ id: true, node: true, state: true, lease: true });
 // One maximum-size list page. Large metric sets remain readable but are not retained.
 const JOB_SUMMARY_LIMIT = 1000;
 const JOB_SUMMARY_MAX_CHARS = 16 * 1024;
+// Small Jobs are cheaper to decode directly. Strip large task and sample inputs in SQLite.
+const JOB_HEADER_DOC = `CASE WHEN octet_length(doc) <= 1024 THEN doc ELSE
+  json_remove(doc, '$.spec.samplePlan', '$.spec.tasks', '$.spec.taskPrompts',
+    '$.spec.calibration.noOracle', '$.resources', '$.benchmarkContent.tasks',
+    '$.benchmarkContent.shared') END`;
 const TRIAL_PLAN_LIMIT = 16;
 const TRIAL_PLAN_CHARS = 4 * 1024 ** 2;
 type TrialPlan = { job: BenchJob; chars: number };
@@ -277,8 +285,9 @@ export class Store {
   private readonly commits: (() => void)[][] = [];
   private readonly versionSummaries = new Map<string, BenchReportVersion>();
   private readonly jobViews?: {
-    summaries: Map<string, { text: string; pending: number }>;
+    summaries: Map<string, { text: string; pending: number; search: string | null }>;
     plans: Map<string, TrialPlan>;
+    pinned?: BenchReport;
   };
 
   get db(): DatabaseSync {
@@ -315,21 +324,24 @@ export class Store {
       | { readOnly: true }
       | { readOnly?: false; checkStorage: CheckStorage; beforeCreate?: () => void },
   ) {
-    if (options?.readOnly) {
-      this.connection = new DatabaseSync(file, { readOnly: true });
-      this.migrationBackup = null;
-      return;
-    }
-    this.jobViews = { summaries: new Map(), plans: new Map() };
-    if (file !== ":memory:") prepareDatabase(file, options?.beforeCreate);
-    this.connection = new DatabaseSync(file);
+    if (!options?.readOnly && file !== ":memory:") prepareDatabase(file, options?.beforeCreate);
+    this.connection = new DatabaseSync(file, { readOnly: options?.readOnly ?? false });
     try {
       this.db.function("orbit_contains", { deterministic: true }, (text, query) =>
         Number(
           typeof text === "string" &&
             typeof query === "string" &&
-            text.toLowerCase().includes(query.toLowerCase()),
+            text.toLowerCase().includes(query),
         ),
+      );
+      if (options?.readOnly) {
+        this.migrationBackup = null;
+        return;
+      }
+      this.jobViews = { summaries: new Map(), plans: new Map() };
+      this.db.function(
+        "orbit_cached_search",
+        (id) => this.jobViews?.summaries.get(id as string)?.search ?? null,
       );
       this.db.function(
         "orbit_cached_pending",
@@ -390,6 +402,7 @@ export class Store {
     if (this.jobViews) {
       this.jobViews.summaries.clear();
       this.jobViews.plans.clear();
+      delete this.jobViews.pinned;
     }
   }
 
@@ -850,8 +863,28 @@ export class Store {
     }
   }
 
-  isQueued(id: string): boolean {
-    return Boolean(this.fixed("SELECT 1 FROM runs WHERE id = ? AND state = 'queued'").get(id));
+  isDispatchCandidate(run: Run | string): boolean {
+    if (typeof run !== "string")
+      return Boolean(
+        this.fixed(
+          `SELECT 1 FROM runs INDEXED BY runs_dispatch
+             WHERE state = 'queued' AND ${QUEUE_CANDIDATE} AND (${QUEUE_ORDER}) = (?, ?, ?)`,
+        ).get(-run.spec.priority, run.createdAt, run.id),
+      );
+    return Boolean(
+      this.fixed(`SELECT 1 FROM runs WHERE id = ? AND state = 'queued' AND ${QUEUE_CANDIDATE}`).get(
+        run,
+      ),
+    );
+  }
+
+  /** Read the dispatch index once after probing, without parsing every Run again. */
+  dispatchIds(): Set<string> {
+    const rows = this.fixed(
+      `SELECT id FROM runs WHERE state = 'queued' AND ${QUEUE_CANDIDATE} ORDER BY ${QUEUE_ORDER}`,
+    );
+    rows.setReturnArrays(true);
+    return new Set(rows.all().map((row) => row[0] as string));
   }
 
   /** Queued runs, higher priority first, then in submission order. */
@@ -1253,23 +1286,22 @@ export class Store {
       where.push("(b.created_at, b.id) < (?, ?)");
       args.push(filter.before.createdAt, filter.before.id);
     }
+    const cached = this.jobViews?.summaries.size && !this.db.isTransaction;
     if (filter.search) {
-      where.push(`orbit_contains(
-        COALESCE(json_extract(b.doc, '$.spec.name'), b.id) || ' ' || b.id || ' ' ||
+      const scan = `COALESCE(json_extract(b.doc, '$.spec.name'), b.id) || ' ' || b.id || ' ' ||
         json_extract(b.doc, '$.spec.benchmark') || ' ' ||
         COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ')
-          FROM json_each(b.doc, '$.spec.methods')), ''), ?) = 1`);
-      args.push(filter.search);
+          FROM json_each(json_extract(b.doc, '$.spec.methods'))), '')`;
+      const text = cached ? `COALESCE(orbit_cached_search(b.id), ${scan})` : scan;
+      where.push(`orbit_contains(${text}, ?) = 1`);
+      args.push(filter.search.toLowerCase());
     }
     if (filter.state) {
       const scan = `EXISTS (SELECT 1 FROM trials t WHERE t.job_id = b.id
         AND json_extract(t.doc, '$.outcome.evaluation') IS NULL
         AND json_extract(t.doc, '$.method') IN (
           SELECT json_extract(value, '$.name') FROM json_each(b.doc, '$.spec.methods')))`;
-      const pending =
-        this.jobViews && !this.db.isTransaction
-          ? `COALESCE(orbit_cached_pending(b.id), ${scan})`
-          : scan;
+      const pending = cached ? `COALESCE(orbit_cached_pending(b.id), ${scan})` : scan;
       if (filter.state === "verifying") where.push(`b.state != 'running' AND ${pending}`);
       else {
         where.push("b.state = ?");
@@ -1285,7 +1317,7 @@ export class Store {
   }
 
   /** Reuse unchanged rows and their pending status only on the writing connection. */
-  summarizedJobs(keys: (BenchJobCursor | BenchJob)[]): JobSummary[] {
+  summarizedJobs(keys: (BenchJobCursor | BenchJobHeader)[]): JobSummary[] {
     // Rollbacks may discard in-flight writes. Never cache an uncommitted view.
     const cache = this.db.isTransaction ? undefined : this.jobViews?.summaries;
     const page = new Map<string, JobSummary>();
@@ -1302,12 +1334,9 @@ export class Store {
       else missing.push(id);
     }
     if (missing.length) {
-      // Small Jobs are cheaper to decode directly. Strip large task and sample inputs in SQLite.
       const rows = this.db
         .prepare(
-          `SELECT CASE WHEN octet_length(doc) <= 1024 THEN doc ELSE
-             json_remove(doc, '$.spec.samplePlan', '$.spec.tasks', '$.spec.taskPrompts',
-               '$.resources', '$.benchmarkContent') END AS doc
+          `SELECT ${JOB_HEADER_DOC} AS doc
            FROM bench_jobs WHERE id IN (SELECT value FROM json_each(?))`,
         )
         .iterate(JSON.stringify(missing));
@@ -1321,7 +1350,19 @@ export class Store {
         if (!cache) continue;
         const text = JSON.stringify(entry);
         if (text.length > JOB_SUMMARY_MAX_CHARS) continue;
-        cache.set(job.id, { text, pending: Number(entry.summary.some((s) => s.pending > 0)) });
+        const { id, spec } = job;
+        const search = [
+          spec.name ?? id,
+          id,
+          spec.benchmark,
+          ...spec.methods.map((m) => m.name),
+        ].join(" ");
+        cache.set(id, {
+          text,
+          // Leave lone surrogates to SQLite's JSON decoder on both cold and warm searches.
+          search: search.isWellFormed() ? search : null,
+          pending: Number(entry.summary.some((s) => s.pending > 0)),
+        });
         if (cache.size > JOB_SUMMARY_LIMIT) cache.delete(cache.keys().next().value as string);
       }
     }
@@ -1333,7 +1374,7 @@ export class Store {
   }
 
   /** History is newest first. Only build list headers for Jobs that can stay in the cache. */
-  historySummaries(jobs: BenchJob[]): Map<string, MethodSummary[]> {
+  historySummaries(jobs: BenchJobHeader[]): Map<string, MethodSummary[]> {
     const summaries = this.jobSummaries(jobs.slice(JOB_SUMMARY_LIMIT));
     for (const { id, summary } of this.summarizedJobs(jobs.slice(0, JOB_SUMMARY_LIMIT)))
       summaries.set(id, summary);
@@ -1341,30 +1382,39 @@ export class Store {
   }
 
   /** Candidate method history; builders still distinguish CLI, policy and external evidence. */
-  methodJobs(): BenchJob[] {
-    const rows = this.db
+  private methodRows(view: "full" | "header") {
+    return this.db
       .prepare(
-        `SELECT b.doc FROM bench_jobs b
+        `SELECT ${view === "full" ? "doc" : JOB_HEADER_DOC} AS doc FROM bench_jobs b
          WHERE json_type(b.doc, '$.spec.calibration') IS NULL
-           AND EXISTS (SELECT 1 FROM json_each(b.doc, '$.spec.methods') m
+           AND EXISTS (SELECT 1 FROM json_each(json_extract(b.doc, '$.spec.methods')) m
              WHERE json_extract(m.value, '$.agent') NOT IN ('empty', 'oracle'))
          ORDER BY b.created_at DESC, b.id DESC`,
       )
       .iterate();
-    return Array.from(rows, jobFromRow);
   }
 
-  /** Full retained history for the named registrations, excluding unrelated benchmarks. */
-  benchmarkJobs(names: string[]): BenchJob[] {
+  methodJobs(): BenchJob[] {
+    return Array.from(this.methodRows("full"), jobFromRow);
+  }
+
+  agentJobs(): AgentUsageJob[] {
+    return Array.from(this.methodRows("header"), (row) =>
+      AgentUsageJob.parse(JSON.parse(row.doc as string)),
+    );
+  }
+
+  /** Catalog evidence across the full retained history of the named registrations. */
+  benchmarkJobs(names: string[]): BenchCatalogJob[] {
     if (!names.length) return [];
     const rows = this.db
       .prepare(
-        `SELECT doc FROM bench_jobs
+        `SELECT ${JOB_HEADER_DOC} AS doc FROM bench_jobs
          WHERE json_extract(doc, '$.spec.benchmark') IN (SELECT value FROM json_each(?))
          ORDER BY created_at DESC, id DESC`,
       )
       .iterate(JSON.stringify(names));
-    return Array.from(rows, jobFromRow);
+    return Array.from(rows, (row) => BenchCatalogJob.parse(JSON.parse(row.doc as string)));
   }
 
   /** Active jobs, calibration and cancellation recovery are independent of history page limits. */
@@ -1488,6 +1538,8 @@ export class Store {
 
   private forgetReportVersions(ids: string[]): void {
     const removed = new Set(ids);
+    if (this.jobViews?.pinned && removed.has(this.jobViews.pinned.jobId))
+      delete this.jobViews.pinned;
     for (const [key, version] of this.versionSummaries)
       if (removed.has(version.jobId)) this.versionSummaries.delete(key);
   }
@@ -1526,12 +1578,20 @@ export class Store {
     return structuredClone(versions);
   }
 
-  /** Both lookups use the existing (job_id, revision) primary key. */
-  report(jobId: string, revision: number): BenchReport | null {
-    const row = this.db
-      .prepare("SELECT doc FROM bench_reports WHERE job_id = ? AND revision = ?")
-      .get(jobId, revision) as { doc: string } | undefined;
-    return row ? BenchReportSchema.parse(JSON.parse(row.doc)) : null;
+  /** Only immutable inspection views may share the last bounded revision. */
+  report(jobId: string, revision: number, mode: "copy" | "view" = "copy"): BenchReport | null {
+    const cache = mode === "view" && !this.db.isTransaction ? this.jobViews : undefined;
+    const hit = cache?.pinned;
+    if (hit?.jobId === jobId && hit.revision === revision && this.hasReport(jobId, revision, false))
+      return hit;
+    const row = this.fixed("SELECT doc FROM bench_reports WHERE job_id = ? AND revision = ?").get(
+      jobId,
+      revision,
+    ) as { doc: string } | undefined;
+    if (!row) return null;
+    const report = BenchReportSchema.parse(JSON.parse(row.doc));
+    if (cache && row.doc.length <= PINNED_REPORT_CHARS) cache.pinned = report;
+    return report;
   }
 
   latestReportRevision(jobId: string): number | null {

@@ -1,52 +1,47 @@
-import { open, rm } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Command } from "commander";
-import { ApiError, type OrbitClient, submissionRejected } from "../client/index.ts";
+import {
+  ApiError,
+  artifactPathParts,
+  type OrbitClient,
+  submissionRejected,
+} from "../client/index.ts";
 import {
   Folder,
-  RunSpec,
   RunSubmissionFailure,
   RunSubmissionPlan,
   RunSubmissionRequestId,
+  RunSubmissionSpec,
 } from "../contracts/index.ts";
 import { contentDigest } from "../lib/content-digest.ts";
-import { outputFile } from "./options.ts";
+import { outputFile, prepareOutputFile } from "./options.ts";
 import { preflight, waitAll } from "./run.ts";
-import { readBounded } from "./task-file.ts";
+import { parseJson, readInput } from "./task-file.ts";
 
 const MAX_SPEC_BYTES = 1024 * 1024;
 
 export async function readRunSpec(file: string, input: AsyncIterable<Buffer> = process.stdin) {
-  let bytes: Buffer;
-  if (file !== "-") bytes = readBounded(file, MAX_SPEC_BYTES);
-  else {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of input) {
-      size += chunk.length;
-      if (size > MAX_SPEC_BYTES) throw new Error(`Run spec exceeds ${MAX_SPEC_BYTES} bytes`);
-      chunks.push(chunk);
-    }
-    bytes = Buffer.concat(chunks);
-  }
-  return RunSpec.strict().parse(
-    JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-  );
+  const bytes = await readInput(file, "Run spec", MAX_SPEC_BYTES, input);
+  return RunSubmissionSpec.strict().parse(parseJson("Run spec", bytes));
 }
 
-export async function downloadArtifact(c: OrbitClient, id: string, path: string, dest?: string) {
-  const response = await c.file(id, path);
+export async function downloadArtifact(
+  client: () => Promise<OrbitClient>,
+  id: string,
+  path: string,
+  dest?: string,
+) {
+  artifactPathParts(path);
+  using scope = new DisposableStack();
+  const save = prepareOutputFile(scope, dest, "new");
+  const response = await (await client()).file(id, path);
   if (!response.body) throw new Error("artifact response has no body");
-  if (dest === undefined) return pipeline(Readable.fromWeb(response.body), process.stdout);
-  let created = false;
+  if (!save) return pipeline(Readable.fromWeb(response.body), process.stdout);
   try {
-    const file = await open(dest, "wx", 0o600);
-    created = true;
-    await pipeline(Readable.fromWeb(response.body), file.createWriteStream());
+    await save(response.body);
   } catch (error) {
     await response.body.cancel().catch(() => {});
-    if (created) await rm(dest, { force: true });
     throw error;
   }
 }
@@ -161,6 +156,6 @@ export function registerSubmission(program: Command, client: () => Promise<Orbit
     .argument("<path>", "path from orbit artifacts")
     .option("-o, --output <file>", "save to a new file; refuses to overwrite", outputFile)
     .action(async (id: string, path: string, o: { output?: string }) => {
-      await downloadArtifact(await client(), id, path, o.output);
+      await downloadArtifact(client, id, path, o.output);
     });
 }

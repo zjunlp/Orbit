@@ -18,11 +18,11 @@ import { PageHeader } from "../../components/PageHeader.tsx";
 import { TopBar } from "../../components/TopBar.tsx";
 import { Empty, Link, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
-import { jobPath } from "../../lib/format.ts";
+import { amount, jobPath } from "../../lib/format.ts";
 import { useLocation, useUnsavedChanges } from "../../lib/router.ts";
 import { type Async, useAsync } from "../../lib/use.ts";
 import { CompatibilityRefresh, CompatibilityStatus } from "./CompatibilityStatus.tsx";
-import { jobLabel } from "./common.tsx";
+import { jobLabel, useRegistrationRefreshOnFocus } from "./common.tsx";
 import {
   BatchSizeError,
   buildMethods,
@@ -76,8 +76,6 @@ const TYPE_LABEL: Record<string, string> = {
 };
 const typeLabel = (agent: string) => TYPE_LABEL[agent] ?? agent;
 const TASK_PAGE = 100;
-const amount = (count: number, singular: string, plural = `${singular}s`) =>
-  `${count} ${count === 1 ? singular : plural}`;
 type ReviewedPolicy = { definition: PolicyDefinition; digest: string };
 
 // The guard and React must agree about which links replace the form.
@@ -122,7 +120,7 @@ function sameSetups(current: MethodDraft[], initial: MethodDraft[]) {
 export function NewBenchJob() {
   const loc = useLocation();
   const request = submissionQuery(loc.query);
-  const recovering = loc.query.has("requestId") || loc.query.has("requestJob");
+  const recovering = Boolean(request.error || request.requestId);
   const submission = useSubmissionFlow();
   const route = formRoute(loc.query, loc.hash);
   const { from, preset, preferredAgent, subset, derive, retiredDraft } = route;
@@ -136,6 +134,9 @@ export function NewBenchJob() {
     (signal) => (recovering ? Promise.resolve([]) : api.benchmarks(signal)),
     [recovering],
   );
+  const waitingForFirst =
+    !recovering && !benchmarks.loading && !benchmarks.error && benchmarks.data?.length === 0;
+  useRegistrationRefreshOnFocus(waitingForFirst, benchmarks.reload);
   const profiles = useAsync(
     (signal) => (recovering ? Promise.resolve([]) : api.authProfiles(signal)),
     [recovering],
@@ -172,7 +173,7 @@ export function NewBenchJob() {
               key={request.requestId}
               requestId={request.requestId}
               knownJobId={request.jobId}
-              progress={submission.progress}
+              knownConflict={request.conflict}
               onRetry={submission.retry}
             />
           ) : loc.query.has("taskSubset") && !subset?.length ? (
@@ -194,7 +195,12 @@ export function NewBenchJob() {
           ) : benchmarks.error ? (
             <div className="callout" role="alert">
               {benchmarks.error}
-              <button type="button" className="btn sm" onClick={benchmarks.reload}>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={benchmarks.loading}
+                onClick={benchmarks.reload}
+              >
                 Retry
               </button>
             </div>
@@ -229,6 +235,14 @@ export function NewBenchJob() {
                 <Link className="btn" href="/benchmarks?mode=add">
                   Add a benchmark
                 </Link>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={benchmarks.loading}
+                  onClick={benchmarks.reload}
+                >
+                  {benchmarks.loading ? "Checking registrations…" : "Refresh registrations"}
+                </button>
               </div>
             </Empty>
           ) : (
@@ -473,8 +487,13 @@ function NewJobForm({
       : undefined,
   );
   const current = info.data?.benchmark === benchmark ? info.data.value : undefined;
-  const registered = benchmarks.find((b) => b.name === benchmark);
+  // The linked environment may have been registered after the form opened.
+  const [discovered, setDiscovered] = useState<Benchmark[]>([]);
+  const environments = [...benchmarks, ...discovered];
+  const registered = environments.find((b) => b.name === benchmark);
   const reviewedRegistration = current?.registration ?? registered;
+  if (!registered && reviewedRegistration?.name === benchmark)
+    setDiscovered([...discovered, reviewedRegistration]);
   const tasks = current?.tasks ?? [];
   const capabilities = current?.capabilities;
   const planned = Boolean(capabilities?.embodied);
@@ -697,7 +716,7 @@ function NewJobForm({
       drafts.some((d) => !availablePolicies?.some((policy) => policy.name === d.policyRef)));
   const refreshChecks = () => {
     invalidateCheck();
-    if (!chosen && !taskSelection.required) setChosen(selected);
+    if (current && !chosen && !taskSelection.required) setChosen(selected);
     info.reload();
     compatibility.reload();
     onRefresh();
@@ -1016,7 +1035,7 @@ function NewJobForm({
                         {benchmark} (not registered)
                       </option>
                     )}
-                    {benchmarks.map((b) => (
+                    {environments.map((b) => (
                       <option key={b.name} value={b.name}>
                         {b.name} · {b.adapter.startsWith("/") ? "Custom adapter" : b.adapter}
                       </option>
@@ -1036,7 +1055,12 @@ function NewJobForm({
                 {info.error && (
                   <div className="callout" role="alert">
                     {info.error}{" "}
-                    <button className="btn sm" type="button" onClick={info.reload}>
+                    <button
+                      className="btn sm"
+                      type="button"
+                      disabled={info.loading}
+                      onClick={registered ? info.reload : refreshChecks}
+                    >
                       Retry
                     </button>
                   </div>

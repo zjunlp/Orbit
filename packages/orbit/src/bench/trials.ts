@@ -2,8 +2,19 @@
 // by changes of its Runs. Job-level operations (submit, cancel, rescore, consolidate) live in
 // BenchService and reach trials only through the public methods here.
 
-import { appendFileSync, closeSync, existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import {
+  accessSync,
+  appendFileSync,
+  type BigIntStats,
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  rmdirSync,
+  rmSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { AuthStore } from "../auth/index.ts";
 import {
@@ -36,7 +47,7 @@ import {
 import { metricValue, resolveMetrics } from "../contracts/metrics.ts";
 import { LAUNCH_PARTS } from "../harness/identity.ts";
 import { stagedDirectories } from "../lib/creation.ts";
-import { isStorageFailure, NotFoundError, UserError } from "../lib/errors.ts";
+import { isStorageFailure, NotFoundError, StorageUnavailable, UserError } from "../lib/errors.ts";
 import { nowIso } from "../lib/ids.ts";
 import { verifyInputs } from "../lib/input-pins.ts";
 import { openPrivateAppend, readRegular } from "../lib/safe-fs.ts";
@@ -147,12 +158,17 @@ function localSweGrader(job: BenchJob, trial: Trial, spec: RunSpecInput): boolea
   );
 }
 
+function stagingKey(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
 export class TrialMachine {
   private readonly deps: TrialMachineDeps;
   /** Trials being advanced, and those changed meanwhile (advanced once more afterwards). */
   private readonly busy = new Set<string>();
   private readonly again = new Set<string>();
   private readonly batchBusy = new Set<string>();
+  private readonly temporaryStaging = new Map<string, string>();
   private cleanupReports?: Set<string>;
   private readonly sampleRanks = new WeakMap<BenchJob, ReadonlyMap<string, number>>();
   private readonly deferred = new Set<string>();
@@ -174,6 +190,31 @@ export class TrialMachine {
     this.deferred.clear();
     this.pendingStops.clear();
     this.pendingChanges.clear();
+    this.temporaryStaging.clear();
+  }
+
+  /** Open Trials need a directory on restart. Only claim roots created by this process. */
+  reserveStaging(id: string, reservation?: string): void {
+    const { paths, store } = this.deps;
+    if (!reservation) ensureDataTree(paths, "bench");
+    const root = checkedRecordDirectory(paths, "bench", id);
+    const existing = lstatSync(root, { bigint: true, throwIfNoEntry: false });
+    if (!existing && !reservation) mkdirSync(root, { mode: 0o700 });
+    const stat = existing ?? lstatSync(root, { bigint: true });
+    if (!stat.isDirectory() || Number(stat.uid) !== process.getuid?.())
+      throw new StorageUnavailable(`${root}: expected a directory owned by the current user`);
+    if (reservation && reservation !== `${stat.dev}:${stat.ino}`)
+      throw new StorageUnavailable(`${root}: staging directory changed`);
+    if (existing && !reservation) {
+      try {
+        accessSync(root, constants.W_OK | constants.X_OK);
+      } catch {
+        throw new StorageUnavailable(`${root}: staging directory is not writable`);
+      }
+      return;
+    }
+    const key = stagingKey(stat);
+    store.afterCommit(() => this.temporaryStaging.set(id, key));
   }
 
   /** A failed transition retries from its last committed Trial. Other Trials can still advance. */
@@ -472,7 +513,9 @@ export class TrialMachine {
     t.endedAt = nowIso();
     const { store } = this.deps;
     store.tx(() => {
-      if (!this.saveOutcome(t)) return;
+      const last = this.saveOutcome(t);
+      store.afterCommit(() => this.cleanupStaging(t, last));
+      if (!last) return;
       const job = store.getJob(t.jobId);
       if (!job) return;
       const reason =
@@ -495,10 +538,27 @@ export class TrialMachine {
         this.deps.report(job.id, outcome.cleanup === "pending" ? t.id : undefined),
       );
     });
+  }
+
+  private cleanupStaging(t: Trial, last: boolean): void {
+    const key = this.temporaryStaging.get(t.jobId);
+    if (last) this.temporaryStaging.delete(t.jobId);
     try {
       const staging = checkedRecordDirectory(this.deps.paths, "bench", t.jobId, t.id);
+      const root = dirname(staging);
+      if (key) {
+        const stat = lstatSync(root, { bigint: true, throwIfNoEntry: false });
+        if (!stat || stagingKey(stat) !== key) return;
+      }
       rmSync(staging, { recursive: true, force: true });
       rmSync(solveInputsDirectory(staging), { recursive: true, force: true });
+      if (!last || !key || this.deps.store.hasOpenTrials(t.jobId)) return;
+      try {
+        rmdirSync(root);
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+      }
     } catch (e) {
       this.deps.log?.(`bench trial ${t.id}: staging cleanup: ${(e as Error).message}`);
     }

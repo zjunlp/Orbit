@@ -3,10 +3,10 @@ import type {
   BenchJobSubmissionInput,
   CalibrationRequestInput,
 } from "@zjunlp/orbit/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CopyButton, Link } from "../../components/ui.tsx";
 import { api, HttpError } from "../../lib/api.ts";
-import { dateTime, jobPath } from "../../lib/format.ts";
+import { amount, dateTime, jobPath } from "../../lib/format.ts";
 import { navigate, setQuery } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import {
@@ -26,7 +26,6 @@ interface SubmissionProgress {
   saved: boolean;
   pending: boolean;
   error?: string;
-  conflict?: boolean;
 }
 
 function currentRequest(requestId: string): boolean {
@@ -48,9 +47,30 @@ function matchesCalibration(job: BenchJob, request: CalibrationRequestInput, id:
   );
 }
 
+// A POST can outlive its route. Keep its draft only while pending or on the recovery page.
+const requests = new Map<string, SubmissionProgress | "conflict">();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function release(requestId: string) {
+  const progress = requests.get(requestId);
+  if (!progress || progress === "conflict" || progress.pending || currentRequest(requestId)) return;
+  // With storage denied, only retain the conflict receipt for Back/Forward.
+  if (progress.draft.conflict && !progress.saved) requests.set(requestId, "conflict");
+  else requests.delete(requestId);
+}
+
+function publish(progress: SubmissionProgress) {
+  const id = progress.draft.requestId;
+  requests.set(id, progress);
+  release(id);
+  for (const notify of listeners) notify();
+}
+
 export function useSubmissionFlow() {
-  const [progress, setProgress] = useState<SubmissionProgress | null>(null);
-  const pending = useRef(new Set<string>());
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -60,52 +80,58 @@ export function useSubmissionFlow() {
   }, []);
   const send = async (draft: SubmissionDraft, stored?: SubmissionDraft) => {
     const requestId = draft.requestId;
-    if (draft.jobId || stored?.jobId || pending.current.has(requestId)) return;
+    const current = requests.get(requestId);
+    if (
+      draft.conflict ||
+      stored?.conflict ||
+      draft.jobId ||
+      stored?.jobId ||
+      current === "conflict" ||
+      current?.draft.conflict ||
+      current?.draft.jobId ||
+      current?.pending
+    )
+      return;
     const body = frozenSubmission(draft);
     const calibration = body ? undefined : frozenCalibrationSubmission(draft);
     if (!body && !calibration) return;
     const saved = stored?.snapshot === draft.snapshot;
-    pending.current.add(requestId);
-    setProgress({ draft, saved, pending: true });
+    publish({ draft, saved, pending: true });
     let observedJobId: string | undefined;
     try {
       const job = calibration
         ? await api.benchCalibrate(calibration)
         : body && (await api.benchSubmit(body.spec, body.folder));
-      if (!job) return;
+      if (!job) throw new Error("No evaluation was returned.");
       observedJobId = job.id;
       rememberSubmissionJob(requestId, job.id, draft);
-      if (mounted.current && currentRequest(requestId)) setQuery({ requestJob: job.id });
+      if (currentRequest(requestId)) setQuery({ requestJob: job.id });
       if (calibration && !matchesCalibration(job, calibration, requestId))
         throw new Error(
           "The returned Job does not match this calibration request. Check the saved result before proceeding.",
         );
-      if (mounted.current)
-        setProgress((current) =>
-          current?.draft.requestId === requestId
-            ? {
-                ...current,
-                draft: { ...current.draft, jobId: job.id },
-                pending: false,
-              }
-            : current,
-        );
+      publish({ draft: { ...draft, jobId: job.id }, saved, pending: false });
       if (mounted.current && currentRequest(requestId)) navigate(jobPath(job.id));
     } catch (error) {
-      if (mounted.current)
-        setProgress((current) =>
-          current?.draft.requestId === requestId
-            ? {
-                draft: { ...draft, jobId: observedJobId ?? restoreSubmission(requestId)?.jobId },
-                saved,
-                pending: false,
-                error: error instanceof Error ? error.message : String(error),
-                conflict: error instanceof HttpError && error.status === 409,
-              }
-            : current,
-        );
-    } finally {
-      pending.current.delete(requestId);
+      // Older daemons returned this specific calibration conflict as a validation error.
+      const conflict =
+        error instanceof HttpError &&
+        (error.status === 409 ||
+          (calibration &&
+            error.status === 400 &&
+            error.message === "requestId already belongs to a different evaluation request"));
+      const failed: SubmissionDraft = conflict
+        ? { ...draft, conflict: true }
+        : { ...draft, jobId: observedJobId ?? restoreSubmission(requestId)?.jobId };
+      const retained = conflict ? persistSubmission(failed) : saved;
+      if (conflict && currentRequest(requestId))
+        setQuery({ requestJob: null, requestConflict: "1" });
+      publish({
+        draft: failed,
+        saved: retained,
+        pending: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   };
   const beginDraft = (freeze: (id: string, href: string) => SubmissionDraft) => {
@@ -117,11 +143,10 @@ export function useSubmissionFlow() {
     const returnHref = location.pathname + location.search + location.hash;
     const draft = freeze(requestId, returnHref);
     const saved = persistSubmission(draft);
-    setQuery({ requestId, requestJob: null });
+    setQuery({ requestId, requestJob: null, requestConflict: null });
     void send(draft, saved ? draft : undefined);
   };
   return {
-    progress,
     begin: (spec: BenchJobSubmissionInput, folder: string) =>
       beginDraft((id, href) => freezeSubmission(id, spec, folder, href)),
     beginCalibration: (request: CalibrationRequestInput) =>
@@ -133,16 +158,18 @@ export function useSubmissionFlow() {
 export function SubmissionRecovery({
   requestId,
   knownJobId,
-  progress,
+  knownConflict,
   onRetry,
 }: {
   requestId: string;
   knownJobId?: string;
-  progress: SubmissionProgress | null;
+  knownConflict?: boolean;
   onRetry: (draft: SubmissionDraft) => Promise<void>;
 }) {
   const [restored] = useState(() => restoreSubmission(requestId));
-  const active = progress?.draft.requestId === requestId ? progress : null;
+  const progress = useSyncExternalStore(subscribe, () => requests.get(requestId));
+  const active = progress === "conflict" ? undefined : progress;
+  useEffect(() => () => release(requestId), [requestId]);
   const draft = active?.draft ?? restored;
   const frozen = draft && frozenSubmission(draft);
   const calibration = draft && !frozen ? frozenCalibrationSubmission(draft) : undefined;
@@ -151,11 +178,18 @@ export function SubmissionRecovery({
   const jobId = knownJobId ?? observedJobId ?? draft?.jobId;
   const [manualCheck, setManualCheck] = useState(false);
   const waiting = active?.pending && !manualCheck;
+  const conflict = knownConflict || draft?.conflict || progress === "conflict";
+  useEffect(() => {
+    if (conflict && !knownConflict && currentRequest(requestId))
+      setQuery({ requestJob: null, requestConflict: "1" });
+  }, [requestId, conflict, knownConflict]);
   const lookup = useAsync((signal) => api.benchSubmission(requestId, signal), [requestId], {
-    enabled: !waiting,
+    enabled: !waiting && !conflict,
     resetKey: active?.pending,
   });
-  const found = lookup.error ? undefined : lookup.data?.job;
+  // Lookup by ID alone cannot prove that the inputs match until the POST settles.
+  const provisional = active?.pending && !lookup.error && lookup.data?.job;
+  const found = active?.pending || conflict || lookup.error ? undefined : lookup.data?.job;
   const mismatch = Boolean(
     found &&
       ((jobId && found.id !== jobId) ||
@@ -168,30 +202,36 @@ export function SubmissionRecovery({
     if (currentRequest(requestId)) setQuery({ requestJob: found.id });
   }, [requestId, found, mismatch]);
   const unavailable = Boolean(jobId && lookup.data && !found && !lookup.loading && !lookup.error);
-  const canRetry = Boolean(draft && original && !jobId && !found && !active?.conflict);
+  const canRetry = Boolean(draft && original && !jobId && !found && !conflict);
   const candidate = draft?.returnHref.includes("candidateBundle=");
   const bundle = frozen?.spec.methods.length === 1 ? frozen.spec.methods[0]?.bundle : undefined;
   return (
     <section className="card bench-submission" aria-label="Evaluation request recovery">
       <div className="card-h">
-        {mismatch
-          ? "Request result changed"
-          : unavailable
-            ? "Evaluation no longer available"
-            : found
-              ? "Evaluation found"
-              : active?.pending
-                ? "Submitting evaluation"
-                : "Result not confirmed"}
+        {conflict
+          ? "Request ID conflict"
+          : mismatch
+            ? "Request result changed"
+            : unavailable
+              ? "Evaluation no longer available"
+              : found
+                ? "Evaluation found"
+                : active?.pending
+                  ? "Submitting evaluation"
+                  : "Result not confirmed"}
       </div>
       <div className="card-b col" style={{ gap: 14 }}>
         <div className="row bench-wrap">
           <span>
             Request <code>{requestId}</code>
           </span>
-          <CopyButton text={requestId} label="request ID" />
+          <CopyButton text={requestId} label="Copy request ID" />
         </div>
-        {mismatch ? (
+        {conflict ? (
+          <p role="alert">
+            This request ID belongs to different inputs. Its result cannot be used for this request.
+          </p>
+        ) : mismatch ? (
           <p role="alert">
             This result does not match the saved request
             {jobId ? ` or previously confirmed evaluation ${jobId}` : ""}. No retry is available.
@@ -203,6 +243,8 @@ export function SubmissionRecovery({
           </p>
         ) : found ? (
           <p>The daemon found the saved evaluation for this request.</p>
+        ) : provisional ? (
+          <p>An evaluation has this request ID. Waiting for the daemon to confirm the inputs.</p>
         ) : waiting ? null : (
           <p>
             Check whether the daemon created this evaluation. No saved result does not prove the
@@ -214,27 +256,21 @@ export function SubmissionRecovery({
             {active.error}
           </p>
         )}
-        {lookup.error && (
+        {lookup.error && !conflict && (
           <p className="callout" role="alert">
             Could not check the result: {lookup.error}
           </p>
         )}
-        {active && !active.saved && original && !jobId && (
+        {active && !active.saved && original && !jobId && !conflict && (
           <p className="callout" role="status">
             This browser could not save the request body. You can retry the original inputs while
             this page remains open; after refresh, only result lookup will be available.
           </p>
         )}
-        {!canRetry && !jobId && !found && !active?.conflict && (
+        {!canRetry && !jobId && !found && !conflict && (
           <p className="callout" role="status">
             The original request body is unavailable or could not be saved in this browser. Only
             result lookup is available; the current form will not be used to recreate it.
-          </p>
-        )}
-        {active?.conflict && (
-          <p role="status">
-            The daemon rejected reuse of this request ID with different inputs. Check its result; do
-            not replace the saved body.
           </p>
         )}
         {original && !waiting && (
@@ -268,10 +304,10 @@ export function SubmissionRecovery({
                   <dt>Sample</dt>
                   <dd>
                     {"policyRef" in calibration
-                      ? `${calibration.samplePlan.items.length} frozen episodes`
+                      ? amount(calibration.samplePlan.items.length, "frozen episode")
                       : calibration.tasks?.length
-                        ? `${calibration.tasks.length} selected tasks`
-                        : `Up to ${calibration.sample ?? 3} sampled tasks`}
+                        ? amount(calibration.tasks.length, "selected task")
+                        : `Up to ${amount(calibration.sample ?? 3, "sampled task")}`}
                   </dd>
                   {"policyRef" in calibration ? (
                     <>
@@ -280,6 +316,12 @@ export function SubmissionRecovery({
                     </>
                   ) : (
                     <>
+                      {calibration.suite && (
+                        <>
+                          <dt>Suite</dt>
+                          <dd>{calibration.suite}</dd>
+                        </>
+                      )}
                       <dt>Seeds</dt>
                       <dd>{calibration.seeds ?? 2}</dd>
                     </>
@@ -295,18 +337,20 @@ export function SubmissionRecovery({
                 <input className="input mono" readOnly value={bundle} />
               </label>
             )}
-            <p className="muted">
-              {calibration
-                ? "Retry sends these original calibration inputs. Once accepted, the daemon reuses its saved Job."
-                : "Retry sends these saved inputs, including frozen task bytes and reviewed digests. It does not use later edits."}
-            </p>
+            {!conflict && (
+              <p className="muted">
+                {calibration
+                  ? "Retry sends these original calibration inputs. Once accepted, the daemon reuses its saved Job."
+                  : "Retry sends these saved inputs, including frozen task bytes and reviewed digests. It does not use later edits."}
+              </p>
+            )}
           </details>
         )}
-        {original && draft && !jobId && !active?.pending && (
+        {original && draft && (conflict || !jobId) && !active?.pending && (
           <p className="muted">
             <Link href={draft.returnHref}>Review original setup</Link> to adjust inputs. This opens
-            a separate setup; verify its inputs before starting a new request. Check this result
-            first to avoid creating a duplicate evaluation.
+            a separate setup; verify its inputs before starting a new request.
+            {!conflict && " Check this result first to avoid creating a duplicate evaluation."}
           </p>
         )}
         <div className="row bench-wrap">
@@ -315,14 +359,16 @@ export function SubmissionRecovery({
               Open evaluation
             </Link>
           )}
-          <button
-            className="btn"
-            type="button"
-            disabled={lookup.loading}
-            onClick={waiting ? () => setManualCheck(true) : lookup.reload}
-          >
-            {lookup.loading ? "Checking…" : "Check result"}
-          </button>
+          {!conflict && (
+            <button
+              className="btn"
+              type="button"
+              disabled={lookup.loading}
+              onClick={waiting ? () => setManualCheck(true) : lookup.reload}
+            >
+              {lookup.loading ? "Checking…" : "Check result"}
+            </button>
+          )}
           {canRetry && draft && (
             <button
               className="btn primary"

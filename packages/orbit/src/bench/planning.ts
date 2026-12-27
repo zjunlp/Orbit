@@ -24,6 +24,7 @@ import {
   type ResolvedBinding,
   type SampleIdentity,
   SeedPartitionKey,
+  submissionFieldIssue,
 } from "../contracts/index.ts";
 import { resolveMetrics } from "../contracts/metrics.ts";
 import { methodIdentity } from "../harness/identity.ts";
@@ -80,6 +81,8 @@ export async function freezePlan(
 ): Promise<FrozenPlan> {
   const parsed = BenchJobSubmission.safeParse(input);
   if (!parsed.success) throw new UserError(parsed.error.issues.map((i) => i.message).join("; "));
+  const issue = submissionFieldIssue(input, parsed.data);
+  if (issue) throw new UserError(issue);
   const folder = Folder.safeParse(opts.folder ?? "");
   if (!folder.success) throw new UserError(folder.error.issues[0]?.message ?? "invalid folder");
   const {

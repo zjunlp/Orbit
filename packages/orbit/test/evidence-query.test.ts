@@ -16,6 +16,7 @@ import { ensureHome, orbitPaths } from "../src/config/paths.ts";
 import {
   AtifTrajectory,
   BenchJob,
+  BenchReport,
   EvidenceQuery,
   type EvidenceQueryInput,
   type Outcome,
@@ -289,6 +290,59 @@ describe("evidence queries", () => {
     }
     expect(cursor).toBeUndefined();
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("decodes a pinned report once for separate inspections while keeping evidence live", async () => {
+    const f = fixture();
+    await four(f);
+    f.publish(1);
+    const read = vi.spyOn(BenchReport, "parse");
+    const query = (trial: string) =>
+      f.query({ reportRevision: 1, trials: [`job.${trial}`], include: ["agent_trajectory"] });
+    expect(tasks(await query("partial"))).toEqual(["partial"]);
+    const sample = (await query("full")).samples[0];
+    expect(sample?.evidence.agent_trajectory?.status).toBe("available");
+    const digest = sample?.evidence.agent_trajectory?.digest;
+    if (!digest) throw new Error("missing pinned trajectory");
+    await f.save("solve-full", atif("a different answer"));
+    rmSync(join(f.runs.dirs("solve-full").orbit, "trajectory", versionPath(digest)));
+    expect((await query("full")).samples[0]?.evidence.agent_trajectory?.status).toBe("changed");
+    expect(read).toHaveBeenCalledOnce();
+
+    const copy = f.store.report("job", 1);
+    if (!copy) throw new Error("missing writable report");
+    copy.methods.length = 0;
+    expect(tasks(await query("zero"))).toEqual(["zero"]);
+    f.store.deleteJob("job");
+    await expect(query("partial")).rejects.toThrow(/not found/);
+  });
+
+  it("keeps uncommitted or oversized reports out of the inspection cache", async () => {
+    const f = fixture();
+    await f.trial("a", outcome("valid", 4));
+    f.publish(1);
+    const base = f.store.report("job", 1);
+    if (!base) throw new Error("missing fixture");
+    const read = (revision: number) => f.store.report("job", revision, "view");
+    expect(() =>
+      f.store.tx(() => {
+        f.store.addReport({ ...base, revision: 2, metric: "uncommitted" });
+        expect(read(2)?.metric).toBe("uncommitted");
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    f.store.addReport({ ...base, revision: 2, metric: "committed" });
+    expect(read(2)?.metric).toBe("committed");
+    f.store.addReport({ ...base, revision: 3, aggregator: "x".repeat(4 * 1024 ** 2) });
+    expect(read(3)).not.toBe(read(3));
+    const copy = read(2);
+    expect(read(2)).toBe(copy);
+    const job = f.store.getJob("job");
+    if (!job) throw new Error("missing job");
+    f.store.deleteJob("job");
+    f.store.putJob(job);
+    f.store.addReport({ ...base, revision: 2, metric: "replacement" });
+    expect(read(2)?.metric).toBe("replacement");
   });
 
   it("never reuses a continuation after the report is withdrawn or its job deleted", async () => {

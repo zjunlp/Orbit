@@ -20,10 +20,11 @@ import { TopBar } from "../components/TopBar.tsx";
 import { Link, StateBadge } from "../components/ui.tsx";
 import {
   api,
-  type BenchJobSummaryList,
   type MethodLine,
+  type MethodRead,
   type Run,
   type RunState,
+  type SummaryRead,
 } from "../lib/api.ts";
 import { ago, isActive, jobPath, runPath, runTitle, STATE_LABEL, STATES } from "../lib/format.ts";
 import { reloadRuns, useRuns, useRunsState } from "../lib/runs-store.ts";
@@ -75,25 +76,34 @@ export function recentChanges(lines: MethodLine[], n = 5) {
     .slice(0, n);
 }
 
-const inProgress = (job: BenchJobSummaryList["jobs"][number]) =>
+const inProgress = (job: SummaryRead["jobs"][number]) =>
   job.state === "running" || job.summary.some((s) => s.pending > 0);
 
+interface OverviewJobs {
+  jobs: SummaryRead["jobs"];
+  page: SummaryRead;
+  older?: SummaryRead[];
+}
+
 /** Backfill only the visible activity slots, including older jobs that are being verified again. */
-export async function overviewJobs(signal: AbortSignal) {
-  const page = await api.benchJobSummaries({}, signal);
+export async function overviewJobs(
+  signal: AbortSignal,
+  previous?: OverviewJobs,
+): Promise<OverviewJobs> {
+  const page = await api.benchJobSummaries({}, signal, previous?.page);
   const before = page.next;
   const limit = 5 - page.jobs.filter(inProgress).length;
-  if (!before || limit <= 0) return page.jobs;
+  if (!before || limit <= 0) return { jobs: page.jobs, page };
   const older = await Promise.all(
-    (["running", "verifying"] as const).map((state) =>
-      api.benchJobSummaries({ before, state, limit }, signal),
+    (["running", "verifying"] as const).map((state, i) =>
+      api.benchJobSummaries({ before, state, limit }, signal, previous?.older?.[i]),
     ),
   );
   const jobs = new Map(older.flatMap((p) => p.jobs).map((job) => [job.id, job]));
   const active = [...jobs.values()].sort((a, b) =>
     a.createdAt === b.createdAt ? b.id.localeCompare(a.id) : a.createdAt < b.createdAt ? 1 : -1,
   );
-  return page.jobs.concat(active.slice(0, limit));
+  return { jobs: page.jobs.concat(active.slice(0, limit)), page, older };
 }
 
 export function Overview() {
@@ -102,10 +112,14 @@ export function Overview() {
     pollMs: 10000,
   });
   const agents = useAsync(api.agentCatalog, [], { poll: true, pollMs: 20000 });
-  const methods = useAsync((signal) => api.methods(undefined, signal), [], {
-    poll: true,
-    pollMs: 20000,
-  });
+  const methods = useAsync<MethodRead>(
+    (signal, previous) => api.methods(undefined, signal, previous),
+    [],
+    {
+      poll: true,
+      pollMs: 20000,
+    },
+  );
   const jobs = useAsync(overviewJobs, [], { poll: true, pollMs: 5000 });
   const runs = useRuns();
   const { loaded: runsLoaded, connected, error, receivedAt, refreshing } = useRunsState();
@@ -114,7 +128,7 @@ export function Overview() {
   const products = catalog.data?.supported ?? [];
   const families = new Set(products.map((p) => p.id)).size;
   const agentList = agents.data?.agents ?? [];
-  const lines = (methods.data ?? []).filter((l) => l.revisions.length);
+  const lines = (methods.data?.methods ?? []).filter((l) => l.revisions.length);
   const loaded = catalog.data && agents.data && jobs.data && methods.data;
   const failures = [
     { label: "Benchmarks", request: catalog },
@@ -122,8 +136,8 @@ export function Overview() {
     { label: "Evaluation configurations", request: methods },
     { label: "Evaluations", request: jobs },
   ].filter(({ request }) => request.error);
-  const realJobs = (jobs.data ?? []).filter((j) => !j.spec.calibration);
-  const running = (jobs.data ?? []).filter(inProgress);
+  const realJobs = (jobs.data?.jobs ?? []).filter((j) => !j.spec.calibration);
+  const running = (jobs.data?.jobs ?? []).filter(inProgress);
   const review = realJobs
     .filter((j) => j.state !== "running")
     .filter((j) => j.summary.some((s) => s.invalid > 0 || s.unknown > 0))

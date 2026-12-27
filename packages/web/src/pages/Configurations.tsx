@@ -11,7 +11,7 @@ import { PageHeader } from "../components/PageHeader.tsx";
 import { ReadStatus } from "../components/ReadStatus.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import { CopyButton, Empty, Link, Loading } from "../components/ui.tsx";
-import { api, type MethodLine, type MethodRevisionEntry } from "../lib/api.ts";
+import { api, type MethodLine, type MethodRead, type MethodRevisionEntry } from "../lib/api.ts";
 import { ago, dateTime, jobPath, trialPath } from "../lib/format.ts";
 import { setQuery, useLocation } from "../lib/router.ts";
 import { useHorizontalScroll, useScrollRestore } from "../lib/scroll.ts";
@@ -64,9 +64,9 @@ export function benchmarkSeries(
 export function ConfigurationsPage() {
   const loc = useLocation();
   const requestedMetric = loc.query.get("metric") ?? undefined;
-  const methods = useAsync(
-    async (signal) => ({
-      methods: await api.methods(requestedMetric, signal),
+  const methods = useAsync<MethodRead & { receivedAt: string }>(
+    async (signal, previous) => ({
+      ...(await api.methods(requestedMetric, signal, previous)),
       receivedAt: new Date().toISOString(),
     }),
     [requestedMetric],

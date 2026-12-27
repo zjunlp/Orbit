@@ -1138,6 +1138,26 @@ it("migrates the persistent unique identity index with an intact backup and ordi
   }
 });
 
+it("rejects misspelled resource requests before preflight, queueing or reserving a request", async () => {
+  const f = await fixture();
+  const requestId = randomUUID();
+  for (const manual of [false, true]) {
+    const bad = { ...spec, manual, resources: { cpus: 2, memGb: 6, gpu: 1 } };
+    const error = { status: 400, message: expect.stringContaining("resources") };
+    await expect(f.client.check(bad)).rejects.toMatchObject(error);
+    await expect(f.client.submit(bad)).rejects.toMatchObject(error);
+    await expect(f.client.submit({ requestId, spec: bad })).rejects.toMatchObject(error);
+  }
+  expect(f.admission).not.toHaveBeenCalled();
+  expect(f.store.listRuns()).toEqual([]);
+  expect((await f.client.runSubmission(requestId)).run).toBeNull();
+  const accepted = await f.client.submit({ requestId, spec: { ...spec, resources: { cpus: 2 } } });
+  expect(accepted.spec.resources).toEqual({ cpus: 2, memGB: 16, gpus: 0, devices: [] });
+  expect(
+    RunSpec.parse({ ...spec, resources: { ...spec.resources, retired: true } }).resources,
+  ).toEqual({ ...spec.resources, devices: [] });
+});
+
 it("rejects retired Warm submissions and preflight without persisting an ordinary Run", async () => {
   const f = await fixture();
   const retired = { ...spec, timeoutMin: 10, warm: { idleTimeoutMin: 10 } };

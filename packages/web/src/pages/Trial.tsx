@@ -261,7 +261,7 @@ function TrialView({
     );
   const deriveLegacy = async () => {
     try {
-      const lines = await api.methods();
+      const { methods: lines } = await api.methods();
       const revision = lines
         .flatMap((line) => line.revisions)
         .find((r) => r.results.some((x) => x.job === job.id && x.method === trial.method));

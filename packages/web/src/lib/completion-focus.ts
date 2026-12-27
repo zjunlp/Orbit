@@ -1,13 +1,13 @@
 export interface CompletionFocus {
-  finish: (target: HTMLElement | null) => void;
+  finish: (target: HTMLElement | null) => boolean;
   cancel: () => void;
 }
 
 // Observe intent only while this operation is pending, including disabled-button blur.
-export function beginCompletionFocus(keyboard = false): CompletionFocus {
+export function beginCompletionFocus(explicit = false): CompletionFocus {
   const origin = document.activeElement;
   const href = window.location.href;
-  let eligible = keyboard || (origin instanceof HTMLElement && origin.matches(":focus-visible"));
+  let eligible = explicit || (origin instanceof HTMLElement && origin.matches(":focus-visible"));
   const cancel = () => {
     eligible = false;
     document.removeEventListener("keydown", cancel, true);
@@ -41,6 +41,7 @@ export function beginCompletionFocus(keyboard = false): CompletionFocus {
         (document.activeElement === origin || document.activeElement === document.body);
       cancel();
       if (focus) target?.focus();
+      return Boolean(focus);
     },
   };
 }

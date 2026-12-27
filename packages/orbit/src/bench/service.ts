@@ -26,6 +26,7 @@ import {
   type BenchJobCursor,
   type BenchJobDetail,
   type BenchJobFilter,
+  type BenchJobHeader,
   type BenchJobList,
   type BenchJobMethodsList,
   type BenchJobPoll,
@@ -55,7 +56,6 @@ import {
   Folder,
   type FolderExportResult,
   type FolderMoveResult,
-  isAgentMethod,
   isCliMethod,
   type Method,
   MethodAgent,
@@ -80,7 +80,7 @@ import { AUTH_TEST_GROUP, type RunChange, type RunService } from "../runs/servic
 import type { AgentFailure } from "../sessions/index.ts";
 import type { Store } from "../store/index.ts";
 import { gitSource } from "../workspace/snapshot.ts";
-import { catalogEntry } from "./catalog.ts";
+import { catalogEntry, catalogHistory } from "./catalog.ts";
 import { solveVerdict } from "./classify.ts";
 import {
   benchGroup,
@@ -102,7 +102,7 @@ import {
 import { contentReview } from "./library/content.ts";
 import { BenchmarkLibrary } from "./library/index.ts";
 import { usesHarbor } from "./library/preparation-recipes.ts";
-import { benchmarkReviewDigest, matchesRegistration } from "./library/registry.ts";
+import { benchmarkReviewDigest } from "./library/registry.ts";
 import { freezePlan, methodAgent, type PlanningDeps } from "./planning.ts";
 import { retainedSolveDigest } from "./portable.ts";
 import { readSchedule } from "./schedule-worker.ts";
@@ -387,7 +387,7 @@ export class BenchService {
     const plan = await freezePlan(this.planning, input, opts, submission);
     // An adapter may take longer than the cached disk reading to prepare a plan.
     await requireStateDisk(this.deps.paths);
-    return createWithId(ensureDataTree(this.deps.paths, "bench"), (id, keep) => {
+    return createWithId(ensureDataTree(this.deps.paths, "bench"), (id, keep, reservation) => {
       const job = { ...plan.job, id };
       const { spec } = job;
       const created: Trial[] = [];
@@ -397,6 +397,7 @@ export class BenchService {
         if (existing) return existing;
         this.deps.store.putJob(job, "create");
         this.deps.store.afterCommit(keep);
+        if (!plan.tasksFile) this.trials.reserveStaging(id, reservation);
         let n = 0;
         const slots = trialSlots(spec);
         for (const { sample, method } of slots) {
@@ -618,13 +619,9 @@ export class BenchService {
     };
   }
 
-  private catalogEvidence(uses: (m: Method) => boolean, refresh: string[] = []) {
+  private catalogEvidence(refresh: string[] = []) {
     const benchmarks = this.library.registry.list();
-    const history = this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name));
-    const jobs = this.withSummaries(
-      history,
-      history.filter((j) => !j.spec.calibration && j.spec.methods.some(uses)),
-    );
+    const jobs = this.deps.store.benchmarkJobs(benchmarks.map((b) => b.name));
     const setups = benchmarks.map((benchmark) => {
       this.library.refreshListing(benchmark, refresh.includes(benchmark.name));
       return { benchmark, listing: this.library.listing(benchmark) };
@@ -634,23 +631,27 @@ export class BenchService {
 
   /** Product support plus local registrations and their separate execution evidence. */
   catalog(refresh: string[] = []): BenchCatalog {
-    const { benchmarks, setups, jobs } = this.catalogEvidence(isAgentMethod, refresh);
+    const { benchmarks, setups, jobs } = this.catalogEvidence(refresh);
     const byBenchmark = Map.groupBy(jobs, (j) => j.spec.benchmark);
-    const entries = setups.map(({ benchmark: b, listing }) => {
-      const own = byBenchmark.get(b.name) ?? [];
-      const matches = matchesRegistration(
-        b,
-        listing.data ? contentReview(listing.data) : undefined,
-      );
-      const matching = own.filter((job) => job.spec.calibration && matches(job));
+    const histories = setups.map(({ benchmark, listing }) =>
+      catalogHistory(benchmark, listing, byBenchmark.get(benchmark.name) ?? []),
+    );
+    const latest = new Set<string>();
+    for (const { groups } of histories)
+      for (const group of groups.values()) latest.add(group.latest.id);
+    const summaries = this.deps.store.historySummaries(jobs.filter((job) => latest.has(job.id)));
+    const entries = histories.map((history) => {
+      const matching = history.matching.filter((job) => job.spec.calibration);
       const selected = [
         ...matching.filter((j) => j.spec.calibration?.mode !== "policy").slice(0, 5),
         ...matching.filter((j) => j.spec.calibration?.mode === "policy").slice(0, 5),
       ];
       const calibrations = selected
-        .map((j) => this.calibrations.report(j, this.deps.store.trials(j.id)))
+        .map(({ id }) =>
+          this.calibrations.report(this.jobRecord(id).job, this.deps.store.trials(id)),
+        )
         .filter((r) => r !== null);
-      return catalogEntry(b, listing, own, calibrations);
+      return catalogEntry(history, summaries, calibrations);
     });
     return { entries, supported: this.library.supported(benchmarks) };
   }
@@ -670,7 +671,7 @@ export class BenchService {
         return false;
       }
     };
-    const jobs = this.deps.store.methodJobs();
+    const jobs = this.deps.store.agentJobs();
     return agentCatalog(
       infos,
       this.withSummaries(
@@ -706,8 +707,14 @@ export class BenchService {
 
   /** Which CLI Agent can take which registered benchmark, by the submission checks. */
   compatibility(): BenchCompatibility {
-    const { setups, jobs } = this.catalogEvidence(isCliMethod);
-    return compatibility(this.agents.list(), setups, jobs, this.deps.auth?.list() ?? []);
+    const { setups, jobs } = this.catalogEvidence();
+    const cli = jobs.filter((j) => !j.spec.calibration && j.spec.methods.some(isCliMethod));
+    return compatibility(
+      this.agents.list(),
+      setups,
+      this.withSummaries(jobs, cli),
+      this.deps.auth?.list() ?? [],
+    );
   }
 
   /** Method lines with revisions and results compared with the previous revision. */
@@ -725,7 +732,7 @@ export class BenchService {
     };
   }
 
-  private withSummaries(jobs: BenchJob[], selected = jobs) {
+  private withSummaries<T extends BenchJobHeader>(jobs: T[], selected = jobs) {
     const summaries = this.deps.store.historySummaries(selected);
     return jobs.map((job) => ({ ...job, summary: summaries.get(job.id) ?? [] }));
   }
@@ -1007,6 +1014,7 @@ export class BenchService {
         throw new UserError(
           `nothing to rescore${out.skipped.length ? `: ${out.skipped.map((x) => `${x.trial} ${x.reason}`).join("; ")}` : ""}`,
         );
+      this.trials.reserveStaging(id);
       this.deps.store.afterCommit(() => this.trials.advanceAll(out.trials));
     });
     return out;
@@ -1075,7 +1083,7 @@ export class BenchService {
       return cached;
     const state = store.jobState(id);
     if (!state) throw new NotFoundError(`bench job not found: ${id}`);
-    if (revision !== undefined) return store.report(id, revision);
+    if (revision !== undefined) return store.report(id, revision, "view");
     return this.currentReport(id, state, store.hasDueReport(id), cached);
   }
 

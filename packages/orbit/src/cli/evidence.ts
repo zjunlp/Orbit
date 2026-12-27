@@ -1,32 +1,19 @@
-import { readFileSync } from "node:fs";
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
 import { EvidenceQuery, type EvidenceQueryInput } from "../contracts/index.ts";
 import { compactTable as table } from "./format.ts";
-import { collect, integer, resolveCliPath } from "./options.ts";
-import { readBounded } from "./task-file.ts";
+import { collect, integer } from "./options.ts";
+import { decodeText, parseJson, readBounded, readInput } from "./task-file.ts";
 
 const MAX_QUERY_BYTES = 4 * 1024 * 1024;
 
-async function readQuery(file: string, input: AsyncIterable<Buffer> = process.stdin) {
-  let bytes: Buffer;
-  if (file !== "-") bytes = readBounded(file, MAX_QUERY_BYTES);
-  else {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of input) {
-      size += chunk.length;
-      if (size > MAX_QUERY_BYTES)
-        throw new Error(`evidence query exceeds ${MAX_QUERY_BYTES} bytes`);
-      chunks.push(chunk);
-    }
-    bytes = Buffer.concat(chunks);
-  }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as EvidenceQueryInput;
+async function readQuery(file: string) {
+  const bytes = await readInput(file, "evidence query", MAX_QUERY_BYTES);
+  return parseJson("evidence query", bytes) as EvidenceQueryInput;
 }
 
 function lines(path: string): string[] {
-  const values = readFileSync(resolveCliPath(path, "input"), "utf8")
+  const values = decodeText("--tasks-file", readBounded(path))
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);

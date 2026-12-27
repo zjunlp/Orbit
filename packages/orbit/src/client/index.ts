@@ -163,6 +163,13 @@ export function submissionRejected(status: number | undefined): boolean {
   return status !== undefined && status >= 400 && status < 500 && status !== 408;
 }
 
+export function artifactPathParts(path: string) {
+  const parts = path.split("/");
+  if (path.includes("\\") || parts.some((part) => !part || part === "." || part === ".."))
+    throw new Error("artifact path must be relative without empty, '.' or '..' components");
+  return parts;
+}
+
 export class OrbitClient {
   readonly info: DaemonInfo;
 
@@ -303,9 +310,7 @@ export class OrbitClient {
   artifacts = (id: string, path?: string) =>
     this.call(Artifacts, `/runs/${enc(id)}/artifacts${path ? `?path=${enc(path)}` : ""}`);
   async file(id: string, path: string): Promise<Response> {
-    const parts = path.split("/");
-    if (path.includes("\\") || parts.some((part) => !part || part === "." || part === ".."))
-      throw new Error("artifact path must be relative without empty, '.' or '..' components");
+    const parts = artifactPathParts(path);
     const response = await fetch(
       `${this.info.url}${API_PREFIX}/runs/${enc(id)}/files/${parts.map(enc).join("/")}`,
       {

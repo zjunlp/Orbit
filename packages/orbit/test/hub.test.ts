@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { benchIdentity } from "../src/bench/catalog.ts";
 import {
   agentBlocker,
@@ -513,6 +513,27 @@ function comparisonFixture() {
   const newer = () => methodLines([a, b], read)[0]?.revisions[0]?.results[0];
   return { a, b, trials, read, newer };
 }
+
+it("skips trial reads for one Agent revision with unversioned baselines", () => {
+  const f = comparisonFixture();
+  f.b.revisions = { ...f.a.revisions };
+  for (const j of [f.a, f.b]) {
+    j.spec.methods.push({ name: "blank", agent: "empty" }, { name: "gold", agent: "oracle" });
+    j.summary.push(summary("blank", 2), summary("gold", 2));
+  }
+  const read = vi.fn(f.read);
+  const lines = methodLines([f.a, f.b], read);
+  expect(read).not.toHaveBeenCalled();
+  expect(lines.map((line) => line.name)).toEqual(["sol"]);
+  expect(lines[0]?.revisions[0]?.results.map((r) => r.versus)).toEqual([null, null]);
+
+  f.b.spec.lineage.sol = { parent: f.a.revisions.sol?.revision, informedBy: [] };
+  const results = methodLines([f.a, f.b], read)[0]?.revisions[0]?.results;
+  expect(results?.[1]?.versus?.job).toBe("a");
+  delete f.b.spec.lineage.sol;
+  delete f.b.revisions.sol;
+  expect(f.newer()?.versus?.job).toBe("a");
+});
 
 it("compares only matching source and scoring conditions and identifies actual subsets", () => {
   const f = comparisonFixture();

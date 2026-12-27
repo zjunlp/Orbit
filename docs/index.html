@@ -462,7 +462,8 @@
               <a class="guide" href="guide/index.html#faq-directory"><span data-en="Resolve a directory or name conflict">排查目录或名称冲突</span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <div>
-              <div class="command"><pre><code id="tutorial">orbit bench init demo <span>"$HOME/orbit-demo"</span></code></pre><button type="button" class="copy" data-copy="tutorial" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
+              <div class="command"><pre><code id="tutorial">demo_home=$(cd "$HOME" &amp;&amp; pwd -P) &amp;&amp;
+orbit bench init demo <span>"$demo_home/orbit-demo"</span></code></pre><button type="button" class="copy" data-copy="tutorial" aria-label="复制命令" title="复制命令"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#clipboard"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#check"/></svg></button></div>
               <small data-en="No GPU or model account required. If the image is missing, run docker pull python:3.12-slim or load it offline before calibration.">无需 GPU 或模型账号。若本机缺少镜像，请在校准前执行 docker pull python:3.12-slim 或离线导入。</small>
             </div>
           </div>

@@ -194,6 +194,7 @@ try {
   assert.equal(await clipboard(), cliCommand(run, true));
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
       value: {
         writeText: async () => {
           throw new Error("Synthetic clipboard denial");
@@ -202,7 +203,17 @@ try {
     });
   });
   await page.getByRole("button", { name: "Copy check command", exact: true }).click();
-  await page.getByText("Copy failed — clipboard needs a secure context", { exact: true }).waitFor();
+  assert(await page.evaluate(() => window.isSecureContext));
+  await page
+    .getByText("Copy failed. Check your browser’s clipboard permissions.", { exact: true })
+    .waitFor();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+  });
+  await page.getByRole("button", { name: "Copy check command", exact: true }).click();
+  await page
+    .getByText("Copy failed. Clipboard access is unavailable in this browser.", { exact: true })
+    .waitFor();
   assert.deepEqual(await download(), run.spec);
   await page.getByRole("button", { name: "Close", exact: true }).click();
   run.spec.env = { LONG_VALUE: "中".repeat(360000) };

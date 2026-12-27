@@ -71,6 +71,10 @@ function methodsOf(job: BenchJob, warnings: string[]): ExperimentMethod[] {
       warnings.push(
         `${m.name}: the ${m.agent} release is unknown (it installed in the run without a pin); a rerun may use a different release.`,
       );
+    if (cli && m.model === undefined && rev?.basis.model?.trim())
+      warnings.push(
+        `Method ${m.name} used auth profile ${m.auth} with default model ${rev.basis.model}. Changing the profile can change the model on rerun. Use --strict to require the original identity.`,
+      );
     if (rev?.identity && !rev.identity.exact)
       warnings.push(`${m.name}: identity is not exact (${rev.identity.inexact.join("; ")}).`);
     return {

@@ -72,11 +72,12 @@ export function parseMethod(text: string): Record<string, string> {
 }
 
 const MAX_JOB_FILE_BYTES = 64 * 1024 * 1024;
+const InputMethod = Method.strict();
 
 function jobMethods(flags: string[], file?: string) {
   const methods: BenchJobSubmissionInput["methods"] = [];
   const add = (method: unknown, source: string) => {
-    checkInput(Method, method, source);
+    checkInput(InputMethod, method, source);
     methods.push(method);
   };
   for (const flag of flags) add(parseMethod(flag), "--method");

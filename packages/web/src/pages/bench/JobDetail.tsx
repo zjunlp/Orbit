@@ -382,7 +382,7 @@ export function BenchJobDetail({ id }: { id: string }) {
                 </div>
               )}
               {(timing || (live && tab === "trials")) && (
-                <ResourceUsage key={`usage:${id}`} id={id} finished={finished} />
+                <ResourceUsage key={`usage:${id}`} job={job} trials={trials} />
               )}
             </>
           )}

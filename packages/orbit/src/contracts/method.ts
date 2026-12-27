@@ -5,12 +5,9 @@ import { AgentVersion } from "./agent.ts";
 import { Candidate } from "./candidate.ts";
 import { EnvName, ProfileName } from "./common.ts";
 import { ContentDigest, PolicyDefinition } from "./embodied.ts";
+import { isCliMethod } from "./naming.ts";
 
-/**
- * Method kinds that are not Agent CLIs. They cannot be registered as Agent names (`policy` is
- * reserved for independently registered model services).
- */
-export const RESERVED_METHOD_AGENTS = ["external", "oracle", "empty", "policy"] as const;
+export { isAgentMethod, isCliMethod, RESERVED_METHOD_AGENTS } from "./naming.ts";
 
 /**
  * A method's `agent`: a special kind, or the name of a registered Agent (checked against the
@@ -168,16 +165,3 @@ export const MethodLineage = z.object({
 });
 
 export type MethodLineage = z.infer<typeof MethodLineage>;
-
-export function isAgentMethod(m: { agent: string; policySnapshot?: { kind?: string } }): boolean {
-  return (
-    isCliMethod(m) ||
-    m.agent === "external" ||
-    (m.agent === "policy" && m.policySnapshot?.kind !== "calibration")
-  );
-}
-
-/** Any method whose agent is not a reserved kind runs an Agent CLI from the registry. */
-export function isCliMethod(m: { agent: string }): boolean {
-  return !(RESERVED_METHOD_AGENTS as readonly string[]).includes(m.agent);
-}

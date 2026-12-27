@@ -478,6 +478,15 @@ describe("adapter Run planning", () => {
     expect(() =>
       toRunSpec({ command: ["true"] }, oracle, b, "solve", () => requireAgent("codex")),
     ).toThrow(/image/);
+    expect(() =>
+      toRunSpec(
+        { image: "x", command: ["true"], resources: { memGb: 6 } },
+        oracle,
+        b,
+        "solve",
+        () => requireAgent("codex"),
+      ),
+    ).toThrow(/resources/);
     expect(AdapterRunSpec.safeParse({ command: ["true"], auth: "p" }).success).toBe(false);
     expect(AdapterRunSpec.safeParse({ image: "x" }).success).toBe(false);
     const badAfter = {

@@ -63,8 +63,12 @@ When a release is no longer needed for runs or replays, remove it with
 
 ## Export an experiment config
 
-Replace `JOB1` and `JOB2` with your job IDs and choose a new filename. An existing output
-file will be overwritten.
+Replace `JOB1` and `JOB2` with your job IDs. For an existing regular file, Orbit checks
+that the file has no other links and replaces it only after writing the complete export
+beside it. The new file keeps the original read, write and execute bits. Replacement creates
+a new inode, so ownership, ACLs and extended attributes may change. Orbit needs read, write
+and search access to the directory. The file itself cannot be a symbolic link. If the
+destination changes during export, check the file before retrying.
 
 ```bash
 orbit bench export-config JOB1 JOB2 -o study.yaml
@@ -92,13 +96,19 @@ Each job in the file lists:
 | `methods` | Agent, release (`agentVersion`, `pinned`), CLI `--version`, model, effort, auth profile name and kind, bundle digest, revision, exact identity, lineage |
 | `results` | Per-method trials, valid/invalid counts, metric means and the benchmark's official value |
 | `rerun` | A submission with the same tasks, methods, sample plan and settings, explicit release pins, observed Codex and Claude Code versions, registration and resource settings digest, and any benchmark content digest |
-| `warnings` | What could not be pinned (unknown release, unreadable content, uncommitted benchmark source) |
+| `warnings` | What could not be pinned (profile default model, unknown release, unreadable content, uncommitted benchmark source) |
 
 `setup` lists the commands to prepare another node. The `orbit pull` commands keep the recorded
 dataset versions, resolved repository commits and Hugging Face file filters. For a direct file,
 the command uses the saved SHA-256 if available. Add `--plan` to a pull command to preview it
 without downloading. Follow the remaining commands to install Agent releases, prepare supported
 benchmarks and check the rerun. Credentials stay out of the export. Auth profiles appear by name.
+
+When a CLI method inherits its model from an auth profile, the export shows the recorded model
+under `methods` and warns that changing the profile can change the model on rerun. The `rerun`
+block keeps `model` omitted because an explicit model can change an adapter's command. Check the
+profile on the target node. Use `--strict` during both the check and the rerun to require the
+original identity.
 
 ## Rerun
 
@@ -110,6 +120,11 @@ orbit bench rerun study.yaml -f reruns/round3 --check
 
 By default, all exported jobs are selected. To narrow the selection, add `--job JOB1` to
 both commands. Apply `--strict` to both for exact identities. Only `--check` prevents submission.
+
+Supply a regular UTF-8 YAML or JSON file, or use `-` to read it from standard input.
+Orbit checks each `rerun` block and its methods before selecting jobs. A misspelling such as
+`task` for `tasks` or `agentVerison` for `agentVersion` stops the command before submission.
+Adapter-specific settings belong under `options`.
 
 After reviewing the check, run the following **once**. It creates one new evaluation per
 selected job and can incur model charges. Save the [recovery token](#resume-an-interrupted-batch).

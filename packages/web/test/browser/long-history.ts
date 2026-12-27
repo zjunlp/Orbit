@@ -89,7 +89,7 @@ let fail = false;
 let running = false;
 const reportReads: string[] = [];
 let rescored = false;
-let published = false;
+const published: (typeof history.report)[] = [];
 const queued = {
   ...conversationRun("solve-4999"),
   state: "queued",
@@ -163,8 +163,7 @@ await page.route("**/api/v1/**", async (route) => {
     const reports = [report];
     if (rescored && job.id === small.job.id)
       reports.push(buildReport(job, trials, "rescore", 2, job.createdAt));
-    if (published && job.id === small.job.id)
-      reports.push(buildReport(job, trials, "rescore", 3, job.createdAt));
+    if (job.id === small.job.id) reports.push(...published);
     if (url.searchParams.get("view") === "versions")
       return route.fulfill({ json: { reports: reports.map((r) => BenchReportVersion.parse(r)) } });
     const revision = url.searchParams.get("revision");
@@ -283,7 +282,13 @@ try {
     .locator('select[aria-label="Report version"] option[value="2"]')
     .waitFor({ state: "attached" });
   delete history.job.reportDue;
-  published = true;
+  sample.outcome.cleanup = "failed";
+  published.push(
+    buildReport(history.job, history.trials, "rescore", 3, history.job.createdAt, (id) => ({
+      ...conversationRun(id),
+      cleanup: id === sample.solveRunId ? "failed" : "done",
+    })),
+  );
   await page.clock.fastForward(16_000);
   await page.getByText("Saved report r3", { exact: false }).waitFor();
   assert.deepEqual(reportReads.sort(), [
@@ -292,6 +297,26 @@ try {
     "?view=versions",
     "?view=versions",
   ]);
+
+  // Cleanup repair and backfill can both finish between polls without another attempt.
+  const blocked = page.getByText(/SDK delivery blocked/);
+  await blocked.waitFor();
+  reportReads.length = 0;
+  sample.outcome.cleanup = "done";
+  published.push(
+    buildReport(history.job, history.trials, "backfill", 4, history.job.createdAt, conversationRun),
+  );
+  await page.clock.fastForward(61_000);
+  const picker = page.getByLabel("Report version");
+  await picker.locator('option[value="4"]').waitFor({ state: "attached" });
+  assert.equal(await picker.inputValue(), "3");
+  assert(await blocked.isVisible());
+  const nextRead = reads + 1;
+  await page.clock.fastForward(61_000);
+  await seen(nextRead);
+  await picker.selectOption("");
+  await blocked.waitFor({ state: "hidden" });
+  assert.deepEqual(reportReads, ["?view=versions"]);
 
   const largeUrl = `${origin}/bench/large`;
   const nav = page.locator(".trial-nav");

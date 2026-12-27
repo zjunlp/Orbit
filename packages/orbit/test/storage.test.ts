@@ -48,6 +48,88 @@ it("inspects an uninitialized home offline and configures its first directory", 
   expect(statSync(join(home, "config.json")).mode & 0o777).toBe(0o600);
 });
 
+it("distinguishes omitted config arguments from explicit empty strings", async () => {
+  const home = join(root, "empty-arguments");
+  expect((await cli(home, "data")).stdout.trim()).toBe(join(home, "data"));
+  await expect(cli(home, "data", "")).rejects.toMatchObject({
+    stderr: expect.stringContaining("config data requires a path"),
+  });
+  await expect(cli(home, "", join(root, "ignored"))).rejects.toMatchObject({
+    stderr: expect.stringContaining('unknown config key ""'),
+  });
+  expect(existsSync(home)).toBe(false);
+});
+
+it("rejects a data path that climbs out of a linked directory onto a different disk", async () => {
+  const user = join(root, "linked-parent");
+  const home = join(user, ".orbit");
+  const disk = join(root, "large-disk");
+  mkdirSync(user);
+  mkdirSync(join(disk, "old"), { recursive: true });
+  symlinkSync(join(disk, "old"), join(user, "link"));
+  const path = "link/../data";
+  for (const value of [path, `~/${path}`, `${user}/${path}`]) {
+    await expect(
+      promisify(execFile)(
+        process.execPath,
+        [join(import.meta.dirname, "../src/bin.ts"), "config", "data", value],
+        { cwd: user, env: { PATH: process.env.PATH, HOME: user, ORBIT_HOME: home } },
+      ),
+    ).rejects.toMatchObject({
+      stderr: expect.stringMatching(/config data.*symbolic link.*absolute path/),
+    });
+  }
+  expect(() => orbitPaths({ ORBIT_HOME: home, ORBIT_DATA: `${user}/link/old/../../data` })).toThrow(
+    /ORBIT_DATA.*symbolic link.*absolute path/,
+  );
+  expect(readdirSync(user)).toEqual(["link"]);
+  expect(readdirSync(disk)).toEqual(["old"]);
+});
+
+it("refuses to create a second history when a home path crosses a linked parent", async () => {
+  const user = join(root, "logical");
+  const disk = join(root, "physical");
+  mkdirSync(user);
+  mkdirSync(join(disk, "old"), { recursive: true });
+  symlinkSync(join(disk, "old"), join(user, "link"));
+  const ambiguous = `${user}/link/subdir/../../history`;
+  for (const [key, value] of [
+    ["ORBIT_HOME", "link/../history"],
+    ["ORBIT_HOME", ambiguous],
+    ["HOME", ambiguous],
+  ] as const) {
+    await expect(
+      promisify(execFile)(
+        process.execPath,
+        [join(import.meta.dirname, "../src/bin.ts"), "config", "max-docker-runs", "2"],
+        { cwd: user, env: { PATH: process.env.PATH, HOME: user, [key]: value } },
+      ),
+    ).rejects.toMatchObject({
+      stderr: expect.stringMatching(new RegExp(`^orbit: ${key}.*symbolic link`)),
+    });
+  }
+  expect(orbitPaths({ ORBIT_HOME: user, HOME: ambiguous }).home).toBe(user);
+  expect(readdirSync(user)).toEqual(["link"]);
+  expect(readdirSync(disk)).toEqual(["old"]);
+});
+
+it("keeps ordinary parent paths, equivalent links and the meaning of existing settings", async () => {
+  const home = join(root, "saved-parent");
+  const disk = join(root, "same-parent");
+  mkdirSync(home);
+  mkdirSync(join(disk, "old"), { recursive: true });
+  symlinkSync(join(disk, "old"), join(disk, "link"));
+  symlinkSync(join(disk, "old"), join(home, "link"));
+  writeFileSync(join(home, "config.json"), JSON.stringify({ dataDir: `${home}/link/../data` }));
+  expect(orbitPaths({ ORBIT_HOME: home }).data).toBe(join(home, "data"));
+  const data = join(disk, "data");
+  expect(orbitPaths({ ORBIT_HOME: `${disk}/link/../data` }).home).toBe(data);
+  expect(orbitPaths({ ORBIT_HOME: "", HOME: `${disk}/old/..` }).home).toBe(join(disk, ".orbit"));
+  await cli(home, "data", `${disk}/old/../data`);
+  expect(readdirSync(data)).toEqual([]);
+  expect(orbitPaths({ ORBIT_HOME: home, ORBIT_DATA: `${disk}/link/../data` }).data).toBe(data);
+});
+
 it.each(["", "relative/home"])(
   "never creates state in the working directory for HOME=%j",
   async (value) => {
@@ -298,6 +380,27 @@ it("rejects data paths that would occupy a state file or a temporary directory",
   expect(() => ensureHome(env)).toThrow(/reserved/);
   expect(existsSync(home)).toBe(false);
 });
+
+it.skipIf(process.getuid?.() === 0)(
+  "leaves the home uncreated when the selected data disk is read-only",
+  async () => {
+    const parent = join(root, "new-settings");
+    const home = join(parent, "orbit");
+    const disk = join(root, "read-only-disk");
+    const data = join(disk, "data");
+    mkdirSync(disk, { mode: 0o500 });
+    try {
+      await expect(cli(home, "data", data)).rejects.toMatchObject({ code: 1 });
+      expect(existsSync(parent)).toBe(false);
+      expect(existsSync(data)).toBe(false);
+    } finally {
+      chmodSync(disk, 0o700);
+    }
+    await cli(home, "data", data);
+    expect(readdirSync(home)).toEqual(["config.json"]);
+    expect(readdirSync(data)).toEqual([]);
+  },
+);
 
 it.each(["runs", "bench"])(
   "rejects a conflicting %s entry before creating a home or replacing a valid data setting",

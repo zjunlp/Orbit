@@ -3,14 +3,17 @@ import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { detectAgent, registerAgent } from "../src/cli/agent.ts";
 import { registerBenchInit } from "../src/cli/bench-init.ts";
+import { registerCluster } from "../src/cli/cluster.ts";
 import { registerPull } from "../src/cli/datasets.ts";
 import { registerPreparation } from "../src/cli/preparation.ts";
 import { expandGrid, substitute } from "../src/cli/run.ts";
 import type { OrbitClient } from "../src/client/index.ts";
-import { RunSpec } from "../src/contracts/index.ts";
+import { type DatasetInput, RunSpec } from "../src/contracts/index.ts";
 import { envFileText, runArgs, shellJoin } from "../src/executor/docker.ts";
 
 it.each([
+  ["data", "add", "corpus", ""],
+  ["data", "add", "bad name", "."],
   ["pull", "absent", "--plan", "--proxy", "invalid-input"],
   ["pull", "absent", "--plan", "--hf-endpoint", "127.0.0.1"],
   ["pull", "absent", "--token-env", "invalid-input"],
@@ -27,13 +30,29 @@ it.each([
 ])("rejects invalid setup arguments before connecting (%s %s %s %s)", async (...args) => {
   const client = vi.fn();
   const cli = new Command().exitOverride();
+  registerCluster(cli, client, vi.fn());
   registerPull(cli, client, vi.fn());
   registerPreparation(cli, client, vi.fn());
   registerAgent(cli, client, vi.fn());
   const result = cli.parseAsync(args, { from: "user" });
-  await expect(result).rejects.toThrow(/^(?:pull|bench prepare|bench resources|agent install)/);
+  await expect(result).rejects.toThrow(
+    /^(?:data add|pull|bench prepare|bench resources|agent install)/,
+  );
   await expect(result).rejects.not.toThrow(/invalid-input|\n/);
   expect(client).not.toHaveBeenCalled();
+});
+
+it("keeps an explicit dot as the current directory for data add", async () => {
+  const datasetPut = vi.fn(async (input: DatasetInput) => input);
+  const cli = new Command();
+  registerCluster(cli, async () => ({ datasetPut }) as unknown as OrbitClient, vi.fn());
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await cli.parseAsync(["data", "add", "Corpus_1", "."], { from: "user" });
+    expect(datasetPut).toHaveBeenCalledWith({ name: "Corpus_1", path: resolve(".") });
+  } finally {
+    log.mockRestore();
+  }
 });
 
 it("expands only the home prefix of CLI paths before preparing or downloading data", async () => {

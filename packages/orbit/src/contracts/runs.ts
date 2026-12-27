@@ -778,6 +778,18 @@ export const RunSpec = z
 export type RunSpec = z.infer<typeof RunSpec>;
 export type RunSpecInput = z.input<typeof RunSpec>;
 
+/** Reject misspelled limits before applying defaults. Retained Runs still use RunSpec. */
+export const RunSubmissionSpec = RunSpec.safeExtend({
+  resources: z
+    .strictObject(ResourceRequest.shape, {
+      error: (issue) =>
+        issue.code === "unrecognized_keys"
+          ? `Unknown resource field. Allowed fields are ${Object.keys(ResourceRequest.shape).join(", ")}.`
+          : undefined,
+    })
+    .prefault({}),
+});
+
 export const RunSubmissionRequestId = z.uuid().transform((value) => value.toLowerCase());
 export const RunSubmissionIdentity = z.strictObject({
   requestId: RunSubmissionRequestId,
@@ -786,7 +798,7 @@ export const RunSubmissionIdentity = z.strictObject({
 export type RunSubmissionIdentity = z.infer<typeof RunSubmissionIdentity>;
 /** Offline CLI projection; the digest uses the same normalized submission as the client. */
 export const RunSubmissionPlan = z.strictObject({
-  spec: RunSpec,
+  spec: RunSubmissionSpec,
   folder: Folder,
   payloadDigest: RunSubmissionIdentity.shape.payloadDigest,
 });
@@ -801,11 +813,11 @@ export const RunSubmissionFailure = z.strictObject({
 /** Older daemons reject this envelope instead of silently discarding its retry identity. */
 export const RunSubmissionEnvelope = z.strictObject({
   requestId: RunSubmissionRequestId,
-  spec: RunSpec,
+  spec: RunSubmissionSpec,
 });
 export const RunSubmission = z.union([
   RunSubmissionEnvelope,
-  RunSpec.and(z.object({ requestId: z.never().optional() })),
+  RunSubmissionSpec.and(z.object({ requestId: z.never().optional() })),
 ]);
 export type RunSubmissionInput = z.input<typeof RunSubmission>;
 

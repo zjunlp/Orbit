@@ -347,6 +347,12 @@ async function checkCopyFeedback(page: Page) {
   assert.equal(await page.locator(".copy.done").count(), 0);
   assert.equal(await page.innerText("#notice"), "");
   await install.click();
+  await page.locator("#doctor").evaluate((code) => getSelection()?.selectAllChildren(code));
+  await deny();
+  assert.equal(await page.evaluate(() => getSelection()?.toString()), "orbit doctor");
+  assert.equal(await page.innerText("#notice"), "");
+  await page.evaluate(() => getSelection()?.removeAllRanges());
+  await install.click();
   await page.click('[data-copy="doctor"]');
   await deny();
   assert.equal(await page.getAttribute("html", "data-copied"), "orbit doctor");
@@ -354,6 +360,11 @@ async function checkCopyFeedback(page: Page) {
   assert.equal(await page.evaluate(() => getSelection()?.toString()), "");
 
   await page.goto(`${site}guide/?installer=pip#start-install`);
+  await page.click("#pip .copy");
+  await page.keyboard.press("Tab");
+  await deny();
+  assert.equal(await page.innerText("#notice"), "");
+  assert.equal(await page.evaluate(() => getSelection()?.toString()), "");
   await page.click("#pip .copy");
   await page.click('.choices [aria-controls="uv"]');
   await deny();
@@ -492,6 +503,8 @@ try {
       if (manualCopy) assert.match(await page.innerText("#notice"), /Copy manually/);
     };
     const report = "orbit bench report JOB_ID --revision 1 &&\norbit web --open";
+    const tutorial =
+      'demo_home=$(cd "$HOME" && pwd -P) &&\norbit bench init demo "$demo_home/orbit-demo"';
     const retry = "orbit bench coverage demo &&\norbit bench calibrate demo --sample 1";
     const diagnostics = "docker image ls --quiet python:3.12-slim\npython3 --version";
 
@@ -537,6 +550,7 @@ try {
       (await page.getAttribute('[data-copy="check-install"]', "aria-label")) ?? "",
       /orbit --version && orbit config/,
     );
+    await checkCopy(page.locator('[data-copy="tutorial"]'), tutorial);
     await checkCopy(
       page.locator('[data-copy="calibrate"]'),
       ['orbit bench add-file "$HOME/orbit-demo/benchmark.json" --create-only', retry].join(" &&\n"),
@@ -648,8 +662,7 @@ try {
       assert.equal(new URL(page.url()).hash, target);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       if (target === "#install-data") await checkCopy(guideCopy("docker image ls"), diagnostics);
-      if (target === "#start-init")
-        await checkCopy(guideCopy("orbit bench init"), 'orbit bench init demo "$HOME/orbit-demo"');
+      if (target === "#start-init") await checkCopy(guideCopy("orbit bench init"), tutorial);
       if (target === "#benchmarks-harbor")
         await checkCopy(
           guideCopy("orbit bench add harbor-demo"),

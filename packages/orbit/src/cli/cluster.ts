@@ -1,9 +1,9 @@
 import type { Command } from "commander";
 import type { OrbitClient } from "../client/index.ts";
-import type { NodeStatus } from "../contracts/index.ts";
+import { DatasetInput, type NodeStatus } from "../contracts/index.ts";
 import type { Print } from "./auth.ts";
 import { formatDatasets, registerDataCatalog } from "./datasets.ts";
-import { resolveCliPath } from "./options.ts";
+import { checkInput, optionPath } from "./options.ts";
 
 function formatNodes(nodes: NodeStatus[]): string {
   if (nodes.length === 0) return "no servers (orbit node add <ssh-host>)";
@@ -82,7 +82,9 @@ export function registerCluster(
     .argument("<name>")
     .argument("<path>")
     .action(async (name: string, path: string) => {
-      const d = await (await client()).datasetPut({ name, path: resolveCliPath(path) });
+      const input = { name, path: optionPath("data add", path) };
+      checkInput(DatasetInput, input, "data add");
+      const d = await (await client()).datasetPut(input);
       console.log(`${d.name} -> ${d.path}`);
     });
   data

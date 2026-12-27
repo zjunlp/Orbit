@@ -42,13 +42,14 @@ import {
   RunPlacement,
   RunResume,
   type RunResumeInput,
-  RunSpec,
+  type RunSpec,
   type RunSpecInput,
   RunSubmissionEnvelope,
   type RunSubmissionIdentity,
   type RunSubmissionInput,
   type RunSubmissionLookup,
   RunSubmissionRequestId,
+  RunSubmissionSpec,
   type SchedulingDecision,
 } from "../contracts/index.ts";
 import * as agentSetup from "../executor/container/agent-setup.ts";
@@ -672,7 +673,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     opts: SubmitOptions,
     submission?: RunSubmissionIdentity,
   ): Promise<Run> {
-    const spec = RunSpec.parse(input);
+    const spec = RunSubmissionSpec.parse(input);
     if (opts.processPlan && spec.backend !== "process")
       throw new UserError("only process Runs can use a process plan");
     if (spec.solveInputs && !opts.onAccepted)
@@ -802,7 +803,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
     delete run.queue;
     run.reason = placement.mode === "manual" ? MANUAL_REASON : null;
     this.save(run, "placement", JSON.stringify(placement));
-    void this.tick();
+    this.scheduler.recheckPlacement(run);
     return run;
   }
 
@@ -1034,7 +1035,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    * image and datasets are there, the output disk has room, and where and when it would start.
    */
   async check(input: RunSpecInput): Promise<DoctorReport> {
-    const checks = await this.preflight(RunSpec.parse(input), true);
+    const checks = await this.preflight(RunSubmissionSpec.parse(input), true);
     return { ok: checks.every((c) => c.ok), checks };
   }
 

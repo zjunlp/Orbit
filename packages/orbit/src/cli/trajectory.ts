@@ -7,7 +7,7 @@ import {
   EnvironmentKind,
   TrajectoryExportRequest,
 } from "../contracts/index.ts";
-import { collect, integer, resolveCliPath } from "./options.ts";
+import { collect, integer, optionPath, resolveCliPath } from "./options.ts";
 
 function summary(value: AtifTrajectory | null): string {
   if (!value) return "No agent trajectory recorded.";
@@ -86,7 +86,7 @@ export function registerTrajectory(program: Command, client: () => Promise<Orbit
           reasoning: opts.reasoning,
           sensitiveText: opts.sensitiveText,
           ...(opts.include.length ? { include: opts.include } : {}),
-          out: resolveCliPath(opts.out),
+          out: optionPath("--out", opts.out),
         });
         const result = await (await client()).exportTrajectories(input);
         console.log(

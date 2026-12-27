@@ -11,6 +11,7 @@ import {
   orbitPaths,
   physicalPath,
   readConfig,
+  resolveStoragePath,
   updateConfig,
 } from "../config/paths.ts";
 import { loadSampling, samplingFile } from "../config/sampling.ts";
@@ -34,7 +35,8 @@ async function liveStorage(paths: OrbitPaths) {
 }
 
 async function setDataDirectory(paths: OrbitPaths, dir: string) {
-  checkDataDirectory(paths, dir);
+  // Reject unwritable disks before updateConfig creates the home. Recheck under its lock.
+  accessSync(checkDataDirectory(paths, dir), constants.W_OK | constants.X_OK);
   const live = await liveStorage(paths);
   const shadowed = paths.dataSource === "env" && dir !== paths.data;
   const previous = new Set<string>();
@@ -97,8 +99,8 @@ export function registerConfig(
     .action((key: string | undefined, value: string | undefined, opts: { json?: boolean }) => {
       const paths = resolvePaths();
       if (opts.json && value !== undefined) throw new Error("--json is for reading settings only");
-      if (!key || (key === "data" && !value)) checkDataRoot(paths);
-      if (!key) {
+      if (key === undefined) {
+        checkDataRoot(paths);
         const { home, data, dataSource } = paths;
         const sampling = samplingFile(home);
         const config = readConfig(paths.config);
@@ -155,8 +157,12 @@ export function registerConfig(
         return;
       }
       if (key !== "data")
-        throw new Error(`unknown config key ${key} (data, sampling, max-docker-runs)`);
-      if (!value) return console.log(opts.json ? JSON.stringify(paths.data) : paths.data);
-      return setDataDirectory(paths, resolveCliPath(value));
+        throw new Error(`unknown config key ${key || '""'} (data, sampling, max-docker-runs)`);
+      if (value !== undefined) {
+        const path = resolveCliPath(value, "input");
+        return setDataDirectory(paths, resolveStoragePath(path, "config data"));
+      }
+      checkDataRoot(paths);
+      return console.log(opts.json ? JSON.stringify(paths.data) : paths.data);
     });
 }

@@ -9,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -245,7 +246,11 @@ it("dispatches a portable candidate, waits for retained evidence, and rescores w
     "feedback.json",
   );
   expect(feedback.data.toString()).toBe('{"feedback":"fixture"}');
+  // A finished job can outlive all of its temporary directories.
+  const staging = join(primary.paths.bench, "job");
+  renameSync(staging, join(primary.paths.bench, "archived"));
   expect(bench.rescore("job").trials).toEqual(["job.1"]);
+  expect(statSync(staging).mode & 0o777).toBe(0o700);
   await expect.poll(() => trial()?.state).toBe("verifying");
   expect(verify).toHaveBeenCalledTimes(2);
 });

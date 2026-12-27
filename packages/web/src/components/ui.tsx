@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RunState } from "../lib/api.ts";
+import { beginCompletionFocus } from "../lib/completion-focus.ts";
 import { STATE_LABEL } from "../lib/format.ts";
 import { visiblePolling } from "../lib/polling.ts";
 import { onLinkClick } from "../lib/router.ts";
@@ -72,12 +73,26 @@ export function Toaster() {
   ) : null;
 }
 
-export async function copy(text: string, what = "Copied") {
+export async function copy(
+  text: string,
+  what = "Copied",
+  fallback?: { button: HTMLButtonElement; open: () => void },
+) {
+  const focus = fallback && beginCompletionFocus(true);
+  let clipboard: Clipboard | undefined;
   try {
-    await navigator.clipboard.writeText(text);
+    clipboard = navigator.clipboard;
+    await clipboard.writeText(text);
     toast(what);
   } catch {
-    toast("Copy failed — clipboard needs a secure context");
+    if (fallback) {
+      if (focus?.finish(fallback.button)) fallback.open();
+    } else if (!window.isSecureContext) toast("Copy failed. Open Orbit over HTTPS or localhost.");
+    else if (!clipboard?.writeText)
+      toast("Copy failed. Clipboard access is unavailable in this browser.");
+    else toast("Copy failed. Check your browser’s clipboard permissions.");
+  } finally {
+    focus?.cancel();
   }
 }
 
@@ -85,10 +100,12 @@ export function CopyButton({
   text,
   label,
   title,
+  onFailure,
 }: {
   text: string;
   label?: string;
   title?: string;
+  onFailure?: () => void;
 }) {
   return (
     <button
@@ -97,7 +114,8 @@ export function CopyButton({
       title={title ?? "Copy"}
       onClick={(e) => {
         e.stopPropagation();
-        void copy(text, `Copied ${label?.replace(/^copy\s+/i, "") ?? ""}`.trim());
+        const message = `Copied ${label?.replace(/^copy\s+/i, "") ?? ""}`.trim();
+        void copy(text, message, onFailure && { button: e.currentTarget, open: onFailure });
       }}
     >
       <IconCopy size={13} />

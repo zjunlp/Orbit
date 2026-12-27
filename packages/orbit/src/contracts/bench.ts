@@ -237,6 +237,19 @@ export const BenchJobSubmission = BenchJobSpec.and(
 
 export type BenchJobSubmissionInput = z.input<typeof BenchJobSubmission>;
 
+/** Only check new requests. Retained specs and export metadata may carry legacy fields. */
+export function submissionFieldIssue(raw: unknown, parsed: BenchJobSubmissionInput) {
+  // Zod can drop a misspelled task list (selecting every task) or a method's version pin.
+  const input = raw as BenchJobSubmissionInput;
+  if (Object.keys(input).some((key) => !Object.hasOwn(parsed, key)))
+    return "unknown submission field";
+  for (const [i, method] of input.methods.entries()) {
+    const normalized = parsed.methods[i];
+    if (!normalized || Object.keys(method).some((key) => !Object.hasOwn(normalized, key)))
+      return `methods[${i}]: unknown field`;
+  }
+}
+
 export const Evaluation = z.enum(["valid", "invalid", "unknown"]);
 
 export type Evaluation = z.infer<typeof Evaluation>;
@@ -547,7 +560,7 @@ export const BenchConsolidateResult = z.object({
 export type BenchConsolidateResult = z.infer<typeof BenchConsolidateResult>;
 
 /** Which finished trials of a job to score again (all of them when nothing is given). */
-export const BenchRescore = z.object({
+export const BenchRescore = z.strictObject({
   tasks: z.array(z.string()).default([]),
   methods: z.array(z.string()).default([]),
   trials: z.array(z.string()).default([]),
@@ -1033,6 +1046,8 @@ export const BenchJobMethodsList = BenchJobList.extend({
 });
 export type BenchJobMethodsList = z.infer<typeof BenchJobMethodsList>;
 
+const MethodLabel = z.object({ name: Method.shape.name, agent: Method.shape.agent });
+
 /** List views need method labels and progress, but no inputs or execution configuration. */
 export const BenchJobHeader = BenchJob.pick({
   id: true,
@@ -1044,12 +1059,31 @@ export const BenchJobHeader = BenchJob.pick({
   metrics: true,
 }).extend({
   spec: CommonBenchJobSpec.pick({ name: true, benchmark: true }).extend({
-    methods: z.array(z.object({ name: Method.shape.name, agent: Method.shape.agent })).min(1),
+    methods: z.array(MethodLabel).min(1),
     seeds: z.int().min(1).max(100).optional(),
     calibration: z.object({ mode: JobCalibration.shape.mode }).optional(),
   }),
 });
 export type BenchJobHeader = z.infer<typeof BenchJobHeader>;
+
+/** Agent usage also needs the benchmark's required capabilities and external entrypoints. */
+export const AgentUsageJob = BenchJobHeader.extend({
+  capabilities: BenchJob.shape.capabilities,
+  spec: BenchJobHeader.shape.spec.extend({
+    methods: z.array(MethodLabel.extend({ entrypoint: Method.shape.entrypoint })).min(1),
+  }),
+});
+export type AgentUsageJob = z.infer<typeof AgentUsageJob>;
+
+/** Registration matching needs the content digest, without its per-task input pins. */
+export const BenchCatalogJob = AgentUsageJob.extend({
+  benchmarkSnapshot: BenchJob.shape.benchmarkSnapshot,
+  benchmarkContent: BenchmarkContent.pick({ digest: true }).optional(),
+  benchmarkContentIssue: BenchJob.shape.benchmarkContentIssue,
+  revisions: BenchJob.shape.revisions,
+  spec: BenchJobHeader.shape.spec.extend({ methods: BenchJobMethods.shape.spec.shape.methods }),
+});
+export type BenchCatalogJob = z.infer<typeof BenchCatalogJob>;
 
 export const BenchJobSummaryList = BenchJobList.extend({
   jobs: z.array(BenchJobHeader.extend({ summary: z.array(MethodSummary) })),

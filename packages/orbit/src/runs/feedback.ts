@@ -62,6 +62,15 @@ export function caasConfig(): CaasConfig {
   };
 }
 
+/** Match the dispatch index, including its tie breaker for simultaneous submissions. */
+export function queuedAtOrBefore(a: Run, b: Run): boolean {
+  return (
+    a.spec.priority > b.spec.priority ||
+    (a.spec.priority === b.spec.priority &&
+      (a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id <= b.id)))
+  );
+}
+
 /** Only local, consecutive, equally ranked, unprotected Runs may trade places.
  * These checks are advisory. The ordinary scheduler rechecks the winner. */
 export async function propose(
@@ -77,7 +86,10 @@ export async function propose(
   caas: CaasConfig | undefined,
   protectedShares: ReadonlyMap<string, string>,
   forecasts: OnlineForecasts,
-): Promise<SchedulingDecision | undefined> {
+): Promise<
+  | { decision: SchedulingDecision; affectsRanking(run: Run): boolean; stillEligible(): boolean }
+  | undefined
+> {
   const first = queue[index];
   if (!first?.spec.workload || startBlocker(res, first.spec, first)) return;
   const started = performance.now();
@@ -104,11 +116,17 @@ export async function propose(
   )
     return;
   const candidates: Run[] = [];
+  let lastPeer = first;
+  let barrier: Run | undefined;
   for (let i = index; i < queue.length; i++) {
     const r = queue[i];
-    if (!r || !eligible(r)) break;
+    if (!r || !eligible(r)) {
+      if (r?.spec.priority === first.spec.priority) barrier = r;
+      break;
+    }
+    lastPeer = r;
     const owner = r.spec.workload && protectedShares.get(r.spec.workload.chain);
-    if (owner && ctx.store.isQueued(owner)) continue;
+    if (owner && ctx.store.isDispatchCandidate(owner)) continue;
     if (!checked.has(r.id)) {
       checked.set(r.id, !(await ctx.localBlocker(r.spec, res)));
       if (ctx.stopped) return;
@@ -119,9 +137,19 @@ export async function propose(
   if (!candidates.length) return;
   const snapshot = await ctx.resources();
   if (ctx.stopped || hostProtection(snapshot) || !eligible(first)) return;
+  const version = ctx.store.readVersion();
+  // Sparse groups can check their dispatch index keys directly. Dense groups share one snapshot.
+  const dense = (count: number) => count * 8 >= queue.length;
+  let dispatch: Set<string> | undefined;
+  const live = (runs: Run[]) => {
+    if (dense(runs.length)) dispatch ??= ctx.store.dispatchIds();
+    return runs.filter((r) => dispatch?.has(r.id) ?? ctx.store.isDispatchCandidate(r));
+  };
   const leases = ctx.store.activeLeases();
   const guarded =
-    protection && ctx.store.isQueued(protection.runId) ? [...leases, protection] : leases;
+    protection && ctx.store.isDispatchCandidate(protection.runId)
+      ? [...leases, protection]
+      : leases;
   const cpu = cpuCapacity(snapshot.cpu, guarded).freeCpus;
   const memory = memoryCapacity(snapshot.memory, guarded).freeGB;
   const counts =
@@ -169,14 +197,10 @@ export async function propose(
   }
   const ready: Work[] = [];
   let slots = Infinity;
-  for (const r of candidates) {
+  for (const r of live(candidates)) {
     const docker = holdsDocker(r.spec);
     if (startBlocker(snapshot, r.spec, r)) continue;
-    if (
-      !allocateRoles(roleRequests(reservation(r.spec)), snapshot, guarded).ok ||
-      !ctx.store.isQueued(r.id)
-    )
-      continue;
+    if (!allocateRoles(roleRequests(reservation(r.spec)), snapshot, guarded).ok) continue;
     const x = work(r);
     const req = leaseRequest(reservation(r.spec));
     x.fit = req.cpus / cpu + req.memGB / memory + req.gpus / Math.max(1, snapshot.gpus.length);
@@ -199,15 +223,11 @@ export async function propose(
   }
   const running = new Set([...ready, ...active].map((x) => x.id));
   const chains = new Set([...ready, ...active].map((x) => x.hint.chain));
-  const pending = queue.flatMap((r) =>
-    local(r) &&
-    r.spec.workload &&
-    chains.has(r.spec.workload.chain) &&
-    !running.has(r.id) &&
-    ctx.store.isQueued(r.id)
-      ? [work(r)]
-      : [],
-  );
+  const pending = live(
+    queue.filter(
+      (r) => local(r) && r.spec.workload && chains.has(r.spec.workload.chain) && !running.has(r.id),
+    ),
+  ).map((r) => work(r));
   const computeStart = performance.now();
   const limits = snapshot.admission?.adaptive?.inference
     ? { hostSlots: dockerSlots(snapshot), inferenceSlots: inferenceSlots(snapshot) }
@@ -215,9 +235,35 @@ export async function propose(
   const choice = chooseRun(policy, ready, active, pending, Math.floor(slots), last, caas, limits);
   const end = performance.now();
   return {
-    ...choice,
-    ...(snapshot.admission?.adaptive && { adaptive: snapshot.admission.adaptive }),
-    planningMs: end - started,
-    computeMs: end - computeStart,
+    affectsRanking(moved) {
+      // Even a lower-priority sibling contributes pending work beyond the peer group.
+      const hint = moved.spec.workload;
+      if (hint && chains.has(hint.chain)) return true;
+      if (moved.spec.priority !== first.spec.priority) return false;
+      // A placement can split the group, or add a peer before its first barrier.
+      if (queuedAtOrBefore(moved, lastPeer)) return true;
+      if (barrier && !queuedAtOrBefore(moved, barrier)) return false;
+      return !!eligible({ ...moved, spec: placementSpec(moved) });
+    },
+    stillEligible() {
+      // Holding or cancelling the barrier can reveal another peer during either probe.
+      const unchanged = version === ctx.store.readVersion();
+      const ids = unchanged
+        ? dispatch
+        : dense(ready.length + pending.length)
+          ? ctx.store.dispatchIds()
+          : undefined;
+      if (barrier && !(ids?.has(barrier.id) ?? ctx.store.isDispatchCandidate(barrier)))
+        return false;
+      if (unchanged) return true;
+      const queued = (r: Work) => ids?.has(r.id) ?? ctx.store.isDispatchCandidate(r.id);
+      return ready.every(queued) && pending.every(queued);
+    },
+    decision: {
+      ...choice,
+      ...(snapshot.admission?.adaptive && { adaptive: snapshot.admission.adaptive }),
+      planningMs: end - started,
+      computeMs: end - computeStart,
+    },
   };
 }

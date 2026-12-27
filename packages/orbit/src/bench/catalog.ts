@@ -5,8 +5,8 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   type BenchCapabilities,
+  type BenchCatalogJob,
   type BenchIdentity,
-  type BenchJob,
   type Benchmark,
   type BenchTask,
   type BenchTaxonomy,
@@ -121,10 +121,10 @@ export function catalogTaxonomy(
 }
 
 /** The current listing takes precedence, even when it declares no capabilities. */
-export function registrationEvidence(
+export function registrationEvidence<T extends BenchCatalogJob>(
   benchmark: Benchmark,
   listing: Listing,
-  jobs: (BenchJob & { summary: MethodSummary[] })[],
+  jobs: T[],
 ) {
   const reviewed = listing.data ? contentReview(listing.data) : undefined;
   const matching = jobs.filter(matchesRegistration(benchmark, reviewed));
@@ -135,20 +135,10 @@ export function registrationEvidence(
   return { matching, capabilities };
 }
 
-/**
- * One catalog entry. `jobs` are this benchmark's jobs, newest first, each with its summary;
- * `calibrations` the reports of its calibration jobs, newest first.
- */
-export function catalogEntry(
-  benchmark: Benchmark,
-  listing: Listing,
-  jobs: (BenchJob & { summary: MethodSummary[] })[],
-  calibrations: CalibrationReport[],
-): CatalogEntry {
+/** Count every matching Job, newest first. Only the latest Job for each key needs scores. */
+export function catalogHistory(benchmark: Benchmark, listing: Listing, jobs: BenchCatalogJob[]) {
   const { matching, capabilities } = registrationEvidence(benchmark, listing, jobs);
-  const matchingIds = new Set(matching.map((job) => job.id));
-  const unknownJobs = jobs.filter((job) => !job.benchmarkSnapshot).length;
-  const methods = new Map<string, CatalogMethod>();
+  const groups = new Map<string, { latest: BenchCatalogJob; aliases: Method[]; jobs: number }>();
   for (const j of matching) {
     if (j.spec.calibration) continue;
     const counted = new Set<string>();
@@ -158,23 +148,39 @@ export function catalogEntry(
         j.revisions[m.name] ??
         revisionOf(methodBasis(m, { authKind: null, cliVersion: null, bundleDigest: null }), true);
       const key = `${methodKey(m)} · ${revision.revision}${revision.approximate ? " (approximate)" : ""}`;
-      if (counted.has(key)) continue;
-      const known = methods.get(key);
-      if (known) {
-        known.jobs++;
-        counted.add(key);
-        continue;
-      }
-      const summary = j.summary.find((s) => s.method === m.name);
+      const group = groups.get(key);
+      if (!group) groups.set(key, { latest: j, aliases: [m], jobs: 1 });
+      else if (group.latest === j) group.aliases.push(m);
+      else if (!counted.has(key)) group.jobs++;
+      counted.add(key);
+    }
+  }
+  return { benchmark, listing, jobs, matching, capabilities, groups };
+}
+
+export function catalogEntry(
+  history: ReturnType<typeof catalogHistory>,
+  summaries: ReadonlyMap<string, MethodSummary[]>,
+  calibrations: CalibrationReport[],
+): CatalogEntry {
+  const { benchmark, listing, jobs, matching, capabilities, groups } = history;
+  const matchingIds = new Set(matching.map((job) => job.id));
+  const unknownJobs = jobs.filter((job) => !job.benchmarkSnapshot).length;
+  const methods: CatalogMethod[] = [];
+  for (const [key, group] of groups) {
+    const { id, createdAt, state } = group.latest;
+    const scores = summaries.get(id);
+    for (const m of group.aliases) {
+      const summary = scores?.find((s) => s.method === m.name);
       if (!summary) continue;
-      methods.set(key, {
+      methods.push({
         key,
         agent: m.agent,
         model: m.model ?? null,
-        jobs: 1,
-        latest: { job: j.id, method: m.name, createdAt: j.createdAt, state: j.state, summary },
+        jobs: group.jobs,
+        latest: { job: id, method: m.name, createdAt, state, summary },
       });
-      counted.add(key);
+      break;
     }
   }
   const view = listing.data && listing.at ? catalogListing(listing.at, listing.data) : null;
@@ -199,6 +205,6 @@ export function catalogEntry(
       otherJobs: jobs.length - matching.length - unknownJobs,
       unknownJobs,
     },
-    methods: [...methods.values()],
+    methods,
   };
 }

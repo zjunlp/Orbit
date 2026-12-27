@@ -113,7 +113,8 @@
           <h2 id="start-init" data-en="Create a sample CPU benchmark">创建 CPU 示例基准</h2>
           <p lang="zh-CN">首次运行时，选择未登记的基准名，在 Orbit 存储目录之外指定<a href="#faq-directory">尚不存在的目录</a>。<code>init</code> 会按需启动本地服务，生成一道加法题和判分脚本。任务要求把 17 + 25 的结果写入 <code>answer.txt</code>。</p>
           <p lang="en">For your first run, choose an unused benchmark name and a <a href="#faq-directory">new directory</a> outside Orbit storage. <code>init</code> starts the local daemon if needed and creates the CPU example with an addition task and a grader. The task asks for the sum of 17 and 25 in <code>answer.txt</code>.</p>
-          <pre><code class="language-bash">orbit bench init demo "$HOME/orbit-demo"</code></pre>
+          <pre><code class="language-bash">demo_home=$(cd "$HOME" &amp;&amp; pwd -P) &amp;&amp;
+orbit bench init demo "$demo_home/orbit-demo"</code></pre>
 
           <h2 id="start-calibrate" data-en="Register and calibrate">登记并校准</h2>
           <p lang="zh-CN">校准需要本地 Docker 镜像 <code>python:3.12-slim</code>。如果本机没有这个镜像，请先执行 <code>docker pull python:3.12-slim</code> 或离线导入。</p>
@@ -607,8 +608,8 @@ PY</code></pre>
           <p lang="zh-CN">安装成功后，继续<a href="#sdk-read">读取已有报告</a>。</p>
           <p lang="en">After installation, <a href="#sdk-read">read the saved report</a>.</p>
           <h2 id="faq-directory" data-en="The demo directory or name exists">目录或基准名已存在</h2>
-          <p lang="zh-CN">示例目录要在 Orbit 的服务和数据目录之外，父目录须已存在且后台服务可写。若提示 <code data-error>directory must not have symlink ancestors</code>，用 <code>realpath "$HOME"</code> 查出真实路径，替换示例中的 <code>$HOME</code>。</p>
-          <p lang="en">Choose an existing parent directory outside Orbit’s home and data directories. The daemon needs write access there. If you see <code data-error>directory must not have symlink ancestors</code>, use <code>realpath "$HOME"</code> and substitute the printed path for <code>$HOME</code> in the example.</p>
+          <p lang="zh-CN">示例目录要在 Orbit 的服务和数据目录之外，父目录须已存在且后台服务可写。若提示 <code data-error>directory must not have symlink ancestors</code>，请使用父目录的实际路径。<a href="#start-init">创建示例</a>时，<code>pwd -P</code> 会解析主目录路径中的符号链接。</p>
+          <p lang="en">Choose an existing parent directory outside Orbit’s home and data directories. The daemon needs write access there. If you see <code data-error>directory must not have symlink ancestors</code>, use the physical path to the parent directory. The <a href="#start-init">example</a> uses <code>pwd -P</code> to resolve links in your home directory path.</p>
           <p lang="zh-CN">若提示 <code data-error>directory already exists</code> 或 <code data-error>benchmark already registered</code>，用 <code>orbit bench ls</code> 核对名称和路径。如果文件已创建但尚未登记，请继续<a href="#start-calibrate">登记并校准</a>。如果名称被其他基准占用，请改用新名称和新目录<a href="#start-init">重新创建</a>。仅当自己的 <code>demo</code> 已登记且<a href="#faq-report">查不到校准作业</a>时，执行下方命令。</p>
           <p lang="en">For <code data-error>directory already exists</code> or <code data-error>benchmark already registered</code>, check the name and path in <code>orbit bench ls</code>. If your files exist but the name is free, continue with <a href="#start-calibrate">registration and calibration</a>. If another benchmark uses the name, <a href="#start-init">start again</a> with a new name and directory. Run the following only if your <code>demo</code> is registered and has <a href="#faq-report">no existing calibration job</a>.</p>
           <pre><code class="language-bash">orbit bench coverage demo &amp;&amp;

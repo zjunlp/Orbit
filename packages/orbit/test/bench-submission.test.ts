@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,7 +18,7 @@ import { type ServerType, serve } from "@hono/node-server";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/auth/index.ts";
-import { catalogEntry } from "../src/bench/catalog.ts";
+import { catalogEntry, catalogHistory } from "../src/bench/catalog.ts";
 import { benchGroup, sameMethodSetup } from "../src/bench/consolidate.ts";
 import { comparisonCondition } from "../src/bench/hub.ts";
 import { reviewContent, trialInputs } from "../src/bench/library/content.ts";
@@ -37,6 +38,7 @@ import {
 import { type AppDeps, createApp } from "../src/daemon/app.ts";
 import { AgentRegistry } from "../src/harness/registry.ts";
 import { inspectBundle } from "../src/lib/bundle.ts";
+import { contentDigest } from "../src/lib/content-digest.ts";
 import * as ids from "../src/lib/ids.ts";
 import { verifyInputs } from "../src/lib/input-pins.ts";
 import { RunService } from "../src/runs/service.ts";
@@ -353,6 +355,40 @@ with tempfile.TemporaryDirectory() as root:
   expect(f.store.listRuns()).toHaveLength(0);
 });
 
+it("rejects unknown submission and method fields before listing tasks or reserving a request", async () => {
+  const f = await fixture();
+  const method = { name: "pinned", agent: "codex", auth: "fixture", agentVerison: "1.0.0" };
+  const reject = async (fields: Record<string, unknown>, message: string) => {
+    const body = { ...f.input, ...fields };
+    const error = { status: 400, message };
+    await expect(f.client.benchCheck(body)).rejects.toMatchObject(error);
+    await expect(f.client.benchSubmit(body)).rejects.toMatchObject(error);
+  };
+  await reject({ tasks: undefined, task: ["one"] }, "unknown submission field");
+  await reject({ expectedBenchmarkContentDigset: "private" }, "unknown submission field");
+  await reject({ methods: [...f.input.methods, method] }, "methods[1]: unknown field");
+  expect(existsSync(f.calls)).toBe(false);
+  expect(f.store.listJobs()).toHaveLength(0);
+  expect(f.store.listRuns()).toHaveLength(0);
+  const accepted = await f.client.benchSubmit({ ...f.input, tasks: undefined });
+  expect(accepted.spec.tasks).toEqual(["one", "two"]);
+});
+
+it("returns a previously accepted receipt even if the original body used a legacy field", async () => {
+  const f = await fixture();
+  const { requestId, ...input } = f.input;
+  const job = await f.client.benchSubmit(input);
+  const body = { ...input, legacy: true };
+  const submission = {
+    requestId: requestId as string,
+    payloadDigest: contentDigest({ body, folder: "" }),
+  };
+  f.store.putJob({ ...job, submission });
+  const retry = await f.client.benchSubmit({ ...body, requestId });
+  expect(retry).toMatchObject({ id: job.id, submission });
+  expect(f.store.listJobs()).toHaveLength(1);
+});
+
 it("merges concurrent requests, rejects a different in-flight body, and creates one trial matrix", async () => {
   const f = await fixture();
   writeFileSync(f.hold, "hold");
@@ -394,6 +430,34 @@ it("recovers a committed request after its HTTP response is lost and SQLite is r
   expect(restarted.store.trials(accepted?.id as string)).toHaveLength(2);
   expect(restarted.store.listRuns()).toHaveLength(0);
 });
+
+it.each(["empty", "replacement", "retained file", "task file"])(
+  "releases only owned empty Job staging after cancellation (%s)",
+  async (kind) => {
+    const f = await fixture();
+    f.bench.start();
+    const content = "one\ntwo\n";
+    const tasksFile = { content, sha256: createHash("sha256").update(content).digest("hex") };
+    const job = await f.bench.submit({
+      ...f.input,
+      ...(kind === "task file" ? { tasksFile } : {}),
+    });
+    const dir = join(f.paths.bench, job.id);
+    expect(existsSync(dir)).toBe(true);
+    const retained = join(dir, "retained.txt");
+    if (kind === "retained file") writeFileSync(retained, "retained");
+    if (kind === "replacement") {
+      renameSync(dir, join(f.root, "original"));
+      mkdirSync(dir);
+    }
+    f.advance.mockRestore();
+    await f.bench.cancel(job.id);
+    await expect.poll(() => f.store.hasOpenTrials(job.id)).toBe(false);
+    expect(existsSync(dir)).toBe(kind !== "empty");
+    if (kind === "retained file") expect(readFileSync(retained, "utf8")).toBe("retained");
+    if (kind === "task file") expect(f.bench.taskFile(job.id).content).toBe(content);
+  },
+);
 
 it("keeps task files, receipts and Trial owners across Job and Trial ID collisions", async () => {
   const f = await fixture();
@@ -718,9 +782,10 @@ it("calibration request retries return one retained Job with normalized defaults
   expect(f.store.listJobs()).toHaveLength(1);
   expect(f.store.trials(job.id)).toHaveLength(4);
   expect(f.store.listRuns()).toHaveLength(0);
-  await expect(f.client.benchCalibrate({ ...input, seeds: 3 })).rejects.toThrow(
-    "different evaluation request",
-  );
+  await expect(f.client.benchCalibrate({ ...input, seeds: 3 })).rejects.toMatchObject({
+    status: 409,
+    message: expect.stringContaining("different evaluation request"),
+  });
 });
 
 it("joins calibration preparation before task enumeration and rejects a concurrent changed body", async () => {
@@ -730,9 +795,10 @@ it("joins calibration preparation before task enumeration and rejects a concurre
   const first = f.client.benchCalibrate(input);
   await expect.poll(() => existsSync(f.calls)).toBe(true);
   const duplicates = Array.from({ length: 3 }, () => f.client.benchCalibrate(input));
-  await expect(f.client.benchCalibrate({ ...input, oracle: false })).rejects.toThrow(
-    "different evaluation request",
-  );
+  await expect(f.client.benchCalibrate({ ...input, oracle: false })).rejects.toMatchObject({
+    status: 409,
+    message: expect.stringContaining("different evaluation request"),
+  });
   expect(readFileSync(f.calls, "utf8").trim().split("\n")).toEqual(["tasks"]);
   rmSync(f.hold);
   const jobs = await Promise.all([first, ...duplicates]);
@@ -976,12 +1042,12 @@ it("checks content at review, submission and launch and separates old evidence",
   const next = { ...job, id: "new", benchmarkContent: current.benchmarkContent, summary: [] };
   expect(sameMethodSetup(job, next)).toBe(false);
   expect(comparisonCondition(job)).not.toEqual(comparisonCondition(next));
-  const entry = catalogEntry(
+  const history = catalogHistory(
     f.registry.get("fixture") as NonNullable<typeof info.registration>,
     { at: "now", data: current, error: null, refreshing: false },
-    [{ ...job, summary: [] }, next],
-    [],
+    [job, next],
   );
+  const entry = catalogEntry(history, new Map(), []);
   expect(entry.setupEvidence?.matchingJobs).toBe(1);
   rmSync(files[0] as string);
   const missing = await f.client.benchInfo("fixture");

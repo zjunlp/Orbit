@@ -25,6 +25,10 @@ confirmed and later disappears, the recovery page does not resubmit it. When the
 available, **Review original setup** opens its saved setup link without submitting; starting from
 there deliberately creates a separate request, so check the unresolved result first.
 
+**Request ID conflict** means the daemon has different inputs for this ID. The workbench
+blocks retries and hides the unrelated evaluation, including after a refresh. If the original
+setup is available, review it and start a fresh request only if you still need that evaluation.
+
 ## CLI and API
 
 Generate one UUID before submission with `python3 -c 'import uuid; print(uuid.uuid4())'`.
@@ -50,15 +54,26 @@ Switching from `bench run` to `bench submit` can change the request
 because `submit` fills in defaults before sending it. Use lookup if the original inputs are
 no longer available. An empty or malformed UUID is rejected.
 
-HTTP clients pass `requestId` with `POST /bench/jobs` and use authenticated
+HTTP clients pass `requestId` with `POST /bench/jobs` or `POST /bench/calibrations`.
+Both return HTTP 409 if the UUID already belongs to different inputs. For lookup, use authenticated
 `GET /bench/submissions/:requestId`, which returns `{ job }` or `{ job: null }` with caching disabled.
 Concurrent matching submissions share one result. After a daemon restart, an accepted matching request
 returns the retained Job even if its source bundle or benchmark registration has since changed;
 it does not run admission again or create new trials.
 
+For a new evaluation, `POST /bench/jobs/check` and `POST /bench/jobs` reject unknown fields
+at the top level and inside each method with HTTP 400. Use `tasks` to select a subset and
+`agentVersion` to pin an Agent CLI. Omitting `tasks` still selects all supported tasks when
+no task file or sample plan is supplied. Put adapter-specific settings in `options`.
+
 The identity is stored on the existing Job. Explicit deletion, or consolidation that removes that
 Job, ends this guarantee. Requests without an ID retain the ordinary behavior of creating separate
 Jobs. This feature does not automatically resume, rerun or repair failed trials.
+
+For a separate rescore, send filters in the JSON body of `POST /bench/jobs/:id/rescore`.
+For example, `{"trials":["TRIAL_ID"]}` selects one trial. You can also filter by
+`tasks` and `methods`. Omitting the body or sending `{}` requests all eligible trials.
+Query parameters, malformed JSON and unrecognized keys return HTTP 400 before any scores change.
 
 Add `--wait` to `orbit bench run` or `orbit bench submit` to wait for the evaluation and cleanup in
 one command. If interrupted, resume with `orbit bench wait JOB_ID` using the printed Job ID.

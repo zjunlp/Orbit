@@ -8,6 +8,11 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261227](20261227-temporary-directories.md) Preserve restartable staging during rescore and release empty Job directories
+- [20261227](20261227-run-resource-fields.md) Reject unknown resource fields in new Runs
+- [20261227](20261227-local-path-inputs.md) Validate local paths before creating Orbit state
+- [20261227](20261227-feedback-dispatch.md) Refresh scheduling eligibility after probes
+- [20261227](20261227-cli-output-ownership.md) Protect local downloads and experiment exports
 - [20261227](20261227-export-folder-snapshot.md) Keep folder names consistent throughout a review export
 - [20261226](20261226-state-encoding.md) Preserve local settings when a record cannot be decoded
 - [20261226](20261226-registration-startup.md) Avoid scanning unrelated completed Runs during registration recovery
@@ -376,6 +381,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Agents, auth, plugins, notifications
 
+- [20261227](20261227-catalog-history-reads.md) Keep sample plans out of Agent and benchmark catalog reads
 - [20261226](20261226-codex-probe.md) Keep Codex version checks out of the user login directory
 - [20261226](20261226-plugin-source.md) Keep default plugin sources and explicit local paths distinct
 - [20261226](20261226-local-login.md) Separate local device login prompts from profile results
@@ -438,6 +444,14 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Bench core: protocol, validity, metrics, reports
 
+- [20261227](20261227-rescore-selection.md) Reject invalid rescore filters before modifying trials
+- [20261227](20261227-pinned-inspection.md) Reuse a published revision across separate trial inspections
+- [20261227](20261227-sdk-evidence-pages.md) Check evidence pages before delivering samples
+- [20261227](20261227-sdk-request-planning.md) Validate SDK request IDs before saving a ticket
+- [20261227](20261227-history-search.md) Search large evaluation plans and read-only history
+- [20261227](20261227-submission-consistency.md) Keep frozen tasks and submission receipts consistent
+- [20261227](20261227-process-fixture-cleanup.md) Isolate process fixtures and verify Docker startup recovery
+- [20261227](20261227-rerun-inputs.md) Validate experiment reruns and evidence task lists before connecting
 - [20261226](20261226-cli-evaluation-inputs.md) Validate evaluation and setup requests before connecting
 - [20261226](20261226-calibration-teardown.md) Finish synthetic calibration recovery before closing SQLite
 - [20261226](20261226-conditional-evaluation-reads.md) Skip repeated reads of unchanged evaluation details and pending waits
@@ -711,6 +725,11 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Web, catalog and taxonomy
 
+- [20261227](20261227-history-polling.md) Revalidate unchanged configuration and evaluation history
+- [20261227](20261227-report-cleanup-refresh.md) Refresh reports and resource measurements after repair or consolidation
+- [20261227](20261227-first-registration-refresh.md) Recover an open evaluation form after first registration
+- [20261227](20261227-storage-copy.md) Preserve manual copy and selection when clipboard access fails
+- [20261227](20261227-matrix-return-focus.md) Resume keyboard navigation at the selected report score
 - [20261227](20261227-compatibility-refresh.md) Wait for independent workspace reads in browser checks
 - [20261227](20261227-evaluation-refresh.md) Disable refresh controls before the next read starts
 - [20261227](20261227-run-id-navigation.md) Keyboard review of long Run deletion lists

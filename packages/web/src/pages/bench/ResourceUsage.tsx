@@ -1,5 +1,6 @@
-import type { BenchUsageRow } from "@zjunlp/orbit/contracts";
-import { useRef, useState } from "react";
+import type { BenchJobDetail, BenchUsageRow } from "@zjunlp/orbit/contracts";
+import { isAgentMethod } from "@zjunlp/orbit/naming";
+import { useMemo, useRef, useState } from "react";
 import { ReadStatus } from "../../components/ReadStatus.tsx";
 import { CopyButton, Loading } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
@@ -15,7 +16,9 @@ const labels: Record<string, string> = {
   timeoutMin: "Timeout (min)",
 };
 
-export function ResourceUsage({ id, finished }: { id: string; finished: number }) {
+type UsageSource = Pick<BenchJobDetail, "job" | "trials">;
+
+export function ResourceUsage(source: UsageSource) {
   const [open, setOpen] = useState(false);
   return (
     <details
@@ -25,18 +28,36 @@ export function ResourceUsage({ id, finished }: { id: string; finished: number }
       <summary className="card-h">
         Resource usage <span className="sub">Measured peaks and sizing advice</span>
       </summary>
-      {open && <UsageDetails id={id} finished={finished} />}
+      {open && <UsageDetails {...source} />}
     </details>
   );
 }
 
-function UsageDetails({ id, finished }: { id: string; finished: number }) {
+function UsageDetails({ job, trials }: UsageSource) {
+  const id = job.id;
+  // Usage counts retained Agent solves, including retries, independently of verification.
+  const solves = useMemo(() => {
+    const agents = new Set(job.spec.methods.filter(isAgentMethod).map((m) => m.name));
+    if (!agents.size) return "";
+    const ids: string[] = [];
+    for (const trial of trials) {
+      if (!agents.has(trial.method)) continue;
+      for (const prior of trial.priorAttempts ?? [])
+        if (prior.solveRunId) ids.push(prior.solveRunId);
+      if (
+        trial.solveRunId &&
+        (trial.state === "verifying" || trial.state === "done" || trial.history.length)
+      )
+        ids.push(trial.solveRunId);
+    }
+    return JSON.stringify(ids);
+  }, [job.spec.methods, trials]);
   const data = useAsync(
     async (signal) => ({
       usage: await api.benchUsage([id], signal),
       receivedAt: new Date().toISOString(),
     }),
-    [id, finished],
+    [id, solves],
     { resetKey: id },
   );
   const [search, setSearch] = useState("");

@@ -73,9 +73,11 @@ const catalog = BenchCatalog.parse({
 });
 const calibrationRequests: CalibrationRequestInput[] = [];
 const accepted = new Map<string, BenchJob>();
-let submitMode: "fail" | "accept" | "lost" | "held" | "conflict" | "wrong" = "fail";
+let submitMode: "fail" | "accept" | "lost" | "held" | "conflict" | "claimed" | "wrong" = "fail";
 const calibrationHeld = Promise.withResolvers<void>();
 const calibrationRelease = Promise.withResolvers<void>();
+let conflictHeld = Promise.withResolvers<void>();
+let conflictRelease = Promise.withResolvers<void>();
 let jobSequence = 0;
 const calibrationJob = (input: CalibrationRequestInput) => {
   const body = CalibrationRequest.parse(input);
@@ -136,6 +138,18 @@ await page.route("**/api/v1/**", async (route) => {
     if (submitMode === "held") {
       calibrationHeld.resolve();
       await calibrationRelease.promise;
+    }
+    if (submitMode === "claimed" || submitMode === "conflict") {
+      assert(!("policyRef" in body));
+      calibrationJob({ ...body, seeds: 2 });
+      conflictHeld.resolve();
+      await conflictRelease.promise;
+    }
+    if (submitMode === "claimed") {
+      return route.fulfill({
+        status: 400,
+        json: { error: "requestId already belongs to a different evaluation request" },
+      });
     }
     if (submitMode === "conflict")
       return route.fulfill({
@@ -433,6 +447,7 @@ try {
     await page.getByLabel("Tasks", { exact: true }).fill("101");
     assert(await submit.isDisabled());
     await page.getByLabel("Tasks", { exact: true }).fill("1");
+    await page.getByLabel("Suite", { exact: true }).selectOption("fixture");
     await page.getByLabel("Seeds", { exact: true }).fill("1.5");
     assert(await submit.isDisabled());
     await page.getByLabel("Seeds", { exact: true }).fill("1");
@@ -441,7 +456,9 @@ try {
   const savedBody = structuredClone(calibrationRequests.at(-1));
   assert.equal(calibrationRequests.length, 1);
   await page.reload();
-  await recovery.getByText("Up to 1 sampled tasks", { exact: true }).waitFor();
+  await recovery.getByText("Up to 1 sampled task", { exact: true }).waitFor();
+  await recovery.getByText("fixture", { exact: true }).waitFor();
+  await recovery.getByRole("button", { name: "Copy request ID", exact: true }).waitFor();
   assert.equal(calibrationRequests.length, 1);
   for (const theme of ["light", "dark"]) {
     await page.setViewportSize({ width: 320, height: 900 });
@@ -456,8 +473,10 @@ try {
   await page.waitForURL(/\/bench\/accepted-calibration-/);
   assert.deepEqual(calibrationRequests.at(-1), savedBody);
   assert.equal(accepted.size, 1);
+  const readsBeforeRecovery = reads;
   await page.goto(original.href);
   await recovery.getByText("Evaluation found", { exact: true }).waitFor();
+  assert.equal(reads, readsBeforeRecovery, "Recovery only needs the exact submission lookup");
   accepted.delete(original.id);
   await recovery.getByRole("button", { name: "Check result", exact: true }).click();
   await recovery.getByText("Evaluation no longer available", { exact: true }).waitFor();
@@ -509,14 +528,26 @@ try {
     "Switching request URLs within the catalog resets the previous receipt and original inputs",
   );
 
+  const leaveRecovery = async () => {
+    await page.getByRole("link", { name: "All benchmarks", exact: true }).click();
+    await page.getByRole("heading", { name: "Fixture benchmark", exact: true }).waitFor();
+  };
+  const submitting = recovery.getByRole("button", { name: "Submitting…", exact: true });
   submitMode = "held";
   const heldRequest = await startCalibration();
   await calibrationHeld.promise;
-  await recovery.getByRole("button", { name: "Submitting…", exact: true }).waitFor();
-  assert(await recovery.getByRole("button", { name: "Submitting…", exact: true }).isDisabled());
-  await page.getByRole("link", { name: "All benchmarks", exact: true }).click();
+  await submitting.waitFor();
+  assert(await submitting.isDisabled());
+  await leaveRecovery();
+  await page.goBack();
+  await submitting.waitFor();
+  assert(await submitting.isDisabled());
+  assert.equal(await recovery.getByRole("button", { name: "Retry same request" }).count(), 0);
+  await leaveRecovery();
+  const response = page.waitForResponse((r) => r.url().endsWith("/bench/calibrations"));
   calibrationRelease.resolve();
-  await page.waitForTimeout(250);
+  await (await response).finished();
+  assert.equal(calibrationRequests.filter((body) => body.requestId === heldRequest.id).length, 1);
   assert.equal(new URL(page.url()).pathname, "/benchmarks");
   assert.equal(new URL(page.url()).searchParams.has("requestId"), false);
   await page.goto(heldRequest.href);
@@ -525,14 +556,14 @@ try {
     "Pending calibration suppresses duplicate submission and a late reply cannot navigate away from the library; returning finds it",
   );
 
-  submitMode = "fail";
-  await startCalibration(async () => {
-    await page.evaluate(() => {
+  const blockStorage = () =>
+    page.evaluate(() => {
       Storage.prototype.setItem = () => {
         throw new DOMException("Explicit storage denial", "QuotaExceededError");
       };
     });
-  });
+  submitMode = "fail";
+  await startCalibration(blockStorage);
   await recovery.getByText("Explicit uncertain calibration response", { exact: true }).waitFor();
   await recovery
     .getByText("This browser could not save the request body.", { exact: false })
@@ -552,13 +583,56 @@ try {
     "Denied browser storage keeps an in-memory retry while open and permits lookup only after refresh",
   );
 
-  submitMode = "conflict";
-  await startCalibration();
-  await recovery.getByText("Explicit calibration request conflict", { exact: true }).waitFor();
-  assert.equal(
-    await recovery.getByRole("button", { name: "Retry same request", exact: true }).count(),
-    0,
-  );
+  for (const mode of ["claimed", "conflict"] as const) {
+    submitMode = mode;
+    conflictHeld = Promise.withResolvers<void>();
+    conflictRelease = Promise.withResolvers<void>();
+    const conflict = await startCalibration(mode === "claimed" ? blockStorage : undefined);
+    await conflictHeld.promise;
+    if (mode === "claimed") {
+      await leaveRecovery();
+      await page.goBack();
+      await submitting.waitFor();
+      assert(await submitting.isDisabled());
+    }
+    await recovery.getByRole("button", { name: "Check result", exact: true }).click();
+    await recovery
+      .getByText("Waiting for the daemon to confirm the inputs.", { exact: false })
+      .waitFor();
+    assert.equal(await recovery.getByRole("link", { name: "Open evaluation" }).count(), 0);
+    assert.equal(new URL(page.url()).searchParams.has("requestJob"), false);
+    conflictRelease.resolve();
+    await recovery
+      .getByText(
+        mode === "claimed"
+          ? "requestId already belongs to a different evaluation request"
+          : "Explicit calibration request conflict",
+        { exact: true },
+      )
+      .waitFor();
+    const attempts: number = calibrationRequests.length;
+    for (const refresh of [false, true]) {
+      if (refresh) await page.reload();
+      await recovery.getByText("Request ID conflict", { exact: true }).waitFor();
+      assert.equal(await recovery.getByRole("link", { name: "Open evaluation" }).count(), 0);
+      assert.equal(
+        await recovery.getByRole("link", { name: "Review original setup" }).count(),
+        mode === "claimed" && refresh ? 0 : 1,
+      );
+      assert.equal(new URL(page.url()).searchParams.get("requestConflict"), "1");
+      assert.equal(await recovery.getByRole("button", { name: "Check result" }).count(), 0);
+      assert.equal(await recovery.getByRole("button", { name: "Retry same request" }).count(), 0);
+      assert.equal(new URL(page.url()).searchParams.has("requestJob"), false);
+      assert.equal(new URL(page.url()).searchParams.get("requestId"), conflict.id);
+      assert.equal(calibrationRequests.length, attempts);
+    }
+    if (mode === "conflict") {
+      await page.goto(`${base}/bench?tab=catalog&requestId=${conflict.id.toUpperCase()}`);
+      await recovery.getByText("Request ID conflict", { exact: true }).waitFor();
+      assert.equal(await recovery.getByRole("link", { name: "Open evaluation" }).count(), 0);
+      assert.equal(calibrationRequests.length, attempts);
+    }
+  }
   submitMode = "wrong";
   await startCalibration();
   await recovery.getByText("The returned Job does not match", { exact: false }).waitFor();
@@ -799,6 +873,7 @@ try {
   throw error;
 } finally {
   calibrationRelease.resolve();
+  conflictRelease.resolve();
   release.resolve();
   await browser.close();
   await server.close();

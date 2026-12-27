@@ -1,6 +1,6 @@
 // Pure catalog builders with explicit stored-job fixtures; no execution or calibration claims.
 import { expect, it } from "vitest";
-import { catalogEntry } from "../src/bench/catalog.ts";
+import { catalogEntry, catalogHistory } from "../src/bench/catalog.ts";
 import { compatibility } from "../src/bench/hub.ts";
 import type { Listing } from "../src/bench/library/index.ts";
 import {
@@ -30,6 +30,16 @@ const caps = BenchCapabilities.parse({
   identity: { id: "old-family", name: "Old family" },
 });
 const listing: Listing = { at: null, data: null, error: null, refreshing: true };
+function buildEntry(
+  benchmark: Benchmark,
+  listing: Listing,
+  jobs: (BenchJob & { summary: MethodSummary[] })[],
+  checks: CalibrationReport[],
+) {
+  const history = catalogHistory(benchmark, listing, jobs);
+  return catalogEntry(history, new Map(jobs.map((j) => [j.id, j.summary])), checks);
+}
+
 const job = (id: string, snapshot: Benchmark | undefined, calibration = false) => ({
   ...BenchJob.parse({
     id,
@@ -79,7 +89,7 @@ const report = (id: string) =>
 
 it("does not attach another configuration's calibration, methods or identity to the current setup", () => {
   const changed = { ...benchmark, config: { version: "replacement" } };
-  const entry = catalogEntry(
+  const entry = buildEntry(
     changed,
     listing,
     [job("old-agent", benchmark), job("old-check", benchmark, true)],
@@ -94,7 +104,7 @@ it("does not attach another configuration's calibration, methods or identity to 
 });
 
 it("reports legacy jobs without a registration snapshot as unknown, preserving their history count", () => {
-  const entry = catalogEntry(
+  const entry = buildEntry(
     benchmark,
     listing,
     [job("legacy", undefined, true)],
@@ -112,7 +122,7 @@ it("keeps matching calibration and method evidence across label or timestamp edi
     labels: { identity: { id: "new-label", name: "New label" } },
     updatedAt: "2026-12-03T00:00:00Z",
   };
-  const entry = catalogEntry(
+  const entry = buildEntry(
     relabeled,
     listing,
     [job("agent", benchmark), job("check", benchmark, true)],
@@ -125,7 +135,7 @@ it("keeps matching calibration and method evidence across label or timestamp edi
 });
 
 it("keeps a current listing's unknown capabilities instead of filling them from a past job", () => {
-  const entry = catalogEntry(
+  const entry = buildEntry(
     benchmark,
     { ...listing, at, refreshing: false, data: AdapterTasksResponse.parse({ tasks: [] }) },
     [job("agent", benchmark)],
@@ -188,7 +198,7 @@ it.each([true, false])(
         .map((m) => MethodSummary.parse({ ...saved.summary[0], method: m.name })),
     };
     const earlier = job("earlier", benchmark);
-    const entry = catalogEntry(benchmark, listing, [latest, earlier], []);
+    const entry = buildEntry(benchmark, listing, [latest, earlier], []);
     expect(entry.jobs).toBe(2);
     expect(entry.methods).toHaveLength(2);
     const repeated = entry.methods.find((m) => m.model === null);

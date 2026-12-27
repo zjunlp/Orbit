@@ -55,6 +55,7 @@ let failJobs = true,
   holdJobs = false,
   emptyJobs = false;
 let registrationReads = 0;
+let initialTag = 'W/"initial-evaluations"';
 let history: BenchJobList["jobs"] | null = null;
 let queued = false;
 let legacy = false,
@@ -148,9 +149,12 @@ await page.route("**/api/v1/**", async (route) => {
       held.resolve();
       await release.promise;
     }
-    return failJobs
-      ? route.fulfill({ status: 503, json: { error: "Explicit evaluation read failure" } })
-      : route.fulfill({ json: legacy ? reply : BenchJobSummaryList.parse(reply) });
+    if (failJobs)
+      return route.fulfill({ status: 503, json: { error: "Explicit evaluation read failure" } });
+    const headers = initialTag ? { ETag: initialTag } : undefined;
+    if (initialTag && route.request().headers()["if-none-match"] === initialTag)
+      return route.fulfill({ status: 304, headers });
+    return route.fulfill({ json: legacy ? reply : BenchJobSummaryList.parse(reply), headers });
   }
   if (path === "/api/v1/benchmarks") {
     registrationReads++;
@@ -193,6 +197,23 @@ try {
     name: "registrations read status",
     exact: true,
   });
+  const first = await evaluationStatus.locator("time").getAttribute("datetime");
+  const unchanged = page.waitForResponse((r) =>
+    r.url().includes("/api/v1/bench/jobs?view=summary"),
+  );
+  await evaluationStatus.getByRole("button", { name: "Refresh evaluations" }).click();
+  assert.equal((await unchanged).status(), 304);
+  initialTag = "";
+  await page.waitForFunction(
+    (time) =>
+      document
+        .querySelector('[aria-label="evaluations read status"] time')
+        ?.getAttribute("datetime") !== time,
+    first,
+  );
+  assert(await ready.isVisible());
+  assert(await page.getByRole("button", { name: "Compare (1)", exact: true }).isVisible());
+  checks.push("An unchanged filtered page renews the receipt and preserves comparison selection");
   const receivedAt = await evaluationStatus.locator("time").getAttribute("datetime");
   failRegistrations = false;
   await page.getByRole("button", { name: "Retry registrations", exact: true }).click();

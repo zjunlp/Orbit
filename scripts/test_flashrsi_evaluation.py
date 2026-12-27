@@ -126,7 +126,9 @@ class FeedbackContracts(unittest.TestCase):
             return {
                 "job": "job",
                 "reportRevision": 1,
-                "samples": [{**entry, "method": "h0", "evidence": evidence}],
+                "samples": [{**entry, "position": 0, "method": "h0", "evidence": evidence}],
+                "counts": {"planned": 1, "matched": 1, "excluded": {}},
+                "nextCursor": None,
             }
 
         report = {

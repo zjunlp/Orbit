@@ -23,6 +23,7 @@ import {
 import { setQuery, useLocation } from "../../lib/router.ts";
 import { useAsync } from "../../lib/use.ts";
 import { Conditions } from "./Conditions.tsx";
+import type { EvaluationProgress } from "./evaluation-detail.ts";
 
 function download(name: string, content: string) {
   const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
@@ -413,7 +414,7 @@ export function JobTiming({
 }: {
   id: string;
   active: boolean;
-  generation: number;
+  generation: EvaluationProgress["generation"];
   tableRef?: React.Ref<HTMLTableElement>;
 }) {
   const { query } = useLocation();

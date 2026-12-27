@@ -1,11 +1,12 @@
 import type { BenchJobSubmissionInput } from "@zjunlp/orbit/contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   freezeCalibrationSubmission,
   freezeSubmission,
   frozenCalibrationSubmission,
   frozenSubmission,
   persistSubmission,
+  rememberSubmissionJob,
   restoreSubmission,
   submissionQuery,
 } from "../src/pages/bench/submission-draft.ts";
@@ -63,6 +64,29 @@ it("restores only the matching request and keeps a known job after deletion from
     requestId: id,
     jobId: "known-job",
   });
+});
+
+it("uses the daemon's lowercase request UUID for recovery but preserves Job ID case", () => {
+  const requestId = "abcdef12-1234-4567-89ab-cdef01234567";
+  const query = new URLSearchParams({ requestId: requestId.toUpperCase(), requestJob: "Job-A" });
+  expect(submissionQuery(query)).toEqual({ requestId, jobId: "Job-A" });
+});
+
+it("keeps a conflicting request separate from a late result for other inputs", () => {
+  const saved = storage();
+  const draft = { ...freezeSubmission(id, body(), "", "/bench/new"), conflict: true as const };
+  vi.stubGlobal("sessionStorage", saved);
+  try {
+    expect(persistSubmission(draft)).toBe(true);
+    rememberSubmissionJob(id, "unrelated-job");
+    expect(restoreSubmission(id)).toEqual(draft);
+    expect(submissionQuery(new URLSearchParams(`requestId=${id}&requestConflict=1`))).toEqual({
+      requestId: id,
+      conflict: true,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("preserves task selections and anchors on local setup recovery links", () => {
@@ -132,6 +156,10 @@ it.each([
   `requestId=${id}&requestId=${other}`,
   `requestId=${id}&requestJob=a&requestJob=b`,
   "requestJob=known-job",
+  "requestConflict=1",
+  `requestId=${id}&requestConflict=false`,
+  `requestId=${id}&requestConflict=1&requestJob=claimed`,
+  `requestId=${id}&requestConflict=1&requestConflict=1`,
 ])("blocks an invalid recovery link instead of opening a fresh setup (%s)", (query) => {
   expect(submissionQuery(new URLSearchParams(query)).error).toBeTruthy();
 });
@@ -139,6 +167,21 @@ it.each([
 it("leaves ordinary setup URLs untouched", () => {
   expect(submissionQuery(new URLSearchParams("benchmark=fixture"))).toEqual({});
 });
+
+it.each([{ seeds: {} }, { suite: [] }, { sample: {} }, { rescore: "no" }])(
+  "drops damaged calibration fields from a saved retry (%j)",
+  (bad) => {
+    const memory = storage();
+    const draft = freezeCalibrationSubmission(id, { benchmark: "fixture" }, "/benchmarks");
+    draft.snapshot = JSON.stringify({
+      calibration: { benchmark: "fixture", requestId: id, ...bad },
+    });
+    persistSubmission(draft, memory);
+    const restored = restoreSubmission(id, memory);
+    expect(restored?.requestId).toBe(id);
+    expect(restored?.snapshot).toBeUndefined();
+  },
+);
 
 it("retains original calibration inputs using the existing submission store", () => {
   const request = {

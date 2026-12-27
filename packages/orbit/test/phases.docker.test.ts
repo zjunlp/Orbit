@@ -89,6 +89,7 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
       lease: { state: "released" },
     });
     expect(readFileSync(output(run.id, "count"), "utf8")).toBe("finalize\n");
+    expect(existsSync(join(paths.runs, run.id, "phase-state", "hook-0.result.json"))).toBe(true);
     expect(readFileSync(output(run.id, "services/sim/tmp/verdict"), "utf8")).toBe("verdict\n");
     expect(done.phases.find((p) => p.name === "finalize")).toMatchObject({
       state: "done",
@@ -121,6 +122,7 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
       lease: { state: "released" },
     });
     expect(done.phases.find((p) => p.name === "render")?.state).toBe("skipped");
+    expect(existsSync(join(paths.runs, run.id, "phase-state", "solve-collected"))).toBe(true);
     expect(readFileSync(output(run.id, "after/tmp/verdict"), "utf8")).toBe("verdict\n");
     expect(existsSync(output(run.id, "rendered"))).toBe(false);
   }, 60000);

@@ -529,6 +529,99 @@ it.each([7, 10_002])(
   },
 );
 
+it("scores only the newest matching Job per catalog configuration and retains earlier evidence", async () => {
+  const f = fixture();
+  vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
+  const current = f.bench.library.benchmark("fixture");
+  const method = { name: "solver", agent: "codex", auth: "fixture" };
+  const add = (id: string, model: string, path = current.path) => {
+    const job = BenchJob.parse({
+      ...f.job,
+      id,
+      benchmarkSnapshot: { ...current, path },
+      spec: { ...f.job.spec, methods: [{ ...method, model }] },
+    });
+    f.store.putJob(job);
+  };
+  add("a", "base");
+  add("b", "other");
+  add("c", "base");
+  add("d", "base", "/different/registration");
+  f.store.putTrial({
+    ...f.trial,
+    id: "a.1",
+    jobId: "a",
+    method: method.name,
+    state: "done",
+    endedAt: at,
+    outcome: {
+      execution: "succeeded",
+      evaluation: "valid",
+      score: 1,
+      maxScore: 1,
+      cleanup: "done",
+      issues: [],
+      review: null,
+    },
+  });
+  const read = vi.spyOn(f.store, "historySummaries");
+  const entry = f.bench.catalog().entries[0];
+  expect(read.mock.calls.map(([jobs]) => jobs.map((j) => j.id))).toEqual([["c", "b"]]);
+  expect(entry?.methods).toMatchObject([
+    { model: "base", jobs: 2, latest: { job: "c", summary: { trials: 0 } } },
+    { model: "other", jobs: 1, latest: { job: "b" } },
+  ]);
+  expect(f.bench.compatibility().rows[0]?.cells.codex).toMatchObject({
+    job: "a",
+    trials: 1,
+    valid: 1,
+  });
+  f.store.deleteJob("c");
+  expect(f.bench.catalog().entries[0]?.methods[1]).toMatchObject({
+    model: "base",
+    jobs: 1,
+    latest: { job: "a", summary: { valid: 1 } },
+  });
+  await setImmediate();
+});
+
+it("keeps content pins out of catalog reads without mixing evidence across digests", async () => {
+  const f = fixture();
+  const current = f.bench.library.benchmark("fixture");
+  const digest = `sha256:${"a".repeat(64)}`;
+  const pin = { digest, path: "/fixture/task" };
+  const content = { digest, shared: [pin], tasks: { [task]: pin } };
+  vi.spyOn(f.bench.library, "infoOf").mockResolvedValue({
+    ...catalogTasks(1),
+    benchmarkContent: content,
+  });
+  const calibration = BenchJob.parse({
+    ...f.job,
+    id: "current",
+    state: "done",
+    endedAt: at,
+    benchmarkSnapshot: current,
+    benchmarkContent: content,
+    spec: { ...f.job.spec, calibration: { noOracle: [task], rescore: false } },
+    rescore: { state: "done" },
+  });
+  f.store.putJob(calibration);
+  f.store.putJob({
+    ...calibration,
+    id: "changed",
+    benchmarkContent: { ...content, digest: `sha256:${"b".repeat(64)}` },
+  });
+  f.store.putJob({ ...calibration, id: "unchecked", benchmarkContentIssue: "unreadable" });
+  const rows = f.store.benchmarkJobs(["fixture"]);
+  expect(rows.find((job) => job.id === "current")?.benchmarkContent).toEqual({ digest });
+  await expect.poll(() => f.bench.catalog().entries[0]?.listing?.coverage.total).toBe(1);
+  const entry = f.bench.catalog().entries[0];
+  expect(entry?.setupEvidence).toEqual({ matchingJobs: 1, otherJobs: 2, unknownJobs: 0 });
+  expect(entry?.calibrations).toMatchObject([{ job: calibration.id, tasks: [task] }]);
+  expect(f.store.getJob(calibration.id)).toEqual(calibration);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
 it("keeps catalog and compatibility evidence when newer jobs belong to other benchmarks", async () => {
   const f = fixture();
   vi.spyOn(f.bench.library, "infoOf").mockResolvedValue(catalogTasks(1));
@@ -1937,8 +2030,18 @@ it("keeps configuration and Agent evidence beyond newer control jobs", async () 
     id: "older-configurations",
     state: "done",
     endedAt: at,
+    capabilities: {
+      methods: ["cli", "external"],
+      requires: ["mcp"],
+      conditions: {},
+      scoreKind: "binary",
+      rescore: "none",
+    },
     spec: {
       ...f.job.spec,
+      taskPrompts: {
+        [task]: { originalDigest: `sha256:${"1".repeat(64)}`, selected: "a".repeat(32_768) },
+      },
       methods: [
         { name: "solver", agent: "codex", auth: "fixture" },
         { name: "scripted", agent: "external", entrypoint: "fixture:run" },
@@ -1966,16 +2069,22 @@ it("keeps configuration and Agent evidence beyond newer control jobs", async () 
       }),
     );
   addNewerUnrelatedJobs(f, 10_001);
-  const methods = f.bench.methods().methods;
-  expect(methods.map((method) => method.name).sort()).toEqual(["scripted", "solver"]);
-  expect(methods.every((method) => method.revisions[0]?.results[0]?.job === saved.id)).toBe(true);
+  const full = vi.spyOn(f.store, "methodJobs");
   const catalog = await f.bench.agentCatalog();
+  expect(full).not.toHaveBeenCalled();
   expect(catalog.agents.find((agent) => agent.definition.name === "codex")).toMatchObject({
     usage: { jobs: 1, trials: 1, valid: 1, benchmarks: ["fixture"] },
+    capabilities: { mcp: { evidence: true } },
     evidence: { kind: "trial", ref: `${saved.id}.solver`, job: saved.id },
   });
   expect(catalog.external).toEqual([
     { entrypoint: "fixture:run", benchmarks: ["fixture"], jobs: 1, lastAt: at },
+  ]);
+  const methods = f.bench.methods().methods;
+  expect(methods.map((method) => method.name).sort()).toEqual(["scripted", "solver"]);
+  expect(methods.every((method) => method.revisions[0]?.results[0]?.job === saved.id)).toBe(true);
+  expect(full.mock.results[0]?.value).toMatchObject([
+    { spec: { taskPrompts: saved.spec.taskPrompts } },
   ]);
   expect(f.submit).not.toHaveBeenCalled();
 });

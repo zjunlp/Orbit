@@ -239,6 +239,27 @@ function responseTag(response: Response): string | null {
   return tag && /^(?:W\/)?"[^"]*"$/.test(tag) ? tag : null;
 }
 
+type ListRead<T> = T & { validator?: { path: string; tag: string } };
+export type MethodRead = ListRead<MethodList>;
+export type SummaryRead = ListRead<BenchJobSummaryList>;
+
+/** Only the last successful page held by this view can satisfy a conditional read. */
+async function readList<T extends MethodList | BenchJobSummaryList>(
+  path: string,
+  field: keyof T,
+  signal?: AbortSignal,
+  previous?: ListRead<T>,
+): Promise<ListRead<T>> {
+  const cached = previous?.validator?.path === path ? previous : undefined;
+  const res = await apiResponse(path, { signal, cache: "no-store" }, cached?.validator?.tag);
+  if (res.status === 304 && cached) return cached;
+  const tag = responseTag(res);
+  const page = (await res.json()) as T;
+  if (!Array.isArray(page?.[field]))
+    throw new Error("The requested list is missing from the response.");
+  return { ...page, validator: tag ? { path, tag } : undefined };
+}
+
 export type EvaluationRead = BenchJobDetail & { etag: string | null };
 
 const jobPath = (id: string) => `/bench/jobs/${enc(id)}`;
@@ -489,19 +510,21 @@ export const api = {
     req<BenchSubmissionLookup>(`/bench/submissions/${enc(requestId)}`, { signal }),
   benchJobMethods: (filter: BenchJobFilter = {}, signal?: AbortSignal) =>
     req<BenchJobMethodsList>(benchJobsPath(filter, "methods"), { signal, cache: "no-store" }),
-  benchJobSummaries: (filter: BenchJobFilter = {}, signal?: AbortSignal) =>
-    req<BenchJobSummaryList>(benchJobsPath(filter, "summary"), { signal, cache: "no-store" }),
+  benchJobSummaries: (filter: BenchJobFilter = {}, signal?: AbortSignal, previous?: SummaryRead) =>
+    readList<BenchJobSummaryList>(benchJobsPath(filter, "summary"), "jobs", signal, previous),
   agentCatalog: (signal?: AbortSignal) => req<AgentCatalog>("/agents/catalog", { signal }),
   benchCompatibility: (benchmark?: string, signal?: AbortSignal) =>
     req<BenchCompatibility>(
       `/bench/compatibility${benchmark === undefined ? "" : `?benchmark=${enc(benchmark)}`}`,
       { signal },
     ),
-  methods: (metric?: string, signal?: AbortSignal) =>
-    req<MethodList>(`/methods${metric ? `?metric=${encodeURIComponent(metric)}` : ""}`, {
+  methods: (metric?: string, signal?: AbortSignal, previous?: MethodRead) =>
+    readList<MethodList>(
+      `/methods${metric ? `?metric=${enc(metric)}` : ""}`,
+      "methods",
       signal,
-      cache: "no-store",
-    }).then((r) => r.methods),
+      previous,
+    ),
   benchLabel: (name: string, labels: BenchLabels) =>
     req<Benchmark>(`/benchmarks/${enc(name)}/labels`, {
       method: "PATCH",

@@ -77,7 +77,7 @@ export async function connect(provided?: OrbitPaths): Promise<OrbitClient> {
     if (existing) return existing;
   }
   const selected = provided ?? orbitPaths();
-  checkDataRoot(selected);
+  checkDataRoot(selected, "start");
   const paths = bindStateHome(selected, original);
   const blocked = stateWriteIssue(paths);
   if (blocked) throw new Error(blocked);

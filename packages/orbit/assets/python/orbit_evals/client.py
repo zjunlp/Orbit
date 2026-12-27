@@ -20,6 +20,8 @@ from .checkpoint import (EvaluationConflict, EvaluationError, EvaluationRejected
                          check_scope, claim, fingerprint, save_acknowledgement)
 from .protocol import encode
 
+_MAX_SUBMISSION_BYTES = 1024 * 1024  # Input limit of orbit bench submit.
+
 
 def _structured(body):
     return isinstance(body.get("workload"), dict) and "structure" in body["workload"]
@@ -212,9 +214,10 @@ class EvaluationClient:
         return json.loads(self._call("bench", "submit", "-", "--check", "--json",
                                      "--folder", self.folder, payload=encode(body).decode()).stdout)
 
-    def _plan(self, body, folder):
+    def _plan(self, body, folder, request_id=None):
+        identity = [] if request_id is None else ["--request-id", request_id]
         plan = json.loads(self._call("bench", "submit", "-", "--plan", "--json",
-                                    "--folder", folder, payload=encode(body).decode()).stdout)
+                                    "--folder", folder, *identity, payload=encode(body).decode()).stdout)
         if (not isinstance(plan.get("body"), dict) or plan.get("folder") != folder
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("payloadDigest", ""))):
             raise EvaluationError("invalid benchmark plan; use the CLI packaged with this SDK")
@@ -244,7 +247,13 @@ class EvaluationClient:
             raise ValueError("pass request_id separately from the benchmark submission")
         identity = str(uuid.uuid4() if request_id is None else uuid.UUID(request_id))
         with self._timing("plan", request_id=identity):
-            plan = self._plan(body, self.folder)
+            plan = self._plan(body, self.folder, identity)
+            # Replay sends the normalized body on stdin, with the request ID and folder as flags.
+            size = len(encode(plan["body"]))
+            if size > _MAX_SUBMISSION_BYTES:
+                raise EvaluationRejected(
+                    f"Benchmark submission is {size} bytes after applying defaults. "
+                    f"Reduce the request to {_MAX_SUBMISSION_BYTES} bytes or less to replay it.")
         return {"schema": "orbit.evaluation-ticket/1", "request_id": identity,
                 "body": plan["body"], "folder": self.folder,
                 "payload_digest": plan["payloadDigest"], "context": context or {}}
@@ -286,7 +295,7 @@ class EvaluationClient:
             digest = current["payload_digest"]
         else:
             with self._timing("plan", request_id=data["request_id"]):
-                digest = self._plan(data["body"], data["folder"])["payloadDigest"]
+                digest = self._plan(data["body"], data["folder"], data["request_id"])["payloadDigest"]
         if data["payload_digest"] != digest:
             raise EvaluationConflict("evaluation ticket changed; prepare a new request identity")
         return digest

@@ -94,9 +94,11 @@ class FakeClient:
             'verification': {'status': 'available', 'review': self.review},
         }
         method = self.body['methods'][0]['name']
-        samples = [{**row, 'method': method, 'evidence': {k: evidence[k] for k in body['include']}}
-                   for row in self.entries]
-        return {'job': body['job'], 'reportRevision': body['reportRevision'], 'samples': samples}
+        samples = [{**row, 'position': i, 'method': method, 'evidence': {k: evidence[k] for k in body['include']}}
+                   for i, row in enumerate(self.entries)]
+        return {'job': body['job'], 'reportRevision': body['reportRevision'], 'samples': samples,
+                'counts': {'planned': len(samples), 'matched': len(samples), 'excluded': {}},
+                'nextCursor': None}
 
     def close(self):
         self.closed += 1

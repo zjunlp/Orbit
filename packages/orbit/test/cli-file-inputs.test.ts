@@ -149,6 +149,11 @@ it("chooses the applicable submission branch and omits invalid JSON excerpts", a
   await expect(readBenchSubmission(file)).rejects.toThrow(
     /^bench submit: unknown submission field$/,
   );
+  const typo = { ...method, modal: "fixture" };
+  writeFileSync(file, JSON.stringify({ ...submission, methods: [method, typo] }));
+  await expect(readBenchSubmission(file)).rejects.toThrow(
+    "bench submit: methods[1]: unknown field",
+  );
 });
 
 it("rejects malformed or oversized method and plan files without connecting", async () => {
@@ -161,6 +166,8 @@ it("rejects malformed or oversized method and plan files without connecting", as
     writeFileSync(file, invalid);
     await expect(run("--methods-file")).rejects.toThrow(/--methods-file.*1/);
   }
+  writeFileSync(file, JSON.stringify([method, { ...method, agentVerison: "1.0.0" }]));
+  await expect(run("--methods-file")).rejects.toThrow(/^--methods-file item 2: unknown field$/);
   writeFileSync(file, '{"items":[{}]}');
   await expect(run("--sample-plan")).rejects.toThrow(/--sample-plan.*1/);
   for (const option of ["--methods-file", "--sample-plan"]) {
@@ -311,6 +318,8 @@ it.each([
   ["bench", "run", "demo", "-m", "empty", "--sample-plan"],
   ["bench", "calibrate", "demo", "--policy", "policy", "--sample-plan"],
   ["bench", "label", "demo", "--taxonomy-file"],
+  ["bench", "rerun", "--check"],
+  ["evidence", "query", "demo", "--tasks-file"],
   ["policy", "add"],
 ])("rejects a FIFO for %s %s without waiting for a writer (%#)", (...args) => {
   const file = join(home, "pipe");
@@ -383,6 +392,28 @@ it("loads the local sample plan and keeps its task IDs", async () => {
   writeFileSync(join(home, "sample.json"), JSON.stringify(plan));
   await parse("bench", "run", "demo", "-m", "empty", "--sample-plan", "~/sample.json");
   expect(api.benchSubmit.mock.calls[0]?.[0].samplePlan).toEqual(plan);
+});
+
+it.each([
+  [["bench", "init", "demo", ""], "bench init requires a path"],
+  [["bench", "inspect", ""], "bench inspect requires a path"],
+  [["trajectory", "export", "--job", "demo", "--out", ""], "--out requires a path"],
+] as const)("rejects an empty directory in %j before connecting", async (args, message) => {
+  const { parse, connect } = fixture();
+  await expect(parse(...args)).rejects.toThrow(message);
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["--project", "", "requires a path"],
+  ["--dockerfile", "", "requires a path"],
+  ["--trajectory", "", "requires a path"],
+  ["--smoke", "", "requires a command"],
+  ["--smoke", "   ", "requires a command"],
+])("does not silently drop %s %j from a run", async (flag, value, message) => {
+  const cmd = addRunOptions(new Command());
+  cmd.parse(["--image", "fixture", "--no-project", flag, value], { from: "user" });
+  await expect(buildSpec(cmd.opts<RunOpts>(), ["true"])).rejects.toThrow(`${flag} ${message}`);
 });
 
 it("expands only host run inputs and keeps commands, dataset names and container paths", async () => {
@@ -464,6 +495,18 @@ it("opens only the outer submission and experiment files, retaining local symlin
   };
   writeFileSync(join(home, "experiment.json"), JSON.stringify(experiment));
   expect(await readExperiment("~/experiment.json")).toMatchObject(experiment);
+  const invalid = Buffer.from(JSON.stringify(experiment));
+  invalid[invalid.lastIndexOf("~/task")] = 0xff;
+  writeFileSync(join(home, "experiment.json"), invalid);
+  await expect(readExperiment("~/experiment.json")).rejects.toThrow(/UTF-8/);
+});
+
+it("rejects unreadable task IDs before querying evidence", async () => {
+  const { connect, parse } = fixture();
+  const file = join(home, "tasks.txt");
+  writeFileSync(file, Buffer.from("one\ntw\xff", "latin1"));
+  await expect(parse("evidence", "query", "demo", "--tasks-file", file)).rejects.toThrow(/UTF-8/);
+  expect(connect).not.toHaveBeenCalled();
 });
 
 it("resolves local review files while retaining job, task and sample values", async () => {

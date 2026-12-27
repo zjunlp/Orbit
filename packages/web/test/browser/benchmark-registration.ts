@@ -258,16 +258,43 @@ try {
   await session.send("Input.insertText", { text });
   assert.equal(await directory.inputValue(), text);
   await directory.press("Enter");
-  await page.getByRole("button", { name: "Continue to registration", exact: true }).press("Enter");
+  const proceed = page.getByRole("button", { name: "Continue to registration", exact: true });
+  discard = true;
+  await proceed.press("Enter");
+  assert.match(prompts.pop() ?? "", /replace.*definition/i);
+  discard = false;
   assert.equal(
     await page
       .getByRole("heading", { name: "Import an existing definition" })
       .evaluate((heading) => heading === document.activeElement),
     true,
   );
-  assert.match(await input.inputValue(), /tutorial/);
+  const generated = await input.inputValue();
+  assert.deepEqual(JSON.parse(generated), definition("tutorial"));
   assert.equal(await checked.count(), 0);
   assert.equal(await register.isDisabled(), true);
+  await tutorial.press("Enter");
+  await proceed.press("Enter");
+  assert.equal(await input.inputValue(), generated);
+  assert.deepEqual(prompts, []);
+
+  const edited = JSON.stringify(definition("renamed-tutorial"));
+  await input.fill(edited);
+  await page.route(
+    "**/api/v1/benchmarks/check",
+    (route) => route.fulfill({ status: 503, json: { error: "Synthetic check unavailable" } }),
+    { times: 1 },
+  );
+  await check.click();
+  await page.getByRole("alert").filter({ hasText: "Synthetic check unavailable" }).waitFor();
+  await tutorial.press("Enter");
+  await proceed.press("Enter");
+  assert.match(prompts.pop() ?? "", /replace.*definition/i);
+  assert(await proceed.isVisible());
+  await openImport.press("Enter");
+  assert.equal(await input.inputValue(), edited);
+  assert(await register.isDisabled());
+  assert.equal(writes, 2);
   discard = true;
   await page.goBack();
   await add.waitFor();
