@@ -82,7 +82,12 @@ function useRunOnce(id: string | null) {
     [id, !!live],
     { resetKey: id },
   );
-  return { run: id ? live : undefined, error: status.error, reload: status.reload };
+  return {
+    run: id ? live : undefined,
+    error: status.error,
+    loading: status.loading,
+    reload: status.reload,
+  };
 }
 
 /** The trial's other metrics; the score itself is the headline of the page. */
@@ -379,8 +384,14 @@ function TrialView({
         s.error ? (
           <div key={String(i)} role="alert" className="callout">
             {i ? "Verify" : "Solve"} run unavailable · {s.error}{" "}
-            <button type="button" className="btn sm" onClick={s.reload}>
-              Retry
+            <button
+              type="button"
+              className="btn sm"
+              disabled={s.loading}
+              aria-busy={s.loading}
+              onClick={s.reload}
+            >
+              {s.loading ? "Retrying…" : "Retry"}
             </button>
           </div>
         ) : null,
@@ -883,7 +894,13 @@ function OutputsView({
         </div>
       </div>
       {run ? (
-        <ArtifactsTab run={run} artifacts={a.data} error={a.error} reload={a.reload} />
+        <ArtifactsTab
+          run={run}
+          artifacts={a.data}
+          error={a.error}
+          reload={a.reload}
+          loading={a.loading}
+        />
       ) : (
         missingRun(phase)
       )}

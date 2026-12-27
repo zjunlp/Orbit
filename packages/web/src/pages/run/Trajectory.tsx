@@ -114,8 +114,14 @@ export function TrajectoryTab({
         <>
           <Empty title="Trajectory unavailable">
             <p>{source.error}</p>
-            <button type="button" className="btn" onClick={source.reload}>
-              Retry
+            <button
+              type="button"
+              className="btn"
+              disabled={source.loading}
+              aria-busy={source.loading}
+              onClick={source.reload}
+            >
+              {source.loading ? "Retrying…" : "Retry"}
             </button>
           </Empty>
           {!compact && <TrajectoryEnvironment run={run} step={null} trialContext={trialContext} />}

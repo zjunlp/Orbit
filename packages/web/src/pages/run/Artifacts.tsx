@@ -53,11 +53,13 @@ export const ArtifactsTab = memo(function ArtifactsTab({
   artifacts,
   error,
   reload,
+  loading,
 }: {
   run: Run;
   artifacts: Artifacts | undefined;
   error?: string | null;
   reload?: () => void;
+  loading?: boolean;
 }) {
   const loc = useLocation();
   const directoryQuery = useContext(RunReportQuery) ?? loc.query;
@@ -132,8 +134,14 @@ export const ArtifactsTab = memo(function ArtifactsTab({
         <div className="artifact-notice" role="alert">
           {error} {artifacts && "Showing the last loaded listing."}
           {reload && (
-            <button type="button" className="btn sm" onClick={reload}>
-              Retry listing
+            <button
+              type="button"
+              className="btn sm"
+              disabled={loading}
+              aria-busy={loading}
+              onClick={reload}
+            >
+              {loading ? "Retrying…" : "Retry listing"}
             </button>
           )}
         </div>

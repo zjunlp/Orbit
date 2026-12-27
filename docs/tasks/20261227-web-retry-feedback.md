@@ -1,0 +1,26 @@
+# Prevent duplicate Web retries
+branch: refactor/orbit-smoothness · status: completed · updated: 2026-12-27
+
+## Goal
+Keep recoverable Web requests responsive and make in-flight retries visible without starting
+duplicate work from repeated clicks.
+
+## Changes
+- Disable and label retry actions while their request is loading across workspace, Run, Trial,
+  evaluation setup, report, trajectory and artifact views.
+- Expose log refresh state so manual log retries share the same in-flight guard and status label.
+- Pass artifact loading state through Run and Trial views.
+
+## Validation
+| Check | Revision | Result | Notes |
+| --- | --- | --- | --- |
+| Biome | working tree | passed | Changed Web sources and overview test formatted and checked. |
+| Web tests | working tree | passed | 56 files, 432 tests. |
+| Focused Web tests | working tree | passed | Overview 11 tests, accessibility and log buffer 17 tests. |
+| Web typecheck | working tree | passed | `tsc -p packages/web`. |
+| Web build | working tree | passed | Vite production build. |
+| Repository `pnpm verify` | working tree | failed | Sandbox blocks `python3` with EPERM. In the upgraded run, the existing SDK test requires `asyncio.timeout`, unavailable on this machine's Python 3.10. |
+
+## Next / open issues
+The repository gate needs a Python 3.11 CI/runtime for the existing SDK test. No Web or TypeScript
+check failed.

@@ -1356,8 +1356,14 @@ function NewJobForm({
                   {policies.error && (
                     <div className="callout" role="alert">
                       {policies.error}{" "}
-                      <button className="btn sm" type="button" onClick={policies.reload}>
-                        Retry
+                      <button
+                        className="btn sm"
+                        type="button"
+                        disabled={policies.loading}
+                        aria-busy={policies.loading}
+                        onClick={policies.reload}
+                      >
+                        {policies.loading ? "Retrying…" : "Retry"}
                       </button>
                     </div>
                   )}
@@ -1515,8 +1521,14 @@ function NewJobForm({
                       agents.error && (
                         <div className="callout" role="alert">
                           Could not load the Agent list. {agents.error}{" "}
-                          <button className="btn sm" type="button" onClick={agents.reload}>
-                            Retry
+                          <button
+                            className="btn sm"
+                            type="button"
+                            disabled={agents.loading}
+                            aria-busy={agents.loading}
+                            onClick={agents.reload}
+                          >
+                            {agents.loading ? "Retrying…" : "Retry"}
                           </button>
                         </div>
                       )

@@ -7,6 +7,7 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git history for that version.
 
 - [20261227](20261227-ux-friction.md) Remove redundant workbench state updates and improve recoverable request compatibility
+- [20261227](20261227-web-retry-feedback.md) Prevent duplicate Web retries and show in-flight status
 
 ## Core platform: daemon, runs, resources, state
 

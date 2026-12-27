@@ -62,10 +62,10 @@ vi.mock("../src/lib/router.ts", () => ({
   navigate: vi.fn(),
   onLinkClick: vi.fn(),
 }));
-const loaded = (data: unknown, error: string | null = null) => ({
+const loaded = (data: unknown, error: string | null = null, loading = false) => ({
   data,
   error,
-  loading: false,
+  loading,
   reload: vi.fn(),
 });
 beforeEach(() => vi.mocked(useAsync).mockReset());
@@ -108,6 +108,11 @@ it("keeps activity visible when the catalog fails without inventing an empty lib
   expect(html).toContain("Retry");
   expect(html).toContain("Nothing running.");
   expect(html).not.toContain("0</b> local setups");
+});
+it("prevents duplicate retries while the catalog request is still in flight", () => {
+  const html = render(loaded(undefined, "Catalog unavailable", true));
+  expect(html).toContain('disabled=""');
+  expect(html).toContain("Retrying…");
 });
 it("keeps loaded data visible with a stale-data warning on refresh failure", () => {
   const html = render(loaded(emptyCatalog, "Connection lost"));

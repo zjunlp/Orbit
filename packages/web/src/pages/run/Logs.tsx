@@ -41,6 +41,7 @@ function useLog(run: Run, history: boolean) {
   const visible = usePageVisible();
   const [st, setSt] = useState(() => initialLog(!history));
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const cursor = useRef(st);
   const request = useRef<AbortController | null>(null);
   const active = isActive(run.state);
@@ -52,6 +53,7 @@ function useLog(run: Run, history: boolean) {
     const controller = new AbortController();
     const { signal } = controller;
     request.current = controller;
+    setLoading(true);
     try {
       if (historyReady) cursor.current = expandLog(cursor.current);
       else if (cursor.current.catchUp) {
@@ -73,7 +75,10 @@ function useLog(run: Run, history: boolean) {
     } catch (e) {
       if (!signal.aborted) setError((e as Error).message);
     } finally {
-      if (request.current === controller) request.current = null;
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+      }
     }
   }, [run.id, historyReady]);
 
@@ -101,7 +106,7 @@ function useLog(run: Run, history: boolean) {
         : st.lines,
     [st.lines, st.partial, st.partialClipped, st.nextN],
   );
-  return { ...st, lines, error, expanding, retry: pull };
+  return { ...st, lines, error, expanding, loading, retry: pull };
 }
 
 /** True when `re` matches a non-empty part of `text` (an empty match highlights nothing). */
@@ -627,16 +632,28 @@ export function LogsTab({ run }: { run: Run }) {
       {log.loaded && log.error && (
         <div className="callout" role="status">
           Log refresh failed: {log.error}. Retrying automatically while this tab is visible.
-          <button type="button" className="btn sm" onClick={() => void log.retry()}>
-            Retry now
+          <button
+            type="button"
+            className="btn sm"
+            disabled={log.loading}
+            aria-busy={log.loading}
+            onClick={() => void log.retry()}
+          >
+            {log.loading ? "Retrying…" : "Retry now"}
           </button>
         </div>
       )}
       {!log.loaded && log.error ? (
         <Empty title="Could not load logs">
           <p role="alert">{log.error}</p>
-          <button type="button" className="btn sm" onClick={() => void log.retry()}>
-            Retry
+          <button
+            type="button"
+            className="btn sm"
+            disabled={log.loading}
+            aria-busy={log.loading}
+            onClick={() => void log.retry()}
+          >
+            {log.loading ? "Retrying…" : "Retry"}
           </button>
         </Empty>
       ) : !log.loaded ? (

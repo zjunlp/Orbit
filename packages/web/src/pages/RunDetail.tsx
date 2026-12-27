@@ -160,8 +160,14 @@ function MissingRun({ id, editor }: { id: string; editor: RefObject<HTMLTextArea
         <Empty title={lookup.error ? "Could not load run" : "Run not found"}>
           <div className="col" style={{ gap: 12, alignItems: "center", overflowWrap: "anywhere" }}>
             <span role={lookup.error ? "alert" : undefined}>{lookup.error ?? id}</span>
-            <button type="button" className="btn sm" onClick={lookup.reload}>
-              Retry run
+            <button
+              type="button"
+              className="btn sm"
+              disabled={lookup.loading}
+              aria-busy={lookup.loading}
+              onClick={lookup.reload}
+            >
+              {lookup.loading ? "Retrying…" : "Retry run"}
             </button>
           </div>
         </Empty>
@@ -204,8 +210,14 @@ function ReportRun({ run, query }: { run: Run; query: URLSearchParams }) {
           <div className="col">
             <span role="alert">{saved.error}</span>
             {requested && (
-              <button className="btn sm" type="button" onClick={saved.reload}>
-                Retry
+              <button
+                className="btn sm"
+                type="button"
+                disabled={saved.loading}
+                aria-busy={saved.loading}
+                onClick={saved.reload}
+              >
+                {saved.loading ? "Retrying…" : "Retry"}
               </button>
             )}
             {jobId && <Link href={reviewHref(jobId, query)}>Back to the report</Link>}
@@ -664,6 +676,7 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
             artifacts={artifacts.data}
             error={artifacts.error}
             reload={artifacts.reload}
+            loading={artifacts.loading}
           />
         )}
         {tab === "code" && <DiffTab run={run} />}

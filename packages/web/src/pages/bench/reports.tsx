@@ -63,8 +63,14 @@ export function useReports(
     ) : (
       <div className="callout" role="alert">
         Report r{requested} was not found.{" "}
-        <button type="button" className="btn sm" onClick={selected.reload}>
-          Retry
+        <button
+          type="button"
+          className="btn sm"
+          disabled={selected.loading}
+          aria-busy={selected.loading}
+          onClick={selected.reload}
+        >
+          {selected.loading ? "Retrying…" : "Retry"}
         </button>
       </div>
     )

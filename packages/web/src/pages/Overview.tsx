@@ -189,8 +189,14 @@ export function Overview() {
                 {label}: {request.error}
                 {request.data && " Showing the last loaded data."}
               </span>
-              <button type="button" className="btn sm" onClick={request.reload}>
-                Retry
+              <button
+                type="button"
+                className="btn sm"
+                disabled={request.loading}
+                aria-busy={request.loading}
+                onClick={request.reload}
+              >
+                {request.loading ? "Retrying…" : "Retry"}
               </button>
             </div>
           ))}
