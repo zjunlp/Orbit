@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { type ServerType, serve } from "@hono/node-server";
 import { AuthStore } from "../auth/index.ts";
@@ -16,6 +16,7 @@ import {
   bindDataDirectory,
   bindStateHome,
   checkDataRoot,
+  checkedRecordDirectory,
   checkNewHistory,
   dataDirectoryIssue,
   dataStartupError,
@@ -157,7 +158,7 @@ export async function startDaemon(
       beforeCreate: () => checkNewHistory(paths),
       checkStorage: (previous, startingUpgrade) => {
         verifyStorage();
-        checkStorageHistory(paths, data, previous);
+        const missing = checkStorageHistory(paths, data, previous);
         // Before the binding existed, a live resource belonged to the original lexical home.
         // Keep its label until cleanup. A copied database cannot assume another home's leases.
         if (previous.leased) {
@@ -175,6 +176,9 @@ export async function startDaemon(
           previous.path !== data ||
           previous.statePath !== statePath ||
           previous.ownerPath !== ownerPath;
+        // Reserve only after validating the entire history. The pre-commit check is strict.
+        for (const id of missing)
+          mkdirSync(checkedRecordDirectory(original ?? paths, "bench", id), { mode: 0o700 });
         if (startingUpgrade) opts.onMigration?.();
       },
     });
@@ -204,8 +208,8 @@ export async function startDaemon(
   }
 }
 
-function checkStorageHistory(paths: OrbitPaths, data: string, previous: StorageHistory): void {
-  if (!previous.runs && !previous.jobs && !previous.leased) return;
+function checkStorageHistory(paths: OrbitPaths, data: string, previous: StorageHistory): string[] {
+  if (!previous.runs && !previous.jobs && !previous.leased) return [];
   if (previous.path && previous.path !== data)
     throw new DaemonStartupError(
       `This Orbit database uses ${previous.path}, but the selected data directory is ${paths.data}. ` +
@@ -217,24 +221,38 @@ function checkStorageHistory(paths: OrbitPaths, data: string, previous: StorageH
         "Check the data disk mount and ORBIT_DATA before restarting.",
     );
   };
-  const directory = (parent: string, id: string) =>
-    id &&
-    basename(id) === id &&
-    id !== "." &&
-    id !== ".." &&
-    lstatSync(join(parent, id), { throwIfNoEntry: false })?.isDirectory();
+  const validId = (id: string) => id.length > 0 && basename(id) === id && id !== "." && id !== "..";
+  const hasRun = (id: string) =>
+    validId(id) &&
+    lstatSync(join(paths.runs, id), { throwIfNoEntry: false })?.isDirectory() === true;
   if (!existsSync(paths.data)) invalid(paths.data);
+  // A replacement mount can have the same path. Individual historical Runs may be missing.
+  if (previous.runs && !lstatSync(paths.runs, { throwIfNoEntry: false })?.isDirectory())
+    invalid(paths.runs);
+
   // Completed evaluations can outlive their staging directories.
   const bench = lstatSync(paths.bench, { throwIfNoEntry: false });
   if (previous.jobs && bench && !bench.isDirectory()) invalid(paths.bench);
-  for (const id of previous.openJobIds)
-    if (!directory(paths.bench, id)) invalid(join(paths.bench, id));
-
-  // A replacement mount can have the same path. Individual historical Runs may be missing.
-  if (!previous.runs) return;
-  if (!lstatSync(paths.runs, { throwIfNoEntry: false })?.isDirectory()) invalid(paths.runs);
-  for (const id of previous.storageRunIds) if (directory(paths.runs, id)) return;
-  invalid(paths.runs);
+  const missing: string[] = [];
+  for (const id of previous.openJobIds) {
+    const path = join(paths.bench, id);
+    if (!validId(id)) invalid(path);
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry?.isDirectory()) continue;
+    // Legacy Orbit always created bench/. Without Run history only the original flat layout
+    // identifies the disk. Never replace an existing file or a dangling link.
+    if (
+      entry ||
+      !bench ||
+      (!previous.runs && data !== paths.home) ||
+      !previous.canReserveStaging?.(id, hasRun)
+    )
+      invalid(path);
+    missing.push(id);
+  }
+  if (!previous.runs) return missing;
+  for (const id of previous.storageRunIds) if (hasRun(id)) return missing;
+  return invalid(paths.runs);
 }
 
 async function startLockedDaemon(

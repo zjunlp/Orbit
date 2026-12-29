@@ -82,6 +82,10 @@ orbit pull https://example.org/data/test.jsonl --sha256 <hex>
 Hugging Face files. For a catalog entry with several sources, other resources still download
 in full. Without `@revision`, Orbit follows `main` (or Git `HEAD`) and records the resolved commit.
 
+Git pulls accept a branch, tag or complete commit ID. Reusing a download checks its origin,
+local revision and tracked files without fetching a newer branch tip. To pull a newer revision,
+choose a fresh destination and dataset name. Pin a commit ID for repeatable downloads.
+
 Use `--sha256` only with a direct file URL. An `@` in a filename such as `labels@2x.json`
 is part of the URL. Without a supplied checksum, Orbit records the SHA-256
 it observed and keeps interrupted downloads separate by URL. An existing file with the

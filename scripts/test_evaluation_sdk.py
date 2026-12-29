@@ -501,6 +501,48 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(planned["workload"]["progress"]["rounds"], 1)
         self.assertEqual(planned["methods"], [method])
 
+    def test_receipt_write_failure_keeps_the_accepted_job_recoverable(self):
+        self.fixture()
+        full = OSError(errno.ENOSPC, "no space for receipt")
+        with patch("orbit_evals.checkpoint.os.fsync", side_effect=[None, full]):
+            with self.assertRaisesRegex(EvaluationError, "accepted") as raised:
+                self.client.evaluate(self.body, prefetch=())
+        error = raised.exception
+        self.assertNotIsInstance(error, EvaluationRejected)
+        self.assertIs(error.__cause__, full)
+        data = error.ticket.read()
+        self.assertNotIn("acknowledgement", data)
+        self.assertEqual(error.request_id, data["request_id"])
+        self.assertEqual(error.job_id, self.client.lookup(error.request_id)["id"])
+        self.assertEqual(self.client.wait(error.ticket, prefetch=()).job_id, error.job_id)
+        self.assertEqual(sum(map(_submits_job, self.client.calls)), 1)
+
+    def test_receipt_failure_on_submit_exposes_the_original_ticket(self):
+        ticket = self.client.prepare(self.body)
+        with patch("orbit_evals.checkpoint.os.fsync", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(EvaluationError, "accepted") as raised:
+                self.client.submit(ticket)
+        self.assertEqual(raised.exception.ticket, ticket)
+        self.assertEqual(raised.exception.job_id, "job-1")
+        self.assertEqual(raised.exception.request_id, ticket.read()["request_id"])
+
+    def test_checkpoint_recovers_implicit_selection_after_receipt_write_failure(self):
+        self.fixture()
+        checkpoint = self.root / "checkpoint"
+        with patch("orbit_evals.checkpoint.os.fsync", side_effect=[None, None, OSError("disk full")]):
+            with self.assertRaisesRegex(EvaluationError, "accepted") as raised:
+                self.client.evaluate({**self.body, "tasks": []}, checkpoint=checkpoint, prefetch=())
+        ticket = raised.exception.ticket
+        self.assertTrue(ticket.read()["checkpoint"]["sent"])
+        self.assertNotIn("job_id", ticket.read()["checkpoint"])
+        with patch("orbit_evals.checkpoint.os.fsync", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(EvaluationError, "accepted") as retry:
+                self.client.resume(checkpoint)
+        self.assertEqual(retry.exception.ticket, ticket)
+        self.assertEqual(self.client.resume(checkpoint).job_id, raised.exception.job_id)
+        self.assertEqual(ticket.read()["checkpoint"]["tasks"], ["one"])
+        self.assertEqual(sum(map(_submits_job, self.client.calls)), 1)
+
     def test_acknowledged_tickets_only_reconnect_to_the_original_job(self):
         self.fixture()
         checkpoint = self.root / 'checkpoint'

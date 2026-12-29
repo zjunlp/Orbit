@@ -87,6 +87,12 @@ async function harborDataset(
   ]);
 }
 
+async function checkGitOrigin(path: string, url: string) {
+  const origin = await exec("git", ["-C", path, "remote", "get-url", "origin"]);
+  if (origin.code !== 0 || origin.stdout.trim() !== url)
+    throw new Error(`Checkout has a different origin; choose a fresh download directory: ${path}`);
+}
+
 export async function validateResource(
   resource: PreparationResource,
   path: string,
@@ -107,7 +113,28 @@ export async function validateResource(
     };
     const actual = await git("rev-parse", "HEAD");
     if (resource.revision && resource.revision !== "HEAD") {
-      const expected = await git("rev-parse", `${resource.revision}^{commit}`);
+      const revision = resource.revision;
+      const local = await exec("git", [
+        "-C",
+        path,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        `${revision}^{commit}`,
+      ]);
+      // A detached shallow fetch records the branch under origin, without a local branch.
+      let expected = local.stdout.trim();
+      if (local.code !== 0) {
+        await checkGitOrigin(path, resource.url);
+        const branch = revision.replace(/^refs\/heads\//, "");
+        expected = await git(
+          "rev-parse",
+          "--verify",
+          "--end-of-options",
+          `refs/remotes/origin/${branch}^{commit}`,
+        );
+      }
       if (actual !== expected)
         throw new Error(
           `${resource.label}: expected ${resource.revision}, found ${actual}; existing files were left untouched.`,
@@ -141,6 +168,7 @@ export async function acquireResource(
   } = {},
 ): Promise<string> {
   if (existsSync(destination)) {
+    if (resource.kind === "git") await checkGitOrigin(destination, resource.url);
     await validateResource(resource, destination, opts.harborPython);
     if (resource.kind === "huggingface")
       opts.onResolved?.(
@@ -158,6 +186,7 @@ export async function acquireResource(
   const partial = partialPath(resource, destination);
   if (lstatSync(partial, { throwIfNoEntry: false })?.isSymbolicLink())
     throw new Error(`Refusing a symlink at the partial download path: ${partial}`);
+  let expected = resource;
   if (resource.kind === "git") {
     const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
     if (!existsSync(join(partial, ".git"))) {
@@ -166,26 +195,27 @@ export async function acquireResource(
       await command(["git", "init", partial], { env });
       await command(["git", "-C", partial, "remote", "add", "origin", resource.url], { env });
     }
-    const origin = await exec("git", ["-C", partial, "remote", "get-url", "origin"]);
-    if (origin.code !== 0 || origin.stdout.trim() !== resource.url)
-      throw new Error(
-        `Partial checkout has a different origin; choose a fresh download directory: ${partial}`,
-      );
+    await checkGitOrigin(partial, resource.url);
     const revision = resource.revision ?? "HEAD";
-    await command(
-      [
-        "git",
-        "-C",
-        partial,
-        "fetch",
-        "--depth",
-        "1",
-        "origin",
-        ...(revision.startsWith("v") ? ["tag", revision] : [revision]),
-      ],
-      { env },
-    );
-    await command(["git", "-C", partial, "checkout", "--detach", "FETCH_HEAD"], { env });
+    const git = ["git", "-C", partial];
+    // Explicitly fetch tags so the name survives checkout. Branches can also start with "v".
+    const pinned = /^[0-9a-f]{40}$/i.test(revision);
+    const shortName = !pinned && revision !== "HEAD" && !revision.startsWith("refs/");
+    const isTag =
+      revision.startsWith("refs/tags/") ||
+      (shortName &&
+        !!(await command([...git, "ls-remote", "--refs", "origin", `refs/tags/${revision}`], {
+          env,
+          capture: true,
+        })));
+    const ref = isTag ? ["tag", revision.replace(/^refs\/tags\//, "")] : [revision];
+    await command([...git, "fetch", "--depth", "1", "--", "origin", ...ref], { env });
+    const fetched = await command([...git, "rev-parse", "--verify", "FETCH_HEAD^{commit}"], {
+      env,
+      capture: true,
+    });
+    if (!pinned) expected = { ...resource, revision: fetched };
+    await command([...git, "checkout", "--detach", fetched], { env });
     if (resource.submodules !== false)
       await command(
         ["git", "-C", partial, "submodule", "update", "--init", "--recursive", "--depth", "1"],
@@ -218,7 +248,7 @@ export async function acquireResource(
     throw new Error(
       `${resource.label}: follow the official access instructions and supply its local path.`,
     );
-  await validateResource(resource, partial, opts.harborPython);
+  await validateResource(expected, partial, opts.harborPython);
   renameSync(partial, destination);
   return destination;
 }

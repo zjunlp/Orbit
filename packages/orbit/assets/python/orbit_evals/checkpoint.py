@@ -122,7 +122,16 @@ def save_acknowledgement(ticket, data, job):
     receipt["job_id"] = job["id"]
     if implicit:
         receipt["tasks"] = job["spec"]["tasks"]
-    ticket._save(data)
+    try:
+        ticket._save(data)
+    except OSError as exc:
+        error = EvaluationError(
+            f"Job {job['id']} was accepted, but its receipt could not be saved at {ticket.path}: "
+            f"{exc}. Keep the original ticket and request ID {data['request_id']} for recovery.",
+            job_id=job["id"], request_id=data["request_id"],
+        )
+        error.ticket = ticket
+        raise error from exc
 
 
 def check_scope(data, job, trials):

@@ -74,6 +74,7 @@ let state = "blocked";
 let marker = true;
 let unavailable = false;
 let tasksUnavailable = false;
+let listings = 0;
 let pauseListing: Promise<void> | undefined;
 let pagedTasks = false;
 let registryUnavailable = false;
@@ -148,6 +149,7 @@ await context.route("**/api/v1/**", async (route) => {
   if (path.endsWith("/benchmarks"))
     json = { benchmarks: [registration("alpha"), registration("beta")] };
   else if (path.endsWith("/tasks")) {
+    listings++;
     if (pauseListing) await pauseListing;
     if (tasksUnavailable)
       return route.fulfill({ status: 503, json: { error: "Synthetic task listing failure" } });
@@ -237,7 +239,40 @@ try {
     assert(address && typeof address !== "string");
     base = `http://127.0.0.1:${address.port}`;
   }
+  tasksUnavailable = true;
+  holdAlpha = true;
   await page.goto(`${base}/bench/new?benchmark=alpha`);
+  const pendingCompatibility = await waitHeld();
+  const taskRetry = page
+    .getByRole("alert")
+    .filter({ hasText: "Synthetic task listing failure" })
+    .getByRole("button");
+  await taskRetry.waitFor();
+  assert.equal(await taskRetry.innerText(), "Retry");
+  assert.equal(await taskRetry.isEnabled(), true);
+  assert.equal(await taskRetry.getAttribute("aria-busy"), "false");
+  const previousListings = listings;
+  const previousChecks = checks;
+  const resumeTasks = Promise.withResolvers<void>();
+  pauseListing = resumeTasks.promise;
+  tasksUnavailable = false;
+  try {
+    const pending = page.waitForRequest("**/api/v1/benchmarks/*/tasks");
+    await taskRetry.click();
+    await pending;
+    assert.equal(await taskRetry.innerText(), "Retrying…");
+    assert.equal(await taskRetry.isDisabled(), true);
+    assert.equal(await taskRetry.getAttribute("aria-busy"), "true");
+    await taskRetry.click({ force: true });
+  } finally {
+    pauseListing = undefined;
+    resumeTasks.resolve();
+  }
+  await taskRetry.waitFor({ state: "hidden" });
+  assert.equal(listings, previousListings + 1);
+  assert.equal(checks, previousChecks);
+  holdAlpha = false;
+  await pendingCompatibility.fulfill({ json: response("alpha") });
   await configuration();
   await feedback()
     .getByText(/Cannot submit.*Synthetic MCP/)

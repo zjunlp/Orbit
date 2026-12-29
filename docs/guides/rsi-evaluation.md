@@ -138,6 +138,13 @@ with EvaluationClient(work_root="/srv/study") as client:
   async call requests cancellation of that evaluation. If submission remains uncertain, retain
   the Ticket and inspect `orbit bench submission UUID --json` before any manual retry. The SDK
   never guesses a new request ID to resolve an ambiguous submission.
+- If the daemon accepted the Job but the SDK could not write the receipt, the resulting
+  `EvaluationError` carries `ticket`, `request_id` and `job_id`. Its `__cause__` is the I/O error.
+  After fixing storage, use `client.resume(checkpoint)` for a checkpointed call. Without a
+  checkpoint, check that `client.lookup(error.request_id)` returns the same Job ID, then use
+  `client.wait(error.ticket)` for explicit tasks or a sample plan. For an implicit selection,
+  first call `client.submit(error.ticket)` with that same ticket to save the selection.
+  A new `evaluate` call without the original identity can create another Job.
 
 For explicit lifecycle control use `ticket = client.prepare(body)`, `client.submit(ticket)` and
 `client.wait(ticket)`. `Ticket(path)` reopens a retained request. Use `client.cancel(ticket)` for

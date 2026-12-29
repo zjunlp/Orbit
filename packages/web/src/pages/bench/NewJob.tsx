@@ -727,6 +727,7 @@ function NewJobForm({
     onRefresh();
   };
   const refreshing = compatibility.loading || info.loading || checksLoading;
+  const retryingTasks = registered ? info.loading : refreshing;
   const status = (draft: MethodDraft) =>
     !draft.agent || (planned && !blocker(draft)) ? null : (
       <CompatibilityStatus
@@ -1063,11 +1064,11 @@ function NewJobForm({
                     <button
                       className="btn sm"
                       type="button"
-                      disabled={refreshing}
-                      aria-busy={refreshing}
+                      disabled={retryingTasks}
+                      aria-busy={retryingTasks}
                       onClick={registered ? info.reload : refreshChecks}
                     >
-                      {refreshing ? "Retrying…" : "Retry"}
+                      {retryingTasks ? "Retrying…" : "Retry"}
                     </button>
                   </div>
                 )}

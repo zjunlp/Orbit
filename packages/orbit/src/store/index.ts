@@ -251,12 +251,34 @@ export interface StorageHistory {
   jobs: boolean;
   storageRunIds: Iterable<string>;
   openJobIds: Iterable<string>;
+  canReserveStaging?: (jobId: string, hasRun: (id: string) => boolean) => boolean;
 }
 
 type CheckStorage = (history: StorageHistory, startingUpgrade: boolean) => void;
 
 function* ids(db: DatabaseSync, sql: string) {
   for (const row of db.prepare(sql).iterate()) yield row.id as string;
+}
+
+// Before v17 a Job without a task file only created staging if an adapter needed it.
+function canReserveLegacyStaging(db: DatabaseSync, id: string, hasRun: (id: string) => boolean) {
+  const job = db
+    .prepare("SELECT doc FROM bench_jobs WHERE id = ? AND json_extract(doc, '$.taskFile') IS NULL")
+    .get(id);
+  // The original data path may have used a different spelling. Include adapter command arguments
+  // as well as mounts and pinned inputs when checking for references to the missing tree.
+  const staging = `/bench/${id}`;
+  if (typeof job?.doc !== "string" || job.doc.includes(staging)) return false;
+  const linked = db.prepare(`SELECT active.id, runs.doc FROM (
+    SELECT solve_run AS id FROM trials WHERE job_id = ? AND state != 'done' AND solve_run IS NOT NULL
+    UNION
+    SELECT verify_run FROM trials WHERE job_id = ? AND state != 'done' AND verify_run IS NOT NULL
+  ) AS active LEFT JOIN runs ON runs.id = active.id`);
+  for (const run of linked.iterate(id, id)) {
+    if (typeof run.doc !== "string" || run.doc.includes(staging) || !hasRun(run.id as string))
+      return false;
+  }
+  return true;
 }
 
 /** Local outputs take priority. A remote-only primary still stores logs, metrics and solve files. */
@@ -423,6 +445,10 @@ export class Store {
         version >= 2
           ? ids(db, "SELECT DISTINCT job_id AS id FROM trials WHERE state != 'done'")
           : [],
+      canReserveStaging:
+        version >= 2 && version < 17
+          ? (id, hasRun) => canReserveLegacyStaging(db, id, hasRun)
+          : undefined,
     };
   }
 

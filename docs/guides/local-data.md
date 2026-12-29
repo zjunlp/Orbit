@@ -430,7 +430,12 @@ With retained Runs or evaluations, startup refuses to open a different data dire
 migration or recovery, Orbit checks for at least one matching local Run directory when local
 Runs exist. If all Runs were dispatched to workers, at least one matching mirror directory
 must exist on the primary. Orbit also checks every evaluation directory with unfinished trials.
-These checks cannot verify every file.
+Older databases (schema v2–v16) could have an open evaluation without a Job directory.
+During upgrade, Orbit can reserve an empty directory under the original `bench/` if the Job
+has no frozen task file, the linked Runs still have directories and the saved requests
+do not refer to staging. Before the first Run this requires the old layout inside `ORBIT_HOME`.
+Orbit checks the directory again before committing the upgrade. These checks cannot verify
+every file. If startup still fails, check the original mount and backup before creating any directories.
 For a disk change, stop Orbit and preserve the original absolute paths with a mount at the
 original location.
 

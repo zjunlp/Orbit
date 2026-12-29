@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -61,6 +62,29 @@ function repo(): string {
 }
 
 describe("snapshotProject", () => {
+  it("replays the copied executable bits when Git ignores local mode changes", async () => {
+    const d = repo();
+    const out = temp("orbit-snap-");
+    const script = join(d, "run.sh");
+    writeFileSync(script, "#!/bin/sh\n", { mode: 0o755 });
+    git(d, "-c", "core.filemode=true", "add", "run.sh");
+    git(d, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "executable");
+    git(d, "config", "--local", "core.filemode", "false");
+    const clean = await snapshotProject(d, join(out, "clean"), join(out, "clean.diff"));
+    expect(clean.dirty).toBe(false);
+    expect(readFileSync(join(out, "clean.diff"), "utf8")).toBe("");
+
+    chmodSync(script, 0o644);
+    writeFileSync(join(d, "new.sh"), "#!/bin/sh\n", { mode: 0o755 });
+    const patch = join(out, "code.diff");
+    const changed = await snapshotProject(d, join(out, "changed"), patch);
+    expect(changed.changedFiles).toEqual(["new.sh", "run.sh"]);
+    expect(git(d, "config", "core.filemode").trim()).toBe("false");
+    git(d, "apply", "--cached", patch);
+    expect(git(d, "ls-files", "--stage", "run.sh")).toMatch(/^100644 /);
+    expect(git(d, "ls-files", "--stage", "new.sh")).toMatch(/^100755 /);
+  });
+
   it("rejects a Dockerfile shadowed by a staged submodule during review as well as capture", async () => {
     const d = repo();
     const out = temp("orbit-snap-");

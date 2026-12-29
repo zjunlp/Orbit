@@ -413,47 +413,67 @@ echo 0.27.0
     expect(readFileSync(join(path, "task.txt"), "utf8")).toBe("user edit");
   });
 
-  it("fetches and reuses a pinned tag from a local Git fixture", async () => {
-    const source = join(root, "tag-source");
-    mkdirSync(source);
-    const git = (...args: string[]) =>
-      execFileSync("git", ["-C", source, ...args], { encoding: "utf8" }).trim();
-    git("init", "-q");
-    git(
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "--allow-empty",
-      "-qm",
-      "fixture",
-    );
-    git("tag", "v1.0.0");
-    const resource = PreparationResource.parse({
-      id: "source",
-      label: "Tag fixture",
-      kind: "git",
-      url: `file://${source}`,
-      revision: "v1.0.0",
-      instructions: "Fixture only",
-    });
-    const destination = join(root, "tag-download");
-    await acquireResource(resource, destination);
-    await acquireResource(resource, destination);
-    expect(
-      execFileSync("git", ["-C", destination, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-    ).toBe(git("rev-parse", "HEAD"));
-    const status = await prepareResources(
-      {
-        family: "humaneval",
-        directory: join(root, "tag-inspect"),
-        input: PreparationInput.parse({ reuse: { source: destination } }),
-      },
-      { resources: [resource], adapter: "asi" },
-    );
-    expect(status.sourceRevisions).toEqual({ source: git("rev-parse", "HEAD") });
-  });
+  it.each(["test-fixture", "version-next", "v1.0.0", "release", "HEAD", "commit"])(
+    "fetches, records and reuses Git revision %s from a local fixture",
+    async (name) => {
+      const source = join(root, `source-${name}`);
+      mkdirSync(source);
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", source, ...args], { encoding: "utf8" }).trim();
+      git("init", "-q", "-b", "test-fixture");
+      git("config", "user.name", "Fixture");
+      git("config", "user.email", "fixture@example.invalid");
+      git("commit", "--allow-empty", "-qm", "fixture");
+      git("tag", "v1.0.0");
+      git("branch", "version-next");
+      git("tag", "-am", "fixture", "release");
+      git("checkout", "-qb", "default");
+      git("commit", "--allow-empty", "-qm", "different default");
+      const commit = git("rev-parse", name === "HEAD" ? "HEAD" : "test-fixture");
+      const resource = PreparationResource.parse({
+        id: "source",
+        label: "Git fixture",
+        kind: "git",
+        url: `file://${source}`,
+        revision: name === "commit" ? commit : name,
+        instructions: "Fixture only",
+      });
+      const destination = join(root, `download-${name}`);
+      await acquireResource(resource, destination);
+      await acquireResource(resource, destination);
+      expect(
+        execFileSync("git", ["-C", destination, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+      ).toBe(commit);
+      const status = await prepareResources(
+        {
+          family: "humaneval",
+          directory: join(root, `inspect-${name}`),
+          input: PreparationInput.parse({ reuse: { source: destination } }),
+        },
+        { resources: [resource], adapter: "asi" },
+      );
+      expect(status.sourceRevisions).toEqual(name === "commit" ? undefined : { source: commit });
+      if (name === "test-fixture") {
+        const checkout = (...args: string[]) => execFileSync("git", ["-C", destination, ...args]);
+        checkout("remote", "set-url", "origin", "file:///different-source");
+        await expect(acquireResource(resource, destination)).rejects.toThrow(/different origin/);
+        checkout("remote", "set-url", "origin", resource.url);
+        checkout(
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          "unrelated",
+        );
+        await expect(acquireResource(resource, destination)).rejects.toThrow(
+          /expected test-fixture, found/,
+        );
+      }
+    },
+  );
 
   it("prepares RoboMME source without fetching its Plus submodules", async () => {
     const source = join(root, "robomme-source");

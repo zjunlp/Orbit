@@ -801,11 +801,9 @@ it.each(["data", "runs", "link"] as const)(
   },
 );
 
-it("requires open evaluation directories before the first Run and binds only on startup success", async () => {
-  const paths = orbitPaths({ ORBIT_HOME: mkdtempSync(join(root, "early-evaluation-")) });
-  ensureHome(paths);
+function openEvaluation(file: string, solveRunId: string | null = null) {
   const createdAt = "2026-01-01T00:00:00.000Z";
-  const store = new Store(paths.db);
+  const store = new Store(file);
   store.putJob(
     BenchJob.parse({
       id: "fixture",
@@ -822,8 +820,8 @@ it("requires open evaluation directories before the first Run and binds only on 
       task: "task",
       method: "empty",
       seed: 1,
-      state: "pending",
-      solveRunId: null,
+      state: solveRunId ? "solving" : "pending",
+      solveRunId,
       verifyRunId: null,
       outcome: null,
       createdAt,
@@ -831,6 +829,93 @@ it("requires open evaluation directories before the first Run and binds only on 
     }),
   );
   store.close();
+}
+
+it("reserves staging once for a legacy open evaluation with no staged inputs", async () => {
+  const { paths, id } = await history();
+  mkdirSync(paths.bench, { recursive: true });
+  openEvaluation(paths.db, id);
+  writeVersion16(paths.db);
+  const staging = join(paths.bench, "fixture");
+  const daemon = await startDaemon(paths, options);
+  await daemon.stop();
+  expect(readdirSync(staging)).toEqual([]);
+  expect(readdirSync(`${paths.db}.backups`)).toEqual(["v16.sqlite"]);
+  const reopened = await startDaemon(paths, options);
+  await reopened.stop();
+  renameSync(staging, `${staging}-moved`);
+  await expect(startDaemon(paths, options)).rejects.toThrow(/bench\/fixture.*missing/);
+});
+
+it("requires the old flat layout to reserve missing staging before the first legacy Run", async () => {
+  const home = mkdtempSync(join(root, "early-legacy-"));
+  mkdirSync(join(home, "bench"));
+  mkdirSync(join(home, "runs"));
+  const paths = orbitPaths({ ORBIT_HOME: home });
+  openEvaluation(paths.db);
+  writeVersion16(paths.db);
+  const other = orbitPaths({ ORBIT_HOME: home, ORBIT_DATA: join(root, "other-disk") });
+  mkdirSync(other.bench, { recursive: true });
+  await expect(startDaemon(other, options)).rejects.toThrow(/bench\/fixture.*missing/);
+  expect(readdirSync(other.bench)).toEqual([]);
+  expect(existsSync(`${paths.db}.backups`)).toBe(false);
+  const daemon = await startDaemon(paths, options);
+  await daemon.stop();
+  expect(statSync(join(paths.bench, "fixture")).isDirectory()).toBe(true);
+});
+
+it("checks a legacy staging reservation again before committing the upgrade", async () => {
+  const { paths, id } = await history();
+  mkdirSync(paths.bench, { recursive: true });
+  openEvaluation(paths.db, id);
+  writeVersion16(paths.db);
+  const staging = join(paths.bench, "fixture");
+  await expect(
+    startDaemon(paths, {
+      ...options,
+      onMigration: () => renameSync(staging, `${staging}-moved`),
+    }),
+  ).rejects.toThrow(/bench\/fixture.*missing/);
+  const db = new DatabaseSync(paths.db, { readOnly: true });
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(16);
+  db.close();
+  expect(existsSync(staging)).toBe(false);
+});
+
+it.each(["task file", "staged mount", "link", "wrong disk", "missing linked Run"])(
+  "does not fabricate legacy staging for a %s",
+  async (kind) => {
+    const { paths, id } = await history();
+    mkdirSync(paths.bench, { recursive: true });
+    openEvaluation(paths.db, id);
+    writeVersion16(paths.db);
+    const staging = join(paths.bench, "fixture");
+    const db = new DatabaseSync(paths.db);
+    if (kind === "task file")
+      db.prepare("UPDATE bench_jobs SET doc = json_set(doc, '$.taskFile.sha256', ?)").run(
+        "a".repeat(64),
+      );
+    if (kind === "staged mount")
+      db.prepare("UPDATE runs SET doc = json_set(doc, '$.spec.mounts', json(?))").run(
+        JSON.stringify([{ source: join(staging, "input"), target: "/input", mode: "ro" }]),
+      );
+    if (kind === "missing linked Run")
+      db.exec(
+        "UPDATE trials SET solve_run = 'absent', doc = json_set(doc, '$.solveRunId', 'absent')",
+      );
+    db.close();
+    if (kind === "link") symlinkSync(join(paths.data, "missing"), staging);
+    if (kind === "wrong disk") renameSync(join(paths.runs, id), join(paths.runs, "unrelated"));
+    await expect(startDaemon(paths, options)).rejects.toThrow(/existing records.*missing/);
+    expect(existsSync(staging)).toBe(false);
+    expect(existsSync(`${paths.db}.backups`)).toBe(false);
+  },
+);
+
+it("requires open evaluation directories before the first Run and binds only on startup success", async () => {
+  const paths = orbitPaths({ ORBIT_HOME: mkdtempSync(join(root, "early-evaluation-")) });
+  ensureHome(paths);
+  openEvaluation(paths.db);
   await expect(startDaemon(paths, options)).rejects.toThrow(/bench\/fixture.*missing/);
   expect(existsSync(paths.bench)).toBe(false);
   mkdirSync(join(paths.bench, "fixture"), { recursive: true });

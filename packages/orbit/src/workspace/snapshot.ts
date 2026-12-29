@@ -383,6 +383,8 @@ export async function snapshotProject(
     // Importing the original index would also import skip-worktree and assume-unchanged flags.
     const config = [
       "-c",
+      "core.filemode=true",
+      "-c",
       "core.splitIndex=false",
       "-c",
       "core.sparseCheckout=false",

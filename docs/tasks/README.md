@@ -12,6 +12,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20261229](20261229-legacy-job-staging.md) Upgrade open evaluations that never created staging
+- [20261229](20261229-snapshot-modes.md) Record executable bits from the copied workspace
 - [20261227](20261227-temporary-directories.md) Preserve restartable staging during rescore and release empty Job directories
 - [20261227](20261227-run-resource-fields.md) Reject unknown resource fields in new Runs
 - [20261227](20261227-local-path-inputs.md) Validate local paths before creating Orbit state
@@ -448,6 +450,8 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Bench core: protocol, validity, metrics, reports
 
+- [20261229](20261229-sdk-receipt-recovery.md) Keep accepted Job identities after a receipt write failure
+- [20261229](20261229-git-resource-branches.md) Verify and reuse detached Git branch downloads
 - [20261227](20261227-rescore-selection.md) Reject invalid rescore filters before modifying trials
 - [20261227](20261227-pinned-inspection.md) Reuse a published revision across separate trial inspections
 - [20261227](20261227-sdk-evidence-pages.md) Check evidence pages before delivering samples
@@ -729,6 +733,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Web, catalog and taxonomy
 
+- [20261229](20261229-task-list-retry.md) Allow a task listing retry while compatibility checks are pending
 - [20261227](20261227-history-polling.md) Revalidate unchanged configuration and evaluation history
 - [20261227](20261227-report-cleanup-refresh.md) Refresh reports and resource measurements after repair or consolidation
 - [20261227](20261227-first-registration-refresh.md) Recover an open evaluation form after first registration
