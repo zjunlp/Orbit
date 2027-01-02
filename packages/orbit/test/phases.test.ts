@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ensureHome, orbitPaths, runDirs } from "../src/config/paths.ts";
 import { Run, RunPhase } from "../src/contracts/index.ts";
 import {
@@ -285,6 +285,99 @@ it("gives an expired recovered phase with a resume budget a fresh attempt window
   expect(action).toHaveBeenCalledTimes(1);
   expect(f.run.phases[0]?.state).toBe("done");
 });
+
+function commandFixture() {
+  const home = mkdtempSync(join(tmpdir(), "orbit-phase-command-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  vi.mocked(docker.execRead).mockReset();
+  const paths = orbitPaths({ ORBIT_HOME: home });
+  vi.mocked(docker.inspectContainer).mockResolvedValue({
+    id: "c",
+    running: true,
+    exitCode: 0,
+    oomKilled: false,
+    health: null,
+    gpuIds: [],
+    pid: 7,
+  });
+  vi.mocked(docker.execDetached).mockResolvedValue(null);
+  return {
+    paths,
+    store: { addEvent: vi.fn() },
+    stopped: false,
+    dirs: (id: string) => runDirs(paths, id),
+    mustGet: () => ({ services: [] }),
+  } as unknown as Parameters<typeof durableCommand>[0];
+}
+
+const statusRead = (stdout: string, code = 0) => ({ code, stdout, stderr: "" });
+
+it.each([statusRead(""), statusRead("0", 124)])(
+  "retries an interrupted initial status read and dispatches an absent hook once (%#)",
+  async (interrupted) => {
+    const ctx = commandFixture();
+    vi.mocked(docker.execRead)
+      .mockResolvedValueOnce(interrupted)
+      .mockResolvedValueOnce(statusRead("absent\n"))
+      .mockResolvedValueOnce(statusRead("", 124))
+      .mockResolvedValue(statusRead("0\n"));
+    await expect(durableCommand(ctx, "r", "c", "hook-0", ["true"], 5000)).resolves.toBe(0);
+    expect(docker.execDetached).toHaveBeenCalledOnce();
+    expect(docker.execRead).toHaveBeenCalledTimes(4);
+  },
+);
+
+it("recovers a claimed hook after a missing status reply without launching it again", async () => {
+  const ctx = commandFixture();
+  vi.mocked(docker.execRead)
+    .mockResolvedValueOnce(statusRead("", 124))
+    .mockResolvedValueOnce(statusRead("pending"))
+    .mockResolvedValue(statusRead("3\n"));
+  await expect(durableCommand(ctx, "r", "c", "hook-0", ["true"], 5000)).resolves.toBe(3);
+  expect(docker.execDetached).not.toHaveBeenCalled();
+});
+
+it("accepts a completed status on recovery and preserves the watchdog timeout in the receipt", async () => {
+  const ctx = commandFixture();
+  vi.mocked(docker.execRead).mockResolvedValueOnce(statusRead("137\ntimeout\n"));
+  for (let i = 0; i < 2; i++) {
+    await expect(
+      durableCommand(ctx, "r", "c", "hook-0", ["true"], 1000, { deadline: 0 }),
+    ).rejects.toMatchObject({ state: "timeout", exitCode: 137 });
+  }
+  expect(docker.execRead).toHaveBeenCalledOnce();
+  expect(docker.execDetached).not.toHaveBeenCalled();
+});
+
+it("does not dispatch when the directory check uses up the hook budget", async () => {
+  const ctx = commandFixture();
+  vi.mocked(docker.execRead).mockResolvedValueOnce(statusRead("absent"));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  try {
+    vi.mocked(docker.execWait).mockImplementationOnce(async () => {
+      clock.mockReturnValue(1100);
+      return 0;
+    });
+    await expect(durableCommand(ctx, "r", "c", "hook-0", ["true"], 1000)).rejects.toMatchObject({
+      state: "timeout",
+    });
+    expect(docker.execDetached).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each([statusRead(""), statusRead("0 incomplete"), statusRead("absent", 1)])(
+  "does not launch or accept a hook on unavailable or malformed status (%#)",
+  async (invalid) => {
+    const ctx = commandFixture();
+    vi.mocked(docker.execRead).mockResolvedValue(invalid);
+    await expect(durableCommand(ctx, "r", "c", "hook-0", ["true"], 1000)).rejects.toThrow(/status/);
+    expect(docker.execRead).toHaveBeenCalledTimes(invalid.stdout ? 1 : 3);
+    expect(docker.execDetached).not.toHaveBeenCalled();
+    expect(existsSync(join(phaseStateDir(ctx, "r"), "hook-0.result.json"))).toBe(false);
+  },
+);
 
 it("ignores a command receipt forged inside the container-writable /orbit mount", async () => {
   const home = mkdtempSync(join(tmpdir(), "orbit-phase-forge-"));

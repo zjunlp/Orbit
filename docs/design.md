@@ -287,6 +287,7 @@ Run: { id, submission?, spec, state, exitCode?, node, remote, origin?, lease?, c
   以 root 运行 CLI Agent 的 Docker 求解先用内置 hook 归还私有轨迹目录的所有权。该步骤含 Docker 派发，限时 300 秒。求解、判分与适配器自定义 hook 的时限各自不变。
 - **结束阶段持久化**：`Run.phases` 按 quiesce → finalize → render → collect 记录进度与绝对 deadline；重启后继续、不重复已完成步骤；
   取消仍执行 finalize 与采集，只跳过 render。服务按逆拓扑顺序停止。租约直到主容器、服务、网络和卷确认删除才释放。
+  hook、after 和 render 仅在首次确认容器中没有执行记录时派发。状态查询超时或返回空内容时，在原时限内最多再读两次，保留异常查询事件。
 
 ### 4.4 process 后端
 

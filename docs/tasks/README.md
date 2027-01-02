@@ -13,6 +13,7 @@ in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git h
 
 ## Core platform: daemon, runs, resources, state
 
+- [20270102](20270102-hook-status.md) Recover interrupted Docker status reads before dispatching a hook
 - [20261229](20261229-legacy-job-staging.md) Upgrade open evaluations that never created staging
 - [20261229](20261229-snapshot-modes.md) Record executable bits from the copied workspace
 - [20261227](20261227-temporary-directories.md) Preserve restartable staging during rescore and release empty Job directories

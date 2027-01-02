@@ -244,65 +244,81 @@ export async function durableCommand(
   const parent = mounted ? `/tmp/orbit-${id}-phases` : "/tmp";
   const dir = mounted ? `${parent}/${key}` : `/tmp/orbit-${id}-${key}`;
   const q = docker.shellJoin([dir]);
-  const deadline = Math.min(options.deadline ?? Infinity, Date.now() + timeoutMs);
-  const seconds = Math.max(0.001, (deadline - Date.now()) / 1000);
-  // An atomic claim makes even a lost exec acknowledgement safe to retry.
+  const deadline = Math.ceil(Math.min(options.deadline ?? Infinity, Date.now() + timeoutMs));
   const st = await docker.inspectContainer(containerId);
   checkWatching(ctx);
   if (!st?.running) throw new PhaseFailure("container disappeared or stopped");
-  const query = () =>
-    docker.execRead(containerId, [
-      "sh",
-      "-c",
-      `d=${q}; if test -f "$d/exit"; then cat "$d/exit"; test ! -f "$d/timeout" || echo timeout; elif test -d "$d"; then echo pending; else echo absent; fi`,
-    ]);
-  const initial = await query();
-  checkWatching(ctx);
-  if (initial.code !== 0) throw new PhaseFailure("container status is unavailable");
-  if (initial.stdout.trim() === "absent") {
+  const probe = [
+    "sh",
+    "-c",
+    `d=${q}; if test -f "$d/exit"; then cat "$d/exit"; test ! -f "$d/timeout" || echo timeout; elif test -d "$d"; then echo pending; else echo absent; fi`,
+  ];
+  // Retry only the read. A missing reply proves neither absence nor a running command.
+  const query = async (stage: "initial" | "poll") => {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const start = Date.now();
+      const left = deadline - start;
+      // Reconciliation may still read a completed command after its deadline.
+      if (left <= 0 && (stage === "poll" || attempt > 1)) return null;
+      const limit = left > 0 ? Math.min(left, attempt === 1 ? 10_000 : 30_000) : undefined;
+      const read = await docker.execRead(containerId, probe, limit);
+      checkWatching(ctx);
+      const text = read.stdout.trim();
+      if (read.code === 0 && text) {
+        if (text === "absent" || text === "pending") return text;
+        const match = /^(\d{1,3})(\ntimeout)?$/.exec(text);
+        if (!match || Number(match[1]) > 255)
+          throw new PhaseFailure("invalid container command status");
+        return { code: Number(match[1]), timedOut: Boolean(match[2]) };
+      }
+      if (read.code !== 0 && read.code !== 124)
+        throw new PhaseFailure("container disappeared or status is unavailable");
+      ctx.store.addEvent(
+        id,
+        "log",
+        `${key} ${stage} status read ${attempt}: ${Date.now() - start} ms, exit ${read.code}, ${text ? "partial" : "empty"} output`,
+      );
+      if (Date.now() >= deadline || options.cancel?.()) return null;
+    }
+    throw new PhaseFailure(`${key} status is unavailable after 3 reads`);
+  };
+  let status = await query("initial");
+  if (status === "absent") {
     if (options.cancel?.()) throw new PhaseFailure("run cancelled", "skipped");
-    if (Date.now() >= deadline) throw new PhaseFailure(`${key} deadline exceeded`, "timeout");
-    const writable = await docker.execWait(containerId, [
-      "sh",
-      "-c",
-      `test -w ${docker.shellJoin([parent])}`,
-    ]);
+    const left = deadline - Date.now();
+    if (left <= 0) throw new PhaseFailure(`${key} deadline exceeded`, "timeout");
+    const writable = await docker.execWait(
+      containerId,
+      ["sh", "-c", `test -w ${docker.shellJoin([parent])}`],
+      Math.min(60_000, left),
+    );
     checkWatching(ctx);
+    if (options.cancel?.()) throw new PhaseFailure("run cancelled", "skipped");
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new PhaseFailure(`${key} deadline exceeded`, "timeout");
     if (writable !== 0) throw new PhaseFailure("durable command status directory is not writable");
     const err = await docker.withContainerEnv(ctx.paths, id, "after", options.secretEnv, (file) =>
       docker.execDetached(
         containerId,
-        ["sh", "-c", DURABLE_COMMAND, "sh", dir, String(seconds), ...command],
+        ["sh", "-c", DURABLE_COMMAND, "sh", dir, String(remaining / 1000), ...command],
         options.env ?? {},
         file,
       ),
     );
     if (err) throw new PhaseFailure(`cannot start ${key}: ${err}`);
   }
-  let expired = false;
-  let cancelled = false;
   for (;;) {
     checkWatching(ctx);
-    const status = await query();
-    checkWatching(ctx);
-    if (status.code !== 0) throw new PhaseFailure("container disappeared or status is unavailable");
-    const code = /^-?\d+/.exec(status.stdout);
-    if (code) {
+    if (status === "absent" || status === "pending") status = await query("poll");
+    if (status && typeof status === "object") {
       const dest = join(ctx.dirs(id).orbit, "phases", `${key}.log`);
       await docker.copyFromContainer(containerId, `${dir}/log`, dest);
       checkWatching(ctx);
-      writePrivateJson(receipt, {
-        code: Number(code[0]),
-        timedOut: status.stdout.includes("timeout"),
-      });
-      if (cancelled) throw new PhaseFailure("run cancelled", "skipped");
-      if (expired || status.stdout.includes("timeout"))
-        throw new PhaseFailure(`${key} deadline exceeded`, "timeout", Number(code[0]));
-      return Number(code[0]);
+      writePrivateJson(receipt, status);
+      return result(status.code, status.timedOut);
     }
-    cancelled = Boolean(options.cancel?.());
-    expired = Date.now() >= deadline;
-    if (cancelled || expired) {
+    const cancelled = Boolean(options.cancel?.());
+    if (cancelled || Date.now() >= deadline) {
       await docker.withDeadline(Date.now() + 6000, () =>
         docker.execWait(
           containerId,

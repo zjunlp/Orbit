@@ -21,7 +21,7 @@ export function exec(
   } = {},
 ): Promise<ExecResult> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       cmd,
       args,
       {
@@ -33,16 +33,16 @@ export function exec(
         cwd: opts.cwd,
       },
       (err, stdout, stderr) => {
-        if (!err) return resolve({ code: 0, stdout, stderr });
-        const e = err as NodeJS.ErrnoException & { code?: number | string; killed?: boolean };
-        if (e.killed)
+        // A CLI can handle the timeout signal and exit zero. execFile then supplies no error.
+        if (err?.killed || (!err && child.killed))
           return resolve({
             code: 124,
             stdout: stdout ?? "",
             stderr: `${cmd} timed out after ${Math.round((opts.timeoutMs ?? 15_000) / 1000)} s`,
           });
-        const code = typeof e.code === "number" ? e.code : 127;
-        resolve({ code, stdout: stdout ?? "", stderr: stderr || e.message });
+        if (!err) return resolve({ code: 0, stdout, stderr });
+        const code = typeof err.code === "number" ? err.code : 127;
+        resolve({ code, stdout: stdout ?? "", stderr: stderr || err.message });
       },
     );
   });

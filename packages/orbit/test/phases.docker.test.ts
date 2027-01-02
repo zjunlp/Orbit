@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdtempDisposableSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,6 +56,47 @@ describe.runIf(process.env.ORBIT_E2E === "1")("real durable ending phases", () =
     await daemon?.stop();
     home?.remove();
   });
+
+  it("runs the ownership hook once when Docker times out reading its initial status", async () => {
+    const read = docker.execRead;
+    const probe = vi
+      .spyOn(docker, "execRead")
+      .mockImplementationOnce((id, argv, limit) =>
+        read(id, ["sh", "-c", `sleep 12; ${argv[2]}`], limit),
+      );
+    try {
+      const uid = process.getuid?.();
+      const gid = process.getgid?.();
+      const run = await client.submit({
+        ...base,
+        command: [
+          "sh",
+          "-c",
+          `mkdir -p /orbit/agent && chown ${uid}:${gid} /orbit/agent && umask 077 && echo trace > /orbit/agent/trace`,
+        ],
+        hooks: [
+          {
+            command: `chown -hR ${uid}:${gid} /orbit/agent && echo done >> "$ORBIT_OUTPUT/count"`,
+            timeoutSec: 20,
+          },
+        ],
+      });
+      const done = await finish(run.id);
+      expect(done.phases.find((p) => p.name === "finalize")).toMatchObject({ state: "done" });
+      expect(done).toMatchObject({ cleanup: "done", lease: { state: "released" } });
+      expect(readFileSync(output(run.id, "count"), "utf8")).toBe("done\n");
+      expect(statSync(join(paths.runs, run.id, "orbit/agent/trace"))).toMatchObject({ uid, gid });
+      expect(
+        (await client.events(run.id)).some((e) =>
+          e.message.includes("hook-0 initial status read 1:"),
+        ),
+      ).toBe(true);
+      expect(probe).toHaveBeenCalled();
+      await expect(probe.mock.results[0]?.value).resolves.toMatchObject({ code: 124, stdout: "" });
+    } finally {
+      probe.mockRestore();
+    }
+  }, 60000);
 
   it("reattaches during a non-idempotent finalize and keeps its evidence exactly once", async () => {
     const run = await client.submit({
