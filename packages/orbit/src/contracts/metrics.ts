@@ -14,7 +14,7 @@ import type {
   Trial,
   TrialVerification,
 } from "./bench.ts";
-import type { Run, RunUsage } from "./runs.ts";
+import type { Run, RunTokens, RunUsage, TokenUsage } from "./runs.ts";
 
 /** Older checkpoints only recorded wall time. An absent limit leaves the budget open. */
 export function checkpointRemainingMin(run: Run): number | undefined {
@@ -380,4 +380,28 @@ export function fmtCi(s: MetricStat | null | undefined, m: MetricDef): string {
   if (!s?.ci) return "";
   const h = (s.ci[1] - s.ci[0]) / 2;
   return `±${m.unit === "%" ? h.toFixed(1) : fmtNumber(h)}`;
+}
+
+export function formatTokens(tokens: RunTokens | null | undefined, compact = false): string {
+  if (!tokens) return "Not recorded";
+  const n = (value: number | null) => (value === null ? "not recorded" : String(value));
+  const parts = [
+    `input ${n(tokens.input)}`,
+    `output ${n(tokens.output)}`,
+    `${n(tokens.calls)} calls`,
+  ];
+  if (!compact)
+    parts.push(
+      `cached input ${n(tokens.cachedInput)}`,
+      `cache write ${n(tokens.cacheWrite)}`,
+      `reasoning ${n(tokens.reasoning)}`,
+    );
+  if (tokens.costUsd !== undefined) parts.push(`$${tokens.costUsd.toFixed(6)} reported`);
+  return parts.join(" · ");
+}
+
+export function formatTokenUsage(usage: TokenUsage | undefined): string {
+  return usage
+    ? `${formatTokens(usage.tokens, true)} · ${usage.recordedRuns}/${usage.runs} runs recorded`
+    : "Not recorded";
 }

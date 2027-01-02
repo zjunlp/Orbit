@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureHome, orbitPaths, writeConfig } from "../src/config/paths.ts";
 import {
-  type DoctorCheck,
   Lease,
   NodeResources,
   Run,
@@ -17,7 +16,8 @@ import * as docker from "../src/executor/docker.ts";
 import * as allocation from "../src/resources/allocate.ts";
 import * as pressure from "../src/resources/pressure.ts";
 import * as cleanupModule from "../src/runs/cleanup.ts";
-import type { RemoteNode } from "../src/runs/placement.ts";
+import type { RunContext } from "../src/runs/context.ts";
+import { startCheck } from "../src/runs/preflight.ts";
 import { RunService } from "../src/runs/service.ts";
 import { initializeRun } from "../src/runs/submission.ts";
 import { Store } from "../src/store/index.ts";
@@ -91,7 +91,7 @@ function fixture(maxStarting = 4, database?: ":memory:") {
   const runs = new RunService({ store, paths, probe, maxStarting });
   const internal = runs as unknown as {
     launch(id: string): Promise<void>;
-    startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck>;
+    context: RunContext;
     localBlocker(spec: RunSpec): Promise<string | null>;
   };
   vi.spyOn(docker, "removeContainer").mockResolvedValue(true);
@@ -145,7 +145,7 @@ it("shows held runs in priority order but excludes them from the start estimate"
     { runId: "auto", reason: null },
   ]);
   expect((await f.runs.workerLoad()).queued).toBe(2);
-  expect((await f.internal.startCheck(auto.spec, true, [])).detail).toContain(
+  expect((await startCheck(f.internal.context, auto.spec, true, [])).detail).toContain(
     "1 run(s) already queued",
   );
 });
@@ -161,7 +161,7 @@ it("shows stopping Runs in the ledger without letting them claim queue capacity"
   });
   expect((await f.runs.ledger()).queued.map((q) => q.runId)).toEqual([older.id, next.id]);
   expect(f.store.queueProtection("fixture", next)).toBeNull();
-  expect((await f.internal.startCheck(next.spec, true, [])).detail).toContain(
+  expect((await startCheck(f.internal.context, next.spec, true, [])).detail).toContain(
     "1 run(s) already queued",
   );
   await f.runs.tick();
@@ -326,11 +326,7 @@ it("rebuilds protection from existing queue timestamps after service restart", a
   await f.runs.stop();
   queue(f, "younger", 2);
   const again = new RunService({ store: f.store, paths: f.paths, probe: async () => f.resources });
-  const internal = again as unknown as {
-    launch(id: string): Promise<void>;
-    startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck>;
-    localBlocker(spec: RunSpec): Promise<string | null>;
-  };
+  const internal = again as unknown as typeof f.internal;
   vi.spyOn(internal, "launch").mockResolvedValue();
   vi.spyOn(internal, "localBlocker").mockResolvedValue(null);
   try {
@@ -506,7 +502,7 @@ it("preflight waits for the same local startup limit as admission", async () => 
   const next = queue(f, "next-preparation", 0, 0, {
     resources: { gpus: 0, cpus: 1, memGB: 1 },
   });
-  const check = await f.internal.startCheck(next.spec, true, []);
+  const check = await startCheck(f.internal.context, next.spec, true, []);
   expect(check).toMatchObject({ ok: true, warn: true });
   expect(check.detail).toContain("at most 1 start at once");
   await f.runs.tick();
@@ -521,13 +517,13 @@ it("checks the Docker cap for containers and compose without blocking a plain pr
   await f.runs.tick();
   const processSpec = { ...first.spec, backend: "process" as const, image: undefined };
   for (const spec of [first.spec, { ...processSpec, composeProjects: "sequential" as const }]) {
-    expect(await f.internal.startCheck(spec, true, [])).toMatchObject({
+    expect(await startCheck(f.internal.context, spec, true, [])).toMatchObject({
       ok: true,
       warn: true,
       detail: expect.stringContaining("Docker concurrency (1/1 active"),
     });
   }
-  expect(await f.internal.startCheck(processSpec, true, [])).toMatchObject({
+  expect(await startCheck(f.internal.context, processSpec, true, [])).toMatchObject({
     ok: true,
     warn: false,
   });
@@ -566,7 +562,7 @@ it("counts pending dispatches against the reported worker Docker cap", async () 
   f.store.putRun({ ...first, state: "running" });
   await f.runs.tick();
   expect(dispatch).toHaveBeenCalledOnce();
-  expect((await f.internal.startCheck(next.spec, false, [worker])).detail).toContain(
+  expect((await startCheck(f.internal.context, next.spec, false, [worker])).detail).toContain(
     "Docker concurrency (1/1 active",
   );
 });
@@ -847,7 +843,7 @@ it("preflight waits on a nearly full disk even when CPU, RAM and GPUs fit", asyn
   const f = fixture();
   f.resources.disk.freeGB = 4;
   const next = queue(f, "disk-wait", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
-  const check = await f.internal.startCheck(next.spec, true, []);
+  const check = await startCheck(f.internal.context, next.spec, true, []);
   expect(check).toMatchObject({ ok: true, warn: true });
   expect(check.detail).toContain("under 5 GB");
   await f.runs.tick();
@@ -876,7 +872,7 @@ it("skips a worker with a nearly full disk in preflight and actual placement", a
     cancel: async () => {},
   });
   const next = queue(f, "remote-disk-wait", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
-  const check = await f.internal.startCheck(next.spec, false, workers);
+  const check = await startCheck(f.internal.context, next.spec, false, workers);
   expect(check.detail).toContain("b-ready");
   await f.runs.tick();
   expect(f.runs.get(next.id)?.node).toBe("b-ready");
@@ -904,7 +900,7 @@ it("honors worker startup limits and unreported dispatches across scheduling pas
   expect(f.runs.get(later.id)?.state).toBe("queued");
   await f.runs.tick();
   expect(dispatch).toHaveBeenCalledTimes(1);
-  const check = await f.internal.startCheck(later.spec, false, [worker]);
+  const check = await startCheck(f.internal.context, later.spec, false, [worker]);
   expect(check).toMatchObject({ ok: true, warn: true });
   expect(check.detail).toContain("at most 1 start at once");
 });
@@ -1035,7 +1031,9 @@ it("places on another worker while the first prepares environments, without coun
     cancel: async () => {},
   });
   const first = queue(f, "remote-preparation", 0, 0, { resources: { gpus: 0, cpus: 1, memGB: 1 } });
-  expect((await f.internal.startCheck(first.spec, false, workers)).detail).toContain("b-ready");
+  expect((await startCheck(f.internal.context, first.spec, false, workers)).detail).toContain(
+    "b-ready",
+  );
   await f.runs.tick();
   const placed = f.runs.get(first.id);
   expect(placed?.node).toBe("b-ready");
@@ -2008,7 +2006,7 @@ it("keeps the static share across batches, aging and failed cleanup without lend
   expect(waiting?.queue?.protectedOn).toBeUndefined();
   expect(waiting?.reason).toContain("Docker quota");
   if (!waiting) throw new Error("missing queued fixture");
-  expect(await f.internal.startCheck(waiting.spec, true, [])).toMatchObject({
+  expect(await startCheck(f.internal.context, waiting.spec, true, [])).toMatchObject({
     ok: true,
     warn: true,
     detail: expect.stringContaining("Docker quota"),

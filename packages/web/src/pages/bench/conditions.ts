@@ -1,5 +1,5 @@
 import { comparisonMetric, pairedDiff } from "@zjunlp/orbit/metrics";
-import type { BenchCompare, BenchJob, Trial } from "../../lib/api.ts";
+import type { BenchCompare, BenchJob } from "../../lib/api.ts";
 
 export const MAX_COMPARE_JOBS = 40;
 export function stableValue(value: unknown): string {
@@ -43,22 +43,6 @@ export function conditionDifferences(jobs: BenchJob[]): string[] {
   const values = jobs.map(jobConditions);
   const keys = [...new Set(values.flatMap((v) => Object.keys(v)))];
   return keys.filter((key) => new Set(values.map((v) => v[key] ?? "Not recorded")).size > 1);
-}
-
-export function unfinishedTask(t: Trial, job: BenchJob): boolean {
-  return (
-    job.capabilities?.scoreKind === "binary" &&
-    t.outcome?.evaluation === "valid" &&
-    t.outcome.score === 0
-  );
-}
-
-export function matchesTrial(t: Trial, job: BenchJob, filter: string): boolean {
-  if (filter === "unfinished") return unfinishedTask(t, job);
-  if (filter === "issues")
-    return Boolean(t.outcome && (t.outcome.evaluation !== "valid" || t.outcome.issues.length > 0));
-  if (filter === "active") return t.state !== "done";
-  return true;
 }
 
 /** Per-task change; tasks the daemon did not pair (different samples or conditions) are unavailable. */

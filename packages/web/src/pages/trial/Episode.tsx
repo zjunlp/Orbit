@@ -13,7 +13,7 @@ import {
   sampleAt,
 } from "../../lib/episode.ts";
 import { episodeVideo, MAX_VIDEO_BYTES } from "../../lib/episode-video.ts";
-import { useRunFile } from "../../lib/run-file.ts";
+import { useRunFile, useTrialSession } from "../../lib/run-file.ts";
 import { useAsync } from "../../lib/use.ts";
 import { FileBar } from "./parts.tsx";
 import { SessionSteps } from "./SessionSteps.tsx";
@@ -39,14 +39,7 @@ export function EpisodeFile({
   trialContext?: TrialRef;
 }) {
   const sessionRun = solve ?? run;
-  const session = useAsync(
-    (signal) =>
-      trialContext?.report === undefined
-        ? api.session(sessionRun.id, signal)
-        : Promise.resolve(null),
-    [sessionRun.id, sessionRun.state],
-    { resetKey: sessionRun.id },
-  );
+  const session = useTrialSession(sessionRun, trialContext);
   const source = useRunFile(run, file.path, {
     what: "the episode index",
     maxBytes: MAX_BYTES,

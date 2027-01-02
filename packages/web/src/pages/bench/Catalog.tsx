@@ -933,69 +933,6 @@ const CHECK_ICON = {
   not_run: <IconBan size={13} />,
 };
 
-export function CalibrationCell({ e }: { e: CatalogEntry }) {
-  const r = e.calibrations[0];
-  const s = calState(e);
-  if (!r) {
-    const policy = e.policyChecks?.[0];
-    return (
-      <div className="col">
-        <span className="faint">not calibrated</span>
-        {policy && (
-          <Link href={jobPath(policy.job)}>
-            {policy.phase !== "done"
-              ? "Policy check running"
-              : policy.calibrated
-                ? "Policy integration passed"
-                : "Policy check not passed"}
-          </Link>
-        )}
-      </div>
-    );
-  }
-  const failed = r.checks.filter((c) => c.result === "failed");
-  const skipped = r.checks.filter((c) => c.result === "not_run").length;
-  return (
-    <div className="col" style={{ gap: 3 }}>
-      <span className={`cal-state cal-${s}`}>
-        {s === "passed" ? (
-          <IconCheck size={13} />
-        ) : s === "failed" ? (
-          <IconX size={13} />
-        ) : (
-          <IconLoader size={13} className="spin" />
-        )}
-        {s === "passed"
-          ? "Passed"
-          : s === "failed"
-            ? `${failed.length} check${failed.length === 1 ? "" : "s"} failed`
-            : r.phase === "rescoring"
-              ? "Rescoring"
-              : "Running"}
-        {s !== "running" && skipped > 0 && (
-          <span className="faint"> · {skipped} not applicable</span>
-        )}
-      </span>
-      <span className="faint catalog-sub">
-        sample of {r.tasks.length}
-        {e.listing ? `/${e.listing.coverage.supported}` : ""} task{r.tasks.length === 1 ? "" : "s"}{" "}
-        × {r.seeds} seed{r.seeds === 1 ? "" : "s"} · {ago(r.endedAt ?? r.createdAt)}
-      </span>
-      {e.calibrations.length > 1 && (
-        <span className="cal-history" title="Latest calibrations, newest first">
-          {e.calibrations.map((c) => (
-            <span
-              key={c.job}
-              className={`cal-${c.phase !== "done" ? "running" : c.calibrated ? "passed" : "failed"}`}
-              title={`${c.job} · ${dateTime(c.createdAt)}`}
-            />
-          ))}
-        </span>
-      )}
-    </div>
-  );
-}
-
 function Detail({ e }: { e: CatalogEntry }) {
   const loc = useLocation();
   const tabs = ["classification", "calibration", "coverage", "methods", "conditions"] as const;

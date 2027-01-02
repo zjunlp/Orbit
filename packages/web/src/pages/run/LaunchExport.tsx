@@ -4,6 +4,7 @@ import { IconCopy } from "../../components/icons.tsx";
 import { CopyButton, Link } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
 import { cliCommand, launchJson, shellQuote } from "../../lib/format.ts";
+import { useModalDialog } from "../../lib/use.ts";
 import "./launch-export.css";
 
 export function LaunchExport({ run }: { run: Run }) {
@@ -19,7 +20,7 @@ export function LaunchExport({ run }: { run: Run }) {
 }
 
 function LaunchExportDialog({ run, onClose }: { run: Run; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const label = useId();
   const [check, setCheck] = useState(true);
   const [snapshot] = useState(() => structuredClone(run));
@@ -32,15 +33,6 @@ function LaunchExportDialog({ run, onClose }: { run: Run; onClose: () => void })
     setDownload(url);
     return () => URL.revokeObjectURL(url);
   }, [json]);
-  useEffect(() => {
-    const previous = document.activeElement;
-    const element = dialog.current;
-    element?.showModal();
-    return () => {
-      element?.close();
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, []);
   const oversized = new TextEncoder().encode(json).length + 1 > 1024 * 1024;
   const shorten = (value: string) =>
     value.length > 24000 ? `${value.slice(0, 24000)}\n… Preview shortened.` : value;

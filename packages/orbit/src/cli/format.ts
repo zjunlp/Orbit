@@ -11,12 +11,12 @@ import {
   type NodeResources,
   type PreparationStatus,
   type Run,
-  type RunTokens,
   runDisplayName,
-  type TokenUsage,
 } from "../contracts/index.ts";
-import { checkpointRemainingMin, resourceReadings } from "../contracts/metrics.ts";
+import { checkpointRemainingMin, formatTokens, resourceReadings } from "../contracts/metrics.ts";
 import { folderTree, shellQuote } from "../contracts/naming.ts";
+
+export { formatTokens, formatTokenUsage } from "../contracts/metrics.ts";
 
 export function duration(ms: number): string {
   if (ms < 0) ms = 0;
@@ -518,27 +518,3 @@ export function formatUsage(r: Run): string {
 }
 
 export const compactTable = (rows: string[][]): string => table(rows, true);
-
-export function formatTokens(tokens: RunTokens | null | undefined, compact = false): string {
-  if (!tokens) return "Not recorded";
-  const n = (value: number | null) => (value === null ? "not recorded" : String(value));
-  const parts = [
-    `input ${n(tokens.input)}`,
-    `output ${n(tokens.output)}`,
-    `${n(tokens.calls)} calls`,
-  ];
-  if (!compact)
-    parts.push(
-      `cached input ${n(tokens.cachedInput)}`,
-      `cache write ${n(tokens.cacheWrite)}`,
-      `reasoning ${n(tokens.reasoning)}`,
-    );
-  if (tokens.costUsd !== undefined) parts.push(`$${tokens.costUsd.toFixed(6)} reported`);
-  return parts.join(" · ");
-}
-
-export function formatTokenUsage(usage: TokenUsage | undefined): string {
-  return usage
-    ? `${formatTokens(usage.tokens, true)} · ${usage.recordedRuns}/${usage.runs} runs recorded`
-    : "Not recorded";
-}

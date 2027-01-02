@@ -70,12 +70,6 @@
   }
 }
 
-.onboarding-practice {
-  padding: 14px 16px;
-  border-left: 3px solid var(--accent);
-  border-radius: 0 var(--radius) var(--radius) 0;
-  background: var(--surface);
-}
 .onboarding-route-guide {
   margin: 20px 0;
 }

@@ -929,19 +929,6 @@ textarea.input {
 .chip.score-hi b {
   color: var(--st-succeeded);
 }
-.chip.score-mid {
-  color: var(--st-cancelled);
-  background: color-mix(in srgb, var(--st-cancelled) 11%, var(--surface-2));
-  border-color: color-mix(in srgb, var(--st-cancelled) 28%, transparent);
-}
-.chip.score-mid b {
-  color: var(--st-cancelled);
-}
-.chip.score-lo {
-  color: var(--text-2);
-  background: var(--surface-2);
-  border-color: var(--border);
-}
 .chip.link {
   cursor: pointer;
 }
@@ -1821,12 +1808,6 @@ mark.cur {
   background: var(--mark-current);
   color: #000;
 }
-.pill {
-  position: absolute;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-}
 .follow-pill {
   position: sticky;
   bottom: 14px;
@@ -2022,12 +2003,8 @@ mark.cur {
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr) 280px;
 }
-.session.no-aside {
-  grid-template-columns: 260px minmax(0, 1fr);
-}
 @media (max-width: 1200px) {
-  .session,
-  .session.no-aside {
+  .session {
     grid-template-columns: 220px minmax(0, 1fr);
   }
   .session > .aside {
@@ -2083,41 +2060,6 @@ mark.cur {
   position: sticky;
   top: -16px;
   z-index: 3;
-}
-/* Submitter and in-run Agent sessions side by side. */
-.session-split {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-.session-split > .session-pane {
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.session-split > .session-pane + .session-pane {
-  border-left: 1px solid var(--border);
-}
-.session-split .transcript {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 16px 16px 80px;
-}
-.session-split .session-toolbar {
-  margin: -16px -16px 12px;
-  flex-wrap: wrap;
-}
-@media (max-width: 900px) {
-  .session-split {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 1fr 1fr;
-  }
-  .session-split > .session-pane + .session-pane {
-    border-left: none;
-    border-top: 1px solid var(--border);
-  }
 }
 .msg {
   max-width: 920px;

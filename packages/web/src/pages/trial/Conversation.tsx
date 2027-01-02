@@ -21,8 +21,7 @@ import {
 import { bytes } from "../../lib/format.ts";
 import { overlayOpen, useHotkeys } from "../../lib/hotkeys.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
-import { useRunFile } from "../../lib/run-file.ts";
-import { useAsync } from "../../lib/use.ts";
+import { useRunFile, useTrialSession } from "../../lib/run-file.ts";
 import { ConversationMessages, ConversationTurns } from "./ConversationList.tsx";
 import { conversationRows, indexConversation } from "./conversation-model.ts";
 import { Field, Json, STATUS_ICON } from "./conversation-parts.tsx";
@@ -42,14 +41,7 @@ export function ConversationFile({
   solve?: Run;
 }) {
   const sessionRun = solve ?? run;
-  const session = useAsync(
-    (signal) =>
-      trialContext?.report === undefined
-        ? api.session(sessionRun.id, signal)
-        : Promise.resolve(null),
-    [sessionRun.id, sessionRun.state],
-    { resetKey: sessionRun.id },
-  );
+  const session = useTrialSession(sessionRun, trialContext);
   const source = useRunFile(run, file.path, {
     what: "the conversation",
     maxBytes: MAX_BYTES,

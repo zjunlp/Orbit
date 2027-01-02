@@ -19,14 +19,12 @@ import { StorageUnavailable } from "../src/lib/errors.ts";
 import { Redactor } from "../src/lib/redact.ts";
 import {
   dirBytes,
-  downsample,
   listArtifacts,
   logFile,
   outputFile,
   readDiff,
   readLog,
   readMetrics,
-  readOutputLog,
   safeJoin,
 } from "../src/records/index.ts";
 
@@ -262,7 +260,7 @@ describe("records", () => {
     expect(last.eof).toBe(true);
   });
 
-  it("reads a bounded tail directly from a verified large output file descriptor", async () => {
+  it("reads a bounded tail directly from a verified large log file descriptor", async () => {
     const file = join(dir, "bounded-output.log");
     const size = 128 * 1024 * 1024;
     const secret = "fixture-tail-secret-12345";
@@ -276,14 +274,7 @@ describe("records", () => {
     const open = vi.spyOn(fs, "open").mockResolvedValue(handle);
     syncBuiltinESMExports();
     try {
-      const result = await readOutputLog(
-        dir,
-        "bounded-output.log",
-        -4096,
-        4096,
-        true,
-        new Redactor([secret]),
-      );
+      const result = await readLog(file, -4096, 4096, true, new Redactor([secret]));
       expect(result).toMatchObject({ text: "FINAL\n", size, next: size, eof: true });
       expect(read).toHaveBeenCalledTimes(1);
       const call: unknown[] = [...(read.mock.calls[0] ?? [])];
@@ -318,12 +309,6 @@ describe("records", () => {
     ]);
     expect(m.summary).toEqual({ acc: 0.9, loss: 0.25 });
     expect((await readMetrics(join(dir, "missing"))).series).toEqual([]);
-  });
-
-  it("downsamples but keeps the last point", () => {
-    const pts = Array.from({ length: 10 }, (_, i) => i);
-    expect(downsample(pts, 4)).toEqual([0, 3, 6, 9]);
-    expect(downsample(pts, 20)).toBe(pts);
   });
 
   it("refuses paths escaping the artifact directory", () => {

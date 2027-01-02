@@ -117,11 +117,6 @@ export function turnStats(t: Turn): TurnStats {
   };
 }
 
-/** Whether a turn or event contains `q` (case-insensitive) in its text, call or result. */
-export function matches(e: ConversationEvent, q: string): boolean {
-  return !q || searchText(e).includes(q.toLowerCase());
-}
-
 /** Search payload is indexed once per conversation, including collapsed tool results. */
 export function searchText(e: ConversationEvent): string {
   const hay =

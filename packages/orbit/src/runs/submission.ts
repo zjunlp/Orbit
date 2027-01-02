@@ -2,9 +2,46 @@ import { closeSync, lstatSync, mkdirSync } from "node:fs";
 import { checkedDataTree, type RunDirs } from "../config/paths.ts";
 import type { Run } from "../contracts/index.ts";
 import { StorageUnavailable } from "../lib/errors.ts";
+import { nowIso } from "../lib/ids.ts";
 import { directoryIdentity, openPrivateAppend } from "../lib/safe-fs.ts";
 import { logIdentity } from "../records/index.ts";
 import type { QueuedOutput, RunContext } from "./context.ts";
+import { MANUAL_REASON } from "./placement.ts";
+
+export function queuedRun(
+  input: Pick<
+    Run,
+    "id" | "spec" | "node" | "code" | "origin" | "folder" | "submission" | "inferenceFree"
+  >,
+): Run {
+  return {
+    ...input,
+    ...(input.spec.manual && { placement: { mode: "manual" } }),
+    state: "queued",
+    reason: input.spec.manual ? MANUAL_REASON : null,
+    exitCode: null,
+    image: input.spec.image ?? null,
+    containerId: null,
+    lease: null,
+    proc: null,
+    cleanup: "pending",
+    checkpoint: null,
+    remote: false,
+    imageId: null,
+    note: "",
+    usage: null,
+    trajectory: null,
+    tokens: null,
+    services: [],
+    after: null,
+    phases: [],
+    stopRequested: null,
+    sizeBytes: null,
+    createdAt: nowIso(),
+    startedAt: null,
+    endedAt: null,
+  };
+}
 
 function checkLog(path: string, mode: "create" | "existing"): string {
   const { fd, stat } = openPrivateAppend(path, mode);

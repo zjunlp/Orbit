@@ -3,7 +3,6 @@ import { expect, it, vi } from "vitest";
 import type { CalibrationReport, CatalogEntry } from "../src/lib/api.ts";
 import {
   BenchCatalogView,
-  CalibrationCell,
   CalibrationDetail,
   SetupEvidence,
   TaskListingStatus,
@@ -86,9 +85,10 @@ it("tells passed, failed, running and missing calibrations apart", () => {
 });
 
 it("shows skipped checks and links failing trials to their evidence", () => {
-  const cell = renderToStaticMarkup(<CalibrationCell e={entry([report()])} />);
-  expect(cell).toContain("Passed");
-  expect(cell).toContain("1 not applicable");
+  const detail = renderToStaticMarkup(<CalibrationDetail e={entry([report()])} />);
+  expect(detail).toContain("cal-passed");
+  expect(detail).toContain("n/a");
+  expect(detail).toContain("no expectation");
   const failed = report({
     calibrated: false,
     checks: [
@@ -118,10 +118,9 @@ it("shows model integration checks separately from benchmark calibration", () =>
   });
   const e = { ...entry([]), policyChecks: [policy] };
   expect(calState(e)).toBe("none");
-  const cell = renderToStaticMarkup(<CalibrationCell e={e} />);
-  expect(cell).toContain("not calibrated");
-  expect(cell).toContain("Policy integration passed");
   const detail = renderToStaticMarkup(<CalibrationDetail e={e} />);
+  expect(detail).toContain("No calibration recorded");
+  expect(detail).toContain("Policy groot");
   expect(detail).toContain("Policy integration checks");
   expect(detail).toContain("2 frozen episodes");
   expect(detail).toContain("20 minute total budget");
@@ -153,10 +152,9 @@ it("keeps policy rescoring and cleanup distinct from acceptance", () => {
     },
   });
   const e = { ...entry([]), policyChecks: [policy] };
-  expect(renderToStaticMarkup(<CalibrationCell e={e} />)).toContain("Policy check running");
-  expect(renderToStaticMarkup(<CalibrationDetail e={e} />)).toContain(
-    "waiting for rescoring or resource cleanup",
-  );
+  const detail = renderToStaticMarkup(<CalibrationDetail e={e} />);
+  expect(detail).toContain("waiting for rescoring or resource cleanup");
+  expect(detail).toContain("/bench/j1");
 });
 
 it("exposes a setup-only URL condition so it can be cleared even with no matching entries", () => {

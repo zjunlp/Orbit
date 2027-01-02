@@ -214,12 +214,6 @@ export const IconStar = (p: P) => (
     <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z" />
   </I>
 );
-export const IconLink = (p: P) => (
-  <I {...p}>
-    <path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
-    <path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
-  </I>
-);
 export const IconLayers = (p: P) => (
   <I {...p}>
     <path d="m12 3 9 5-9 5-9-5z" />
@@ -290,14 +284,6 @@ export const IconLibrary = (p: P) => (
   <I {...p}>
     <path d="M4 4v16M9 4v16" />
     <path d="m14 4.5 4.5 15.5" />
-  </I>
-);
-export const IconBranch = (p: P) => (
-  <I {...p}>
-    <circle cx="6" cy="5" r="2.2" />
-    <circle cx="6" cy="19" r="2.2" />
-    <circle cx="18" cy="12" r="2.2" />
-    <path d="M6 7.2v9.6M8 6.5c5 .5 8 2.5 8.2 3.6M8 17.5c5-.5 8-2.5 8.2-3.6" />
   </I>
 );
 export const IconSidebar = (p: P) => (

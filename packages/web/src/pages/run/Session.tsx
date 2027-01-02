@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   IconBot,
   IconBrain,
@@ -9,17 +9,11 @@ import {
   IconWrench,
 } from "../../components/icons.tsx";
 import { CopyButton, Empty, Link, Loading, StateIcon } from "../../components/ui.tsx";
-import {
-  api,
-  type Run,
-  type RunSessions,
-  type SessionMessage,
-  type SessionTranscript,
-} from "../../lib/api.ts";
+import type { Run, RunSessions, SessionMessage, SessionTranscript } from "../../lib/api.ts";
 import { ago, dateTime, harnessLabel, runPath, runTitle } from "../../lib/format.ts";
 import { useHotkeys } from "../../lib/hotkeys.ts";
 import { useRuns, useRunsState } from "../../lib/runs-store.ts";
-import { type Async, useAsync } from "../../lib/use.ts";
+import type { Async } from "../../lib/use.ts";
 
 const RUN_ID = /\b\d{8}-\d{6}-[a-z0-9]+\b/g;
 const ORBIT_CMD = /\borbit\s+(run|sweep|wait|cancel|note|logs|show|ps)\b/;
@@ -32,83 +26,15 @@ interface Turn {
   orbit: boolean;
 }
 
-export function SessionTab({ run }: { run: Run }) {
-  const s = useAsync(() => api.session(run.id), [run.id]);
-  if (s.error)
-    return (
-      <Empty title="Sessions unavailable" icon={<IconBot size={30} />}>
-        <p>{s.error}</p>
-      </Empty>
-    );
-  if (!s.data) return <Loading what="Loading session" />;
-  const { submitter, submitterError, agent, agentError } = s.data;
-  if (agentError && !agent)
-    return (
-      <>
-        <Empty title="Agent trajectory unavailable" icon={<IconBot size={30} />}>
-          <p>{agentError}</p>
-        </Empty>
-        {submitter && <SessionView run={run} t={submitter} kind="submitter" />}
-      </>
-    );
-  if (submitter && agent)
-    return (
-      <div className="session-split">
-        <SessionView run={run} t={submitter} kind="submitter" pane />
-        <SessionView run={run} t={agent} kind="agent" pane />
-      </div>
-    );
-  if (agent) return <SessionView run={run} t={agent} kind="agent" />;
-  if (submitter) return <SessionView run={run} t={submitter} kind="submitter" />;
-  if (run.spec.agent)
-    return (
-      <Empty title="Session transcript unavailable" icon={<IconBot size={30} />}>
-        <p>
-          {harnessLabel(run.spec.agent.harness)} session{" "}
-          <code>{run.spec.agent.sessionId ?? "(unknown id)"}</code>
-        </p>
-        <p>{submitterError}</p>
-      </Empty>
-    );
-  return (
-    <Empty title="No agent session" icon={<IconBot size={30} />}>
-      <p>
-        Runs submitted from Claude Code or Codex are linked to that session, and runs with an auth
-        profile show the session of the Agent inside the container.
-      </p>
-      <p>
-        Otherwise set <code>ORBIT_AGENT=codex:&lt;session-id&gt;</code> or{" "}
-        <code>claude-code:&lt;id&gt;</code> when calling <code>orbit run</code>.
-      </p>
-    </Empty>
-  );
-}
+const anchor = (i: number) => `submitter-m-${i}`;
 
-const ROLE_LABEL = {
-  submitter: "Submitted by",
-  agent: "Agent in this run",
-} as const;
-
-/**
- * One transcript. `submitter` is the host session that submitted the run (marks where), `agent`
- * the session of the Agent inside the run. As a `pane` (two side by side) it drops the outline and
- * side panel.
- */
-function SessionView(props: {
-  run: Run;
-  t: SessionTranscript;
-  kind: "submitter" | "agent";
-  pane?: boolean;
-}) {
-  const { run, t, kind, pane } = props;
+function SessionView({ run, t }: { run: Run; t: SessionTranscript }) {
   const allRuns = useRuns();
   const [showThinking, setShowThinking] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
   const [onlyOrbit, setOnlyOrbit] = useState(false);
   const [focus, setFocus] = useState<number | null>(null);
-  const box = useRef<HTMLDivElement>(null);
   const messages = t.messages;
-  const anchor = (i: number) => `${kind}-m-${i}`;
 
   const { turns, byMessage } = useMemo(() => {
     const out: Turn[] = [];
@@ -133,7 +59,6 @@ function SessionView(props: {
 
   // Where this run was submitted: first tool output mentioning its id, else last message before createdAt.
   const here = useMemo(() => {
-    if (kind !== "submitter") return -1;
     const byId = messages.findIndex((m) => m.kind === "tool_result" && m.text.includes(run.id));
     if (byId >= 0) return byId > 0 && messages[byId - 1]?.kind === "tool_call" ? byId - 1 : byId;
     const at = Date.parse(run.createdAt);
@@ -142,7 +67,7 @@ function SessionView(props: {
       if (m.at && Date.parse(m.at) <= at) best = i;
     });
     return best;
-  }, [messages, run.id, run.createdAt, kind]);
+  }, [messages, run.id, run.createdAt]);
 
   const sessionRuns = useMemo(
     () =>
@@ -156,7 +81,6 @@ function SessionView(props: {
     setFocus(i);
     document.getElementById(anchor(i))?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: anchor only depends on kind
   useEffect(() => {
     if (here < 0 || !messages.length) return;
     const tm = setTimeout(
@@ -168,22 +92,21 @@ function SessionView(props: {
 
   const curTurn = focus === null ? 0 : (byMessage[focus]?.index ?? 0);
   const prompts = onlyOrbit ? turns.filter((x) => x.orbit) : turns;
-  // Prompt navigation only when one session fills the tab.
   useHotkeys({
     l: () => {
       const x = prompts.find((t) => t.index > curTurn) ?? prompts.at(-1);
-      if (x && !pane) scrollTo(x.start);
+      if (x) scrollTo(x.start);
     },
     h: () => {
       const x = prompts.findLast((t) => t.index < curTurn) ?? prompts[0];
-      if (x && !pane) scrollTo(x.start);
+      if (x) scrollTo(x.start);
     },
   });
 
   const visible = (m: SessionMessage) => (m.kind === "thinking" ? showThinking : true);
 
   const transcript = (
-    <div ref={box} className="transcript">
+    <div className="transcript">
       {t.completeness === "truncated" && (
         <p className="muted">
           This session is incomplete. Some records or usage could not be recovered.
@@ -191,18 +114,18 @@ function SessionView(props: {
       )}
       <div className="toolbar session-toolbar">
         <IconBot size={14} />
-        <span className="faint">{ROLE_LABEL[kind]}</span>
+        <span className="faint">Submitted by</span>
         <b>{harnessLabel(t.harness)}</b>
         <span className="mono faint ellipsis" style={{ minWidth: 0 }}>
           {t.sessionId}
         </span>
         <CopyButton text={t.sessionId} title="Copy session id" />
-        {!pane && <span className="faint">{messages.length} messages</span>}
+        <span className="faint">{messages.length} messages</span>
         <div className="spacer" />
         {here >= 0 && (
           <button type="button" className="btn sm" onClick={() => scrollTo(here)}>
             <span className="dot" style={{ "--c": "var(--st-running)" } as React.CSSProperties} />{" "}
-            {pane ? "Submitted here" : "Where this run was submitted"}
+            Where this run was submitted
           </button>
         )}
         <button
@@ -236,10 +159,9 @@ function SessionView(props: {
       )}
     </div>
   );
-  if (pane) return <div className="session-pane">{transcript}</div>;
 
   return (
-    <div className={kind === "submitter" ? "session" : "session no-aside"}>
+    <div className="session">
       <div className="outline">
         <div className="row" style={{ padding: "2px 8px 8px", gap: 6 }}>
           <span className="faint" style={{ fontSize: 12 }}>
@@ -282,57 +204,55 @@ function SessionView(props: {
         })}
       </div>
       {transcript}
-      {kind === "submitter" && (
-        <aside className="aside">
-          <section className="card">
-            <div className="card-h">Session</div>
-            <div className="card-b">
-              <dl className="kv" style={{ fontSize: 12 }}>
-                <dt>Messages</dt>
-                <dd>{messages.length}</dd>
-                <dt>Started</dt>
-                <dd>{dateTime(messages.find((m) => m.at)?.at)}</dd>
-                <dt>Last</dt>
-                <dd>{ago(messages.findLast((m) => m.at)?.at)}</dd>
-                {run.spec.agent?.cwd && (
-                  <>
-                    <dt>cwd</dt>
-                    <dd className="mono" style={{ fontSize: 11 }}>
-                      {run.spec.agent.cwd}
-                    </dd>
-                  </>
-                )}
-              </dl>
-            </div>
-          </section>
-          <section className="card" style={{ marginTop: 12 }}>
-            <div className="card-h">
-              Runs from this session <span className="sub">{sessionRuns.length}</span>
-            </div>
-            <div style={{ padding: 6 }}>
-              {sessionRuns.map((r) => (
-                <Link
-                  key={r.id}
-                  href={`${runPath(r.id)}?tab=session`}
-                  className="row"
-                  style={{
-                    padding: "5px 8px",
-                    borderRadius: 6,
-                    color: "var(--text)",
-                    background: r.id === run.id ? "var(--selected)" : undefined,
-                  }}
-                >
-                  <StateIcon state={r.state} size={12} />
-                  <span className="grow ellipsis">{runTitle(r)}</span>
-                  <span className="faint" style={{ fontSize: 11 }}>
-                    {ago(r.createdAt)}
-                  </span>
-                </Link>
-              ))}
-            </div>
-          </section>
-        </aside>
-      )}
+      <aside className="aside">
+        <section className="card">
+          <div className="card-h">Session</div>
+          <div className="card-b">
+            <dl className="kv" style={{ fontSize: 12 }}>
+              <dt>Messages</dt>
+              <dd>{messages.length}</dd>
+              <dt>Started</dt>
+              <dd>{dateTime(messages.find((m) => m.at)?.at)}</dd>
+              <dt>Last</dt>
+              <dd>{ago(messages.findLast((m) => m.at)?.at)}</dd>
+              {run.spec.agent?.cwd && (
+                <>
+                  <dt>cwd</dt>
+                  <dd className="mono" style={{ fontSize: 11 }}>
+                    {run.spec.agent.cwd}
+                  </dd>
+                </>
+              )}
+            </dl>
+          </div>
+        </section>
+        <section className="card" style={{ marginTop: 12 }}>
+          <div className="card-h">
+            Runs from this session <span className="sub">{sessionRuns.length}</span>
+          </div>
+          <div style={{ padding: 6 }}>
+            {sessionRuns.map((r) => (
+              <Link
+                key={r.id}
+                href={`${runPath(r.id)}?tab=session`}
+                className="row"
+                style={{
+                  padding: "5px 8px",
+                  borderRadius: 6,
+                  color: "var(--text)",
+                  background: r.id === run.id ? "var(--selected)" : undefined,
+                }}
+              >
+                <StateIcon state={r.state} size={12} />
+                <span className="grow ellipsis">{runTitle(r)}</span>
+                <span className="faint" style={{ fontSize: 11 }}>
+                  {ago(r.createdAt)}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      </aside>
     </div>
   );
 }
@@ -467,7 +387,7 @@ export function SubmitterSession({ run, session }: { run: Run; session: Async<Ru
   if (session.error) return <Empty title="Submitter session unavailable">{session.error}</Empty>;
   if (!session.data) return <Loading />;
   return session.data.submitter ? (
-    <SessionView run={run} t={session.data.submitter} kind="submitter" />
+    <SessionView run={run} t={session.data.submitter} />
   ) : (
     <Empty title="No submitter session">
       {session.data.submitterError ?? "This Run has no captured submitter conversation."}

@@ -7,9 +7,8 @@ import { bytes } from "../../lib/format.ts";
 import { actionOverlay, stepMessages } from "../../lib/gui-action.ts";
 import { overlayOpen, useHotkeys } from "../../lib/hotkeys.ts";
 import { setQuery, useLocation } from "../../lib/router.ts";
-import { useRunFile } from "../../lib/run-file.ts";
+import { useRunFile, useTrialSession } from "../../lib/run-file.ts";
 import { parseTrajectory, trajectoryFrame, trajectoryStep } from "../../lib/trajectory.ts";
-import { useAsync } from "../../lib/use.ts";
 import { FileBar } from "./parts.tsx";
 import "./trajectory.css";
 
@@ -35,14 +34,7 @@ export function TrajectoryFile({
     load: (signal) => api.environment(run.id, file.path, "gui", run.id, signal, trialContext),
   });
   const a = source.listing;
-  const session = useAsync(
-    (signal) =>
-      trialContext?.report === undefined ? api.session(run.id, signal) : Promise.resolve(null),
-    [run.id, run.state],
-    {
-      resetKey: run.id,
-    },
-  );
+  const session = useTrialSession(run, trialContext);
   const files = useMemo(() => new Set(a.data?.files.map((f) => f.path) ?? []), [a.data]);
   const problem =
     (source.missing

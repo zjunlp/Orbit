@@ -1,53 +1,4 @@
-/* Benchmark catalog: grouped, dense table with expandable evidence (design §9.15). */
-.catalog-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.catalog-stat {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-}
-.catalog-stat b {
-  font-size: var(--fs-lg);
-  color: var(--text);
-  font-weight: 600;
-}
-.catalog-stat:hover {
-  background: var(--hover);
-}
-.catalog-stat.on {
-  border-color: var(--text-2);
-  background: var(--surface-3);
-  color: var(--text);
-}
-.catalog-stat.good b {
-  color: var(--st-succeeded);
-}
-.catalog-stat.bad b {
-  color: var(--st-failed);
-}
-
-.catalog-group .card-h {
-  font-size: var(--fs-base);
-}
-.catalog-table td {
-  vertical-align: top;
-  padding-top: 8px;
-  padding-bottom: 8px;
-}
-.catalog-table tr.sel td {
-  background: var(--selected);
-}
+/* Benchmark setup details, calibration and selection. */
 .catalog-sub {
   font-size: var(--fs-sm);
   color: var(--text-2);
@@ -65,12 +16,6 @@
   height: 100%;
   background: var(--st-succeeded);
 }
-.catalog-methods {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-}
 .bad-text {
   color: var(--st-failed);
 }
@@ -87,49 +32,10 @@
 .cal-state.cal-failed {
   color: var(--st-failed);
 }
-.cal-state.cal-running {
-  color: var(--st-running);
-}
 .cal-state.cal-none {
   color: var(--text-3);
 }
-.cal-history {
-  display: inline-flex;
-  gap: 3px;
-}
-.cal-history span {
-  width: 9px;
-  height: 9px;
-  border-radius: var(--radius-xs);
-  background: var(--text-3);
-}
-.cal-history .cal-passed {
-  background: var(--st-succeeded);
-}
-.cal-history .cal-failed {
-  background: var(--st-failed);
-}
-.cal-history .cal-running {
-  background: var(--st-running);
-}
 
-.chip.fid-experimental {
-  color: var(--text-3);
-}
-.chip.fid-calibrated {
-  color: var(--st-succeeded);
-  border-color: color-mix(in srgb, var(--st-succeeded) 40%, transparent);
-}
-.chip.fid-sample-aligned,
-.chip.fid-agent-compared {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-}
-
-.table .catalog-detail-row > td {
-  padding: 0;
-  background: var(--bg-sunken);
-}
 .catalog-detail {
   padding: 4px 18px 16px 40px;
   display: flex;
@@ -187,38 +93,6 @@
   }
 }
 
-.catalog-table {
-  table-layout: fixed;
-}
-.catalog-table td,
-.catalog-table th {
-  overflow-wrap: anywhere;
-}
-.table .catalog-group-row td {
-  background: var(--surface-2);
-  font-weight: 600;
-  font-size: var(--fs-sm);
-  padding: 7px 14px;
-  border-top: 1px solid var(--border);
-}
-.catalog-group-row .count {
-  margin-left: 8px;
-  font-weight: 400;
-  color: var(--text-3);
-}
-.catalog-toggle {
-  color: var(--text-2);
-  text-align: center;
-}
-tr.click:hover .catalog-toggle {
-  color: var(--accent);
-}
-.clamp2 {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 .catalog-facts {
   display: flex;
   flex-wrap: wrap;
@@ -226,23 +100,10 @@ tr.click:hover .catalog-toggle {
   color: var(--text-2);
   font-size: var(--fs-sm);
 }
-.catalog-table td,
 .catalog-detail,
 .catalog-detail td,
 .catalog-detail p {
   white-space: normal;
-}
-.catalog-table td.nowrap {
-  white-space: nowrap;
-}
-.catalog-table td.nowrap > * + * {
-  margin-left: 6px;
-}
-.catalog-toggle .btn.icon {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  justify-content: center;
 }
 .catalog-detail,
 .catalog-detail p,

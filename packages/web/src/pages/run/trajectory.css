@@ -155,13 +155,8 @@
 .atif-env-preview .gui-trajectory-grid {
   display: block;
 }
-.atif-env-preview .gui-step-list,
-.atif-env-preview .gui-controls,
-.atif-env-preview .conv-sidebar {
+.atif-env-preview .gui-step-list {
   display: none;
-}
-.atif-env-preview .conversation-viewer {
-  padding: 0;
 }
 .atif-env-preview .episode-viewer {
   padding: 0;
@@ -206,7 +201,6 @@
 .atif-env-preview .conv-rail {
   display: none;
 }
-.atif-env-preview .conv-main,
-.atif-env-preview .conv-aside {
+.atif-env-preview .conv-main {
   padding: 8px 0;
 }

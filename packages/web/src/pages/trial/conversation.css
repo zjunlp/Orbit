@@ -256,9 +256,6 @@
   align-items: center;
   gap: 8px;
 }
-.conv-insp-fail {
-  margin: 8px 14px 0;
-}
 .conv-turn > header {
   display: flex;
   align-items: center;

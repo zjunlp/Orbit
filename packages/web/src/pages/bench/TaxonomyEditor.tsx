@@ -1,8 +1,9 @@
 import type { BenchLabels, BenchTaxonomy, CatalogEntry } from "@zjunlp/orbit/contracts";
 import { TAXONOMY_FIELDS, TAXONOMY_GROUPS } from "@zjunlp/orbit/taxonomy";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { toast } from "../../components/ui.tsx";
 import { api } from "../../lib/api.ts";
+import { useModalDialog } from "../../lib/use.ts";
 
 type TaxonomyField = keyof BenchTaxonomy;
 type Source = "adapter" | "custom" | "unknown" | "none";
@@ -78,21 +79,11 @@ export function TaxonomyEditor({
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const label = useId();
   const incomplete = FIELD_KEYS.some(
     (key) => draft[key].source === "custom" && !draft[key].values.length,
   );
-
-  useEffect(() => {
-    const previous = document.activeElement;
-    const element = dialog.current;
-    element?.showModal();
-    return () => {
-      element?.close();
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, []);
 
   const close = () => {
     if (!busyRef.current) onClose();

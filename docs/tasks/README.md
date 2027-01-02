@@ -6,6 +6,7 @@ Current behavior is in [design](../design.md) and [status](../status.md). Older 
 (C1–C7 categories, L0/L1/L2 tiers, fidelity levels); see design §7.7 for the current concepts. Section numbers
 in records before 2026-12-11 refer to the pre-slimming design (§9.x); see Git history for that version.
 
+- [20270102](20270102-unused-code.md) Remove unused workbench code and share Run initialization and token formatting
 - [20261227](20261227-ux-friction.md) Remove redundant workbench state updates and improve recoverable request compatibility
 - [20261227](20261227-web-retry-feedback.md) Prevent duplicate Web retries and show in-flight status
 - [20261227](20261227-temp-file-guidance.md) Document safe cleanup of interrupted destination staging files

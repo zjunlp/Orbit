@@ -103,14 +103,13 @@ import {
   holdsInference,
   MANUAL_REASON,
   placementBlocker,
-  type RemoteNode,
   type RemotePlacement,
 } from "./placement.ts";
 import * as preflight from "./preflight.ts";
 import { type ReconcileResult, reconcile as reconcileRuns } from "./reconcile.ts";
 import * as remoteRuns from "./remote.ts";
 import { Scheduler } from "./scheduler.ts";
-import { initializeRun, insertRun } from "./submission.ts";
+import { initializeRun, insertRun, queuedRun } from "./submission.ts";
 import { runTrajectory } from "./trajectory.ts";
 
 export interface RunServiceDeps {
@@ -702,7 +701,7 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
           throw new UserError(`snapshot failed: ${(e as Error).message}`);
         }
       }
-      const run: Run = {
+      const run = queuedRun({
         id,
         ...(opts.onAccepted &&
           !opts.restoreFrom &&
@@ -711,35 +710,11 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
         spec: opts.processPlan
           ? { ...spec, command: [...spec.command, realpathSync(dirs.processPlan)] }
           : spec,
-        ...(spec.manual && { placement: { mode: "manual" } }),
-        state: "queued",
-        reason: spec.manual ? MANUAL_REASON : null,
-        exitCode: null,
         node: this.node,
-        image: spec.image ?? null,
-        containerId: null,
-        lease: null,
         code,
-        proc: null,
-        cleanup: "pending",
-        checkpoint: null,
-        remote: false,
         origin: null,
-        imageId: null,
-        note: "",
         folder: folder.data,
-        usage: null,
-        trajectory: null,
-        tokens: null,
-        services: [],
-        after: null,
-        phases: [],
-        stopRequested: null,
-        sizeBytes: null,
-        createdAt: nowIso(),
-        startedAt: null,
-        endedAt: null,
-      };
+      });
       if (opts.restoreFrom) {
         try {
           await checkpoint.restore(this.context, opts.restoreFrom, run);
@@ -1093,11 +1068,6 @@ export class RunService extends EventEmitter<{ change: [RunChange]; deleted: [st
    */
   private localBlocker(spec: RunSpec, snapshot?: NodeResources): Promise<string | null> {
     return preflight.localBlocker(this.context, spec, snapshot);
-  }
-
-  /** The start check of preflight: whether this node or a worker can ever run the spec. */
-  private startCheck(spec: RunSpec, here: boolean, candidates: RemoteNode[]): Promise<DoctorCheck> {
-    return preflight.startCheck(this.context, spec, here, candidates);
   }
 
   // ---- runs on other nodes (primary side) ----

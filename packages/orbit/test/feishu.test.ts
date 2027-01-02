@@ -109,6 +109,21 @@ describe("feishu cards", () => {
     expect(num(0.32471)).toBe("0.3247");
   });
 
+  it("keeps the last chart point after thinning and all points in short series", () => {
+    for (const n of [10, 500]) {
+      const input = metrics(["loss"], n);
+      const [chart] = metricCharts(input) as {
+        chart_spec: { data: { values: { step: number }[] } };
+      }[];
+      const steps = chart?.chart_spec.data.values.map((p) => p.step);
+      expect(steps).toEqual(
+        Array.from({ length: n }, (_, i) => i).filter(
+          (i) => n === 10 || i % 3 === 0 || i === n - 1,
+        ),
+      );
+    }
+  });
+
   it("shows the log tail only for runs that did not succeed", () => {
     expect(json(runCard(run("a", "failed"), null, "Traceback\nValueError"))).toContain(
       "ValueError",

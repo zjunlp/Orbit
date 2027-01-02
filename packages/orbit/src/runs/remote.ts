@@ -28,7 +28,7 @@ import {
   remoteExecutionBlocker,
 } from "./placement.ts";
 import { hostNetworkError } from "./preflight.ts";
-import { initializeRun, insertRun } from "./submission.ts";
+import { initializeRun, insertRun, queuedRun } from "./submission.ts";
 
 type Context = RunContext;
 
@@ -316,37 +316,14 @@ export async function receiveRemote(ctx: Context, input: RemoteSubmit): Promise<
       // Asynchronously: a large snapshot must not stall heartbeats and other requests.
       if (workspace)
         await cp(workspace, dirs.workspace, { recursive: true, verbatimSymlinks: true });
-      const run: Run = {
+      const run = queuedRun({
         id: input.id,
         spec: checked.data,
-        state: "queued",
-        reason: null,
-        exitCode: null,
         node: ctx.node,
-        image: spec.image ?? null,
-        containerId: null,
-        lease: null,
         code: input.code,
-        proc: null,
-        cleanup: "pending",
-        checkpoint: null,
-        remote: false,
         origin: input.origin,
-        imageId: null,
-        note: "",
         folder: "",
-        usage: null,
-        trajectory: null,
-        tokens: null,
-        services: [],
-        after: null,
-        phases: [],
-        stopRequested: null,
-        sizeBytes: null,
-        createdAt: nowIso(),
-        startedAt: null,
-        endedAt: null,
-      };
+      });
       await requireStateDisk(ctx.paths);
       ctx.store.tx(() =>
         insertRun(ctx, run, keep, { root: reserved, log }, `from ${input.origin}`),

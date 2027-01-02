@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { visiblePolling } from "./polling.ts";
 
+export function useModalDialog({ preventScroll = false }: FocusOptions = {}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    const element = dialog.current;
+    element?.showModal();
+    return () => {
+      element?.close();
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll });
+    };
+  }, [preventScroll]);
+  return dialog;
+}
+
 export interface Async<T> {
   data: T | undefined;
   error: string | null;

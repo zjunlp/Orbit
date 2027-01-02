@@ -284,16 +284,6 @@ export async function readMetrics(
   }
 }
 
-/** Keep every k-th point plus the last one; enough for review charts. */
-export function downsample<T>(points: T[], max: number): T[] {
-  if (points.length <= max) return points;
-  const k = Math.ceil(points.length / max);
-  const out = points.filter((_, i) => i % k === 0);
-  const last = points.at(-1);
-  if (last !== undefined && out.at(-1) !== last) out.push(last);
-  return out;
-}
-
 const DIRECTORY_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const descriptorPath = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
 
@@ -474,26 +464,6 @@ async function streamFile(
     return { body, size };
   } finally {
     if (!streaming) await fh.close();
-  }
-}
-
-/** Read a bounded log window through the verified output descriptor. */
-export async function readOutputLog(
-  dir: string,
-  rel: string,
-  offset: number,
-  limit: number,
-  terminal: boolean,
-  redactor?: Redactor,
-  signal?: AbortSignal,
-): Promise<LogChunk | null> {
-  const file = await openOutputFile(dir, rel);
-  if (!file) return null;
-  try {
-    if (signal?.aborted) return null;
-    return await readLogHandle(file.handle, file.size, offset, limit, terminal, redactor);
-  } finally {
-    await file.handle.close();
   }
 }
 

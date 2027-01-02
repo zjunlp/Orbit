@@ -47,14 +47,6 @@
   flex-direction: column;
   gap: 3px;
 }
-.facet-h {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-3);
-  margin: 0 10px 5px;
-}
 .facet-item {
   display: flex;
   align-items: center;
@@ -85,12 +77,6 @@
   color: var(--text);
   font-weight: 600;
 }
-.active-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
 .configuration-history .card-h .seg {
   display: inline-flex;
   gap: 4px;
@@ -99,65 +85,6 @@
   background: transparent;
 }
 
-/* Domains: a hue each, from the theme's palette, readable on both themes. */
-.domain-chips {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-left: 8px;
-  vertical-align: 1px;
-}
-.domain-chip {
-  font-size: var(--fs-xs);
-  padding: 0 7px;
-  border-radius: var(--radius-lg);
-  line-height: 17px;
-  border: 1px solid color-mix(in srgb, var(--dc, var(--text-3)) 45%, transparent);
-  color: var(--dc, var(--text-2));
-  background: color-mix(in srgb, var(--dc, var(--text-3)) 10%, transparent);
-  white-space: nowrap;
-}
-.domain-chip.tag {
-  --dc: var(--text-3);
-  border-style: dashed;
-}
-.domain-chip.none {
-  --dc: var(--text-3);
-  margin-left: 8px;
-  font-style: italic;
-}
-.d-science {
-  --dc: #3fb9a0;
-}
-.d-software {
-  --dc: #58a6ff;
-}
-.d-machine-learning {
-  --dc: #a371f7;
-}
-.d-data-analysis {
-  --dc: #d29922;
-}
-.d-gui-web {
-  --dc: #f778ba;
-}
-.d-embodied {
-  --dc: #f0883e;
-}
-.d-games {
-  --dc: #7ee787;
-}
-.d-conversation {
-  --dc: #79c0ff;
-}
-.d-knowledge {
-  --dc: #e3b341;
-}
-.catalog-identity-row td {
-  background: var(--surface-2);
-  padding-top: 7px;
-  padding-bottom: 7px;
-}
 .table td.nested {
   padding-left: 26px;
   border-left: 2px solid var(--border-strong);
@@ -198,11 +125,6 @@
 .hub-table td {
   vertical-align: top;
   white-space: normal;
-}
-.cap-pills {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
 }
 .cap-pill {
   display: inline-flex;
@@ -325,12 +247,6 @@ td.compat-unknown {
   color: var(--text-2);
 }
 
-.domain-picker {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px 12px;
-  margin: 6px 0;
-}
 @media (max-width: 1000px) {
   .hub-layout {
     grid-template-columns: 1fr;
@@ -339,21 +255,6 @@ td.compat-unknown {
     position: static;
   }
 }
-/* Row actions stack in a narrow column so the benchmark name keeps its width. */
-.catalog-table td.row-actions {
-  white-space: normal;
-}
-.catalog-table td.row-actions > .btn {
-  display: flex;
-  width: 100%;
-  justify-content: center;
-  margin: 0 0 4px;
-}
-.catalog-table td:nth-child(2) b {
-  overflow-wrap: normal;
-  word-break: normal;
-}
-
 .hub-table td {
   padding-top: 11px;
   padding-bottom: 11px;
@@ -427,12 +328,6 @@ td.compat-unknown {
   fill: var(--accent);
   stroke-width: 4;
 }
-.catalog-table td {
-  overflow-wrap: anywhere;
-}
-.catalog-table td.row-actions {
-  overflow-wrap: normal;
-}
 @media (max-width: 600px) {
   .hub-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -445,62 +340,12 @@ td.compat-unknown {
     max-width: 100%;
   }
 }
-[data-theme="light"] .d-science {
-  --dc: #137764;
-}
-[data-theme="light"] .d-software {
-  --dc: #1767bf;
-}
-[data-theme="light"] .d-machine-learning {
-  --dc: #7940c5;
-}
-[data-theme="light"] .d-data-analysis {
-  --dc: #8e6509;
-}
-[data-theme="light"] .d-gui-web {
-  --dc: #aa3474;
-}
-[data-theme="light"] .d-embodied {
-  --dc: #a94c0a;
-}
-[data-theme="light"] .d-games {
-  --dc: #24772d;
-}
-[data-theme="light"] .d-conversation {
-  --dc: #1767a3;
-}
-[data-theme="light"] .d-knowledge {
-  --dc: #87650b;
-}
-
-.catalog-table {
-  min-width: 980px;
-}
 @media (min-width: 1001px) {
   .hub-layout {
     grid-template-columns: 190px minmax(0, 1fr);
   }
 }
 
-.catalog-method {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-width: 100%;
-  padding: 3px 7px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-3);
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-}
-.catalog-method .num {
-  white-space: nowrap;
-}
-.catalog-table td:nth-child(6) .chip {
-  white-space: normal;
-  line-height: 16px;
-  padding: 2px 7px;
-}
 .facets .facet-item .ellipsis {
   white-space: normal;
   line-height: 1.35;

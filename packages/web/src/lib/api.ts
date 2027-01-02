@@ -71,8 +71,6 @@ import type {
   RunNoteUpdate,
   RunPlacement,
   RunSessions,
-  RunSubmissionInput,
-  RunSubmissionLookup,
   ScheduleTrace,
   ScheduleTraceRequest,
   StorageStatus,
@@ -82,38 +80,24 @@ import type {
 } from "@zjunlp/orbit/contracts";
 
 export type {
-  AgentCatalog,
   AgentCatalogEntry,
   Artifacts,
-  AtifTrajectory,
   AuthProfile,
-  BenchCatalog,
   BenchCompare,
-  BenchCompatibility,
   BenchJob,
   BenchJobDetail,
   BenchJobFilter,
-  BenchJobSpecInput,
   BenchJobSummaryList,
-  Benchmark,
-  BenchTask,
-  BenchTaskList,
   CalibrationCheck,
   CalibrationReport,
   CapabilityState,
   CatalogEntry,
-  CatalogMethod,
-  CodeSnapshot,
   CompatibilityCell,
-  FolderStat,
   Gpu,
   GpuProcess,
   Lease,
   Ledger,
-  LogChunk,
-  Method,
   MethodLine,
-  MethodList,
   MethodRevisionEntry,
   MethodSummary,
   Metrics,
@@ -129,11 +113,8 @@ export type {
   RunEvents,
   RunSessions,
   RunState,
-  Scoring,
   SessionMessage,
   SessionTranscript,
-  TrajectoryExportInput,
-  TrajectoryExportResult,
   Trial,
 } from "@zjunlp/orbit/contracts";
 
@@ -335,7 +316,6 @@ async function postEvaluation<T>(
 
 export const api = {
   health: () => req<{ ok: boolean }>("/health"),
-  runs: (limit = 1000) => api.runsPage(limit).then((r) => r.runs),
   runsPage: (limit = 1000, before?: RunCursor, signal?: AbortSignal) =>
     req<RunList>(`/runs?limit=${limit}${before ? `&before=${enc(JSON.stringify(before))}` : ""}`, {
       signal,
@@ -355,13 +335,6 @@ export const api = {
   run: (id: string, signal?: AbortSignal) => req<Run>(`/runs/${enc(id)}`, { signal }),
   checkRun: (spec: Run["spec"], signal?: AbortSignal) =>
     req<DoctorReport>("/runs/check", { method: "POST", body: JSON.stringify(spec), signal }),
-  submit: (input: RunSubmissionInput, folder = "") =>
-    req<Run>(`/runs${folder ? `?folder=${enc(folder)}` : ""}`, {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
-  runSubmission: (requestId: string, signal?: AbortSignal) =>
-    req<RunSubmissionLookup>(`/runs/submissions/${enc(requestId)}`, { signal, cache: "no-store" }),
   previewPlacement: (id: string, target: RunPlacement, signal?: AbortSignal) =>
     req<PlacementPreview>(`/runs/${enc(id)}/placement/check`, {
       method: "POST",
@@ -489,7 +462,6 @@ export const api = {
   policies: (signal?: AbortSignal) => req<PolicyList>("/policies", { signal, cache: "no-store" }),
   benchInfo: (name: string, signal?: AbortSignal) =>
     req<BenchTaskList>(`/benchmarks/${enc(name)}/tasks`, { signal }),
-  benchTasks: (name: string) => api.benchInfo(name).then((r) => r.tasks),
   benchSplit: (name: string, body: BenchSplitRequest) =>
     req<BenchSplitResult>(`/benchmarks/${enc(name)}/split`, {
       method: "POST",

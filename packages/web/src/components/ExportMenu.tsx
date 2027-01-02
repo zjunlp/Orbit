@@ -1,7 +1,8 @@
 import type { BenchReport } from "@zjunlp/orbit/contracts";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api.ts";
+import { useModalDialog } from "../lib/use.ts";
 import {
   type ExportOptions,
   type ExportResponse,
@@ -51,7 +52,7 @@ export function ExportMenu({
 }
 
 function ExportDrawer({ source, close }: { source: ExportSource; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog({ preventScroll: true });
   const label = useId();
   const report = source.kind === "job" ? source.report : undefined;
   const [json, setJson] = useState(false);
@@ -80,15 +81,6 @@ function ExportDrawer({ source, close }: { source: ExportSource; close: () => vo
     setOptions((previous) => ({ ...previous, ...patch }));
     setResponse(undefined);
   }
-  useEffect(() => {
-    const previous = document.activeElement;
-    const element = dialog.current;
-    element?.showModal();
-    return () => {
-      element?.close();
-      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
-    };
-  }, []);
   useEffect(() => {
     if (!busy) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();

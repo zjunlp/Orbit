@@ -8,10 +8,10 @@ import {
   comparisonPair,
   conditionDifferences,
   jobConditions,
-  matchesTrial,
   pairQuery,
   withBaseline,
 } from "../src/pages/bench/conditions.ts";
+import { filterResults, reviewRows } from "../src/pages/bench/inspection.ts";
 
 const job = (id = "fixture") =>
   BenchJob.parse({
@@ -102,13 +102,20 @@ describe("GUI evaluation workflow", () => {
     const j = job(),
       zero = trial("a", "baseline", 0),
       invalid = trial("a", "candidate", 0, "invalid");
-    expect(matchesTrial(zero, j, "unfinished")).toBe(true);
-    expect(matchesTrial(zero, j, "issues")).toBe(false);
-    expect(matchesTrial(invalid, j, "unfinished")).toBe(false);
-    expect(matchesTrial(invalid, j, "issues")).toBe(true);
+    const active = {
+      ...zero,
+      id: "pending",
+      task: "b",
+      state: "verifying" as const,
+      outcome: null,
+    };
+    const rows = reviewRows(j, [zero, invalid, active], "score");
+    const matching = (filter: string) => filterResults(rows, j, filter).map((r) => r.id);
+    expect(matching("unfinished")).toEqual([zero.id]);
+    expect(matching("issues")).toEqual([invalid.id]);
+    expect(matching("active")).toEqual([active.id]);
     if (j.capabilities) j.capabilities.scoreKind = "scalar";
-    expect(matchesTrial(zero, j, "unfinished")).toBe(false);
-    expect(matchesTrial({ ...zero, state: "verifying", outcome: null }, j, "active")).toBe(true);
+    expect(matching("unfinished")).toEqual([]);
   });
   it("uses saved conditions, treats missing legacy settings as unknown, and ignores object key order", () => {
     const a = job(),

@@ -1,8 +1,17 @@
 // Loading one saved output file of a run for a trial view: find it in the run's listing, refuse
 // files over the view's preview limit before fetching, then read and parse it.
 import { useCallback, useMemo } from "react";
-import { type Artifacts, api, fileUrl, type Run } from "./api.ts";
+import { type Artifacts, api, fileUrl, type Run, type TrialRef } from "./api.ts";
 import { type Async, useAsync } from "./use.ts";
+
+/** A pinned report must never use the current Run session. */
+export function useTrialSession(run: Run, trial?: TrialRef) {
+  const live = trial?.report === undefined;
+  return useAsync((signal) => api.session(run.id, signal), [run.id, run.state], {
+    enabled: live,
+    resetKey: live ? run.id : null,
+  });
+}
 
 /** Read a run output file as text; `what` names it in errors ("the trajectory"). */
 export async function readRunFile(

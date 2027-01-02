@@ -692,7 +692,3 @@ function RunView({ run, pinned }: { run: Run; pinned?: { trial: Trial; revision:
     </>
   );
 }
-
-export function goRun(id: string, tab?: string) {
-  navigate(`/runs/${encodeURIComponent(id)}${tab ? `?tab=${tab}` : ""}`);
-}

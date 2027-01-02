@@ -1,8 +1,9 @@
 import type { BenchConsolidateResult } from "@zjunlp/orbit/contracts";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { reportCleanup } from "../../components/CleanupNotice.tsx";
 import { api } from "../../lib/api.ts";
 import { removeRuns } from "../../lib/runs-store.ts";
+import { useModalDialog } from "../../lib/use.ts";
 import {
   applyRequest,
   type MergeFields,
@@ -37,7 +38,7 @@ export function ConsolidateDialog({
   onClose: () => void;
   onMerged: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const label = useId();
   const [fields, setFields] = useState<MergeFields>({
     sources: "",
@@ -49,15 +50,6 @@ export function ConsolidateDialog({
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState<"preview" | "apply" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const previous = document.activeElement;
-    const element = dialog.current;
-    element?.showModal();
-    return () => {
-      element?.close();
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, []);
   const change = (next: MergeFields) => {
     setFields(next);
     setPreview(null);
